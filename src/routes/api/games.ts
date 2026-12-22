@@ -1091,7 +1091,7 @@ api.post('/creator-store/:slug/buy', async (c) => {
     p.skill_price_cents,
     { kind: 'skill', user_id: u.id, project_id: p.id },
     `/creator-store/${p.slug}`,
-    { listPence: p.skill_price_cents, owner: p.owner_id, digitalGoods: true, returnOrigin: c.get('sites')?.creator },
+    { listCents: p.skill_price_cents, owner: p.owner_id, digitalGoods: true, returnOrigin: c.get('sites')?.creator },
   );
 });
 

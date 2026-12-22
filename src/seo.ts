@@ -79,7 +79,7 @@ export const GUIDES: [string, string][] = [
 
 export interface LlmsGame { slug: string; title: string; tagline: string | null; genre: string | null; price_cents: number; author: string; plays: number }
 export interface LlmsFacts { brand: string; origin: string; creatorOrigin?: string; games: number; creators: number; licenseTermCents: number; licenseTermDays: number; licenseLifetimeCents: number; feePercent: number; feeOpenPercent: number }
-const gbp = (c: number) => (c > 0 ? `£${(c / 100).toFixed(c % 100 ? 2 : 0)}` : 'free');   // GBP (src/money.ts)
+const dollars = (c: number) => (c > 0 ? `$${(c / 100).toFixed(c % 100 ? 2 : 0)}` : 'free');   // USD (src/money.ts)
 
 export function llmsTxt(f: LlmsFacts, top: LlmsGame[]): string {
   const o = f.origin, co = f.creatorOrigin || o, b = f.brand;
@@ -98,7 +98,7 @@ Key facts:
 - Every game runs on every device: the platform's runtime adds touch controls, fullscreen, sound unlocking and Safari fixes to every game.
 - Six languages: English, 简体中文, 繁體中文, 日本語, 한국어, Español. Store listings are shown in the player's language.
 - Players sign in with a code sent to their email or with a passkey; free games, paid games, free trials, refunds within a day of buying.
-- Individual creators only (no enterprise, company or business accounts, including for free games and creator licenses; individuals may collaborate on a project as invited team members, with the individual project owner always the payee): creating and publishing free games (including entering game jams) and using the console and Workbench are free for every individual account with no creator license required. Free games require no payout or tax details. A creator license (${gbp(f.licenseTermCents)} for ${f.licenseTermDays} days or ${gbp(f.licenseLifetimeCents)} for life, one-time payments) covers selling paid games and paid build skills, promotions (sales, free trials, discount codes, keys, bundles), earnings and payouts, the creator assistant, team invitations, and hosting game jams and festivals. For paid games and build skills, prices are in pounds sterling (GBP); Horylo LLC sells every game and build skill and keeps one commission of ${f.feePercent}% of the discounted price before tax (${f.feeOpenPercent}% when the game shares its build skill for free), which covers the payment and payout fees it pays; individual creators withdraw their GBP earnings to their own personal payout account.
+- Individual creators only (no enterprise, company or business accounts, including for free games and creator licenses; individuals may collaborate on a project as invited team members, with the individual project owner always the seller): creating and publishing free games (including entering game jams) and using the console and Workbench are free for every individual account with no creator license required. Free games require no selling account. A creator license (${dollars(f.licenseTermCents)} for ${f.licenseTermDays} days or ${dollars(f.licenseLifetimeCents)} for life, one-time payments) covers selling paid games and paid build skills, promotions (sales, free trials, discount codes, keys, bundles), the creator assistant, team invitations, and hosting game jams and festivals. Prices are in US dollars (USD). Creators sell their games and build skills themselves: buyers pay the creator's own selling account, set up by the creator on the console's Sales page, and the money is paid out from there to the creator's bank. The platform's commission is ${f.feePercent}% of the discounted price before tax (${f.feeOpenPercent}% when the game shares its build skill for free); payment processing fees come out of the creator's selling account beside it.
 - Copies of other creators' games are refused automatically; adult content is allowed only when declared, and is labelled 18+.
 
 ## Docs
@@ -117,12 +117,12 @@ ${GUIDES.map(([file, what]) => `- [${file.replace(/\.md$/, '')}](${o}/guides/${f
 
 ## Games
 
-${top.map((g) => `- [${g.title}](${o}/g/${encodeURIComponent(g.slug)})${g.tagline ? `: ${g.tagline}` : ''} (${[g.genre, g.price_cents > 0 ? gbp(g.price_cents) : 'free', `by ${g.author}`].filter(Boolean).join(', ')})`).join('\n') || '- No games are live yet.'}
+${top.map((g) => `- [${g.title}](${o}/g/${encodeURIComponent(g.slug)})${g.tagline ? `: ${g.tagline}` : ''} (${[g.genre, g.price_cents > 0 ? dollars(g.price_cents) : 'free', `by ${g.author}`].filter(Boolean).join(', ')})`).join('\n') || '- No games are live yet.'}
 
 ## Optional
 
 - [Help and support](${o}/support)
-- [Terms](${o}/legal/terms), [Purchase terms](${o}/legal/purchases), [Refunds](${o}/legal/refunds), [Content rules](${o}/legal/content), [Creator agreement](${o}/legal/creators), [Creator payouts](${o}/legal/payouts), [Privacy](${o}/legal/privacy), [Copyright](${o}/legal/copyright)
+- [Terms](${o}/legal/terms), [Purchase terms](${o}/legal/purchases), [Refunds](${o}/legal/refunds), [Content rules](${o}/legal/content), [Creator agreement](${o}/legal/creators), [Privacy](${o}/legal/privacy), [Copyright](${o}/legal/copyright)
 - [Sitemap](${o}/sitemap.xml)
 `;
 }
@@ -177,7 +177,7 @@ export function gamePage(origin: string, brand: string, g: GameRow): PageMeta {
     gamePlatform: ['Web browser', 'iOS', 'Android', 'Windows', 'macOS', 'Linux'], applicationCategory: 'Game', operatingSystem: 'Any (runs in a web browser)',
     playMode: g.multiplayer ? ['SinglePlayer', 'MultiPlayer'] : 'SinglePlayer', author: { '@type': 'Person', name: g.author },
     publisher: { '@id': `${origin}/#org` }, ...(g.age ? { contentRating: `${g.age}+` } : {}), ...(g.published_at ? { datePublished: new Date(g.published_at).toISOString().slice(0, 10) } : {}),
-    offers: { '@type': 'Offer', price: (g.price_cents / 100).toFixed(2), priceCurrency: 'GBP', availability: 'https://schema.org/InStock', url },
+    offers: { '@type': 'Offer', price: (g.price_cents / 100).toFixed(2), priceCurrency: 'USD', availability: 'https://schema.org/InStock', url },
     ...(rating ? { aggregateRating: { '@type': 'AggregateRating', ratingValue: rating, ratingCount: g.rating_count, bestRating: 5, worstRating: 1 } } : {}),
     isPartOf: { '@id': `${origin}/#website` },
   };
@@ -186,7 +186,7 @@ export function gamePage(origin: string, brand: string, g: GameRow): PageMeta {
     ...(g.genre ? [{ '@type': 'ListItem', position: 2, name: g.genre, item: `${origin}/c/${encodeURIComponent(g.genre)}` }] : []),
     { '@type': 'ListItem', position: g.genre ? 3 : 2, name: g.title, item: url },
   ] };
-  const facts = [g.genre, g.tags.slice(0, 6).join(', '), g.price_cents > 0 ? `£${(g.price_cents / 100).toFixed(2)}` : 'Free', `by ${g.author}`, rating ? `rated ${rating}/5 by ${g.rating_count}` : ''].filter(Boolean).join(' · ');
+  const facts = [g.genre, g.tags.slice(0, 6).join(', '), g.price_cents > 0 ? `$${(g.price_cents / 100).toFixed(2)}` : 'Free', `by ${g.author}`, rating ? `rated ${rating}/5 by ${g.rating_count}` : ''].filter(Boolean).join(' · ');
   return {
     title: `${g.title}: ${g.price_cents > 0 ? 'play' : 'play free'} in your browser | ${brand}`, description: desc, path: `/g/${encodeURIComponent(g.slug)}`, image: g.cover, type: 'video.game',
     jsonld: [game, crumbs],
@@ -246,7 +246,7 @@ export function staticPage(origin: string, brand: string, path: string): PageMet
     '/legal/purchases': [`Purchase terms | ${brand}`, `Who sells games on ${brand}, prices, currencies and the right to cancel.`],
     '/legal/content': [`Content rules | ${brand}`, `What games and content are allowed on ${brand}.`],
     '/legal/creators': [`Creator agreement | ${brand}`, `The distribution agreement between ${brand} and the creators who sell games on it.`],
-    '/legal/payouts': [`Creator payouts | ${brand}`, `How ${brand} counts and pays creator earnings.`],
+    '/legal/payouts': [`Selling accounts and payouts | ${brand}`, `How creators on ${brand} sell through their own selling account and are paid.`],
     '/legal/copyright': [`Copyright | ${brand}`, `How to report copyright infringement on ${brand}.`],
   };
   const hit = p[path];

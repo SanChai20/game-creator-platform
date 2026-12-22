@@ -242,10 +242,10 @@ async function updateProjectMetaOnce(env: Env, p: Project, input: Record<string,
   }
   if (input.price_cents !== undefined) {
     const s = await getSettings(env), price = Math.round(Number(input.price_cents));
-    if (!Number.isFinite(price) || price < 0) throw bad('price_cents must be 0 (free) or a positive number of pence (GBP, e.g. 499 = £4.99).');
+    if (!Number.isFinite(price) || price < 0) throw bad('price_cents must be 0 (free) or a positive number of cents (USD, e.g. 499 = $4.99).');
     if (price > 0) {
       if (!s.paid_games_enabled) throw forbidden('Paid games are turned off on this platform. Set price_cents to 0.');
-      if (price < s.game_price_min_cents || price > s.game_price_max_cents) throw bad(`A paid game must cost between ${s.game_price_min_cents} and ${s.game_price_max_cents} pence (GBP). Use 0 for a free game.`);
+      if (price < s.game_price_min_cents || price > s.game_price_max_cents) throw bad(`A paid game must cost between ${s.game_price_min_cents} and ${s.game_price_max_cents} cents (USD). Use 0 for a free game.`);
       const jam = await activeOfficialJamEntry(env, p.id);
       if (jam) {
         throw new AppError(409, `This game is entered in the official jam "${jam.title}" and must stay free until the jam results are frozen.`, 'jam_free_entry');
@@ -254,7 +254,7 @@ async function updateProjectMetaOnce(env: Env, p: Project, input: Record<string,
         "SELECT j.title FROM jam_entries e JOIN jams j ON j.id = e.jam_id WHERE e.project_id = ? AND e.disqualified_at IS NULL AND j.kind = 'jam' AND j.status = 'active' AND j.results_status != 'frozen' AND j.voting_ends_at > ? LIMIT 1",
       ).bind(p.id, now()).first<{ title: string }>();
       if (activeJam) throw new AppError(409, 'This game is entered in an active game jam and must stay free until voting ends.', 'jam_free_only');
-      // active creators with a valid creator license and not barred by sanctions or a serious risk finding can price immediately; payout details are only needed to withdraw
+      // a price needs a valid creator license and somewhere for buyers to pay: a selling account that takes payments (src/earnings.ts sellerBlock)
       if (price !== p.price_cents) {
         await requireMonetizationLicense(env, p.owner_id, 'A valid creator license is required to sell paid games.');
         await requireSeller(env, p.owner_id);

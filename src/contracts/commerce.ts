@@ -309,6 +309,8 @@ export const ISO_COUNTRIES: readonly string[] = 'AD AE AF AG AI AL AM AO AQ AR A
 // ---------------------------------------------------------------------------------------------
 export interface SaleBreakdown {
   grossCents: number;
+  /** given back to the buyer so far; the commission and the creator's part are what is left of theirs after it */
+  refundedCents: number;
   feeCents: number;
   netCents: number;
   grossFormatted: string;
@@ -320,6 +322,7 @@ export interface SaleBreakdown {
 
 export function formatSaleBreakdown(o: {
   price_cents: number;
+  refunded_cents?: number | null;
   fee_cents: number;
   net_cents: number;
   status: string;
@@ -327,11 +330,17 @@ export function formatSaleBreakdown(o: {
 }): SaleBreakdown {
   const cur = String(o.currency || CURRENCY).toLowerCase();
   const grossCents = Math.round(Number(o.price_cents) || 0);
-  const feeCents = Math.round(Number(o.fee_cents) || 0);
-  const netCents = Math.round(Number(o.net_cents) || 0);
-  const effectiveCommissionPercent = grossCents > 0 ? Math.round((feeCents / grossCents) * 1000) / 10 : 0;
+  const refundedCents = Math.max(0, Math.min(grossCents, Math.round(Number(o.refunded_cents) || 0)));
+  // a sale given back in part keeps the same share of both sides, as every total counts it; one refunded in full shows
+  // what it was
+  const left = (n: number) => refundedCents > 0 && refundedCents < grossCents ? Math.round((n * (grossCents - refundedCents)) / grossCents) : n;
+  const fullFee = Math.round(Number(o.fee_cents) || 0);
+  const feeCents = left(fullFee);
+  const netCents = left(Math.round(Number(o.net_cents) || 0));
+  const effectiveCommissionPercent = grossCents > 0 ? Math.round((fullFee / grossCents) * 1000) / 10 : 0;
   return {
     grossCents,
+    refundedCents,
     feeCents,
     netCents,
     grossFormatted: money(grossCents, cur),
@@ -342,9 +351,10 @@ export function formatSaleBreakdown(o: {
   };
 }
 
-export function orderStatusKey(o: { status: string; refund_status?: string | null; duplicate?: boolean | number | null }): string {
+export function orderStatusKey(o: { status: string; refund_status?: string | null; duplicate?: boolean | number | null; refunded_cents?: number | null }): string {
   if (o.status === 'refunded' && o.refund_status === 'pending') return 'refund_pending';
   if (o.status === 'refunded' && o.refund_status === 'failed') return 'refund_failed';
   if (o.duplicate) return 'duplicate_refunded';
+  if (o.status === 'paid' && (o.refunded_cents || 0) > 0) return 'partly_refunded';
   return o.status;
 }

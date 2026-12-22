@@ -34,9 +34,9 @@ export const QUEUES: AdminQueue[] = [
     sql: "SELECT id AS k, COALESCE(escalated_at, updated_at) AS at FROM purchase_cases WHERE status = 'escalated'" },
   { key: 'refunds', tab: 'money', view: 'refunds', label: 'Refunds to decide', label_zh: '待审批退款', mailed: true,
     sql: "SELECT id AS k, created_at AS at FROM refund_requests WHERE status = 'pending'" },
-  // prizes whose winner has everything in place, and payments an admin started and has not closed
+  // prizes to pay, claimed prizes whose winner an admin has to ask for their details, and payments started and not closed
   { key: 'prizes', tab: 'money', view: 'prizes', label: 'Prizes to pay', label_zh: '待付款的奖金', mailed: false,
-    sql: "SELECT id AS k, pay_ready_at AS at FROM jam_awards WHERE kind = 'cash' AND status = 'checking' AND pay_ready_at IS NOT NULL UNION SELECT award_id, started_at FROM jam_prize_payments p WHERE status = 'paying' AND NOT EXISTS (SELECT 1 FROM jam_awards a WHERE a.id = p.award_id AND a.status = 'checking' AND a.pay_ready_at IS NOT NULL)" },
+    sql: "SELECT id AS k, COALESCE(pay_ready_at, claimed_at, updated_at) AS at FROM jam_awards WHERE kind = 'cash' AND status = 'checking' AND (pay_ready_at IS NOT NULL OR check_reason = 'payee_details_required') UNION SELECT award_id, started_at FROM jam_prize_payments p WHERE status = 'paying' AND NOT EXISTS (SELECT 1 FROM jam_awards a WHERE a.id = p.award_id AND a.status = 'checking' AND (a.pay_ready_at IS NOT NULL OR a.check_reason = 'payee_details_required'))" },
   { key: 'failed_refunds', tab: 'money', view: 'sellers', label: 'Failed refunds', label_zh: '失败的退款', mailed: true,
     sql: 'SELECT id AS k, failed_at AS at FROM stripe_refunds WHERE failed_at IS NOT NULL AND resolved_at IS NULL' },
   { key: 'risk', tab: 'risk', view: 'cases', label: 'Risk cases and appeals', label_zh: '风控案件与申诉', mailed: true,

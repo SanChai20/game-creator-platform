@@ -11,6 +11,7 @@
 // platform cut and the creator's credit all follow the price actually paid, sale or not.
 import { bad, forbidden, type Env, type Project } from './env';
 import { requireMonetizationLicense } from './license';
+import { usd } from './money';
 import { getSettings, type Settings } from './settings';
 import { now } from './util';
 
@@ -56,14 +57,14 @@ export function planSale(p: SaleCols, s: SaleRules, input: SaleInput, at = now()
   const regular = Number(p.price_cents) || 0;
   if (!(regular > 0)) throw bad('Only a paid game can go on sale. Set a price first (price_cents).');
   const price = Math.round(Number(input.price_cents)), days = Number(input.days);
-  if (!Number.isFinite(price) || price <= 0) throw bad('The sale price must be a positive number of pence (GBP, e.g. 299 = £2.99).');
+  if (!Number.isFinite(price) || price <= 0) throw bad('The sale price must be a positive number of cents (USD, e.g. 299 = $2.99).');
   if (!Number.isInteger(days) || days < 1) throw bad('A sale lasts a whole number of days, at least 1.');
   if (days > s.sale_max_days) throw bad(`A sale can last at most ${s.sale_max_days} days.`);
   // checkout refuses anything below the store's lowest paid price, so a sale below it could never be bought (audit A-21)
   const floor = Math.max(s.sale_price_min_cents, Number(s.min_paid_price_cents) || 0);
-  if (price < floor) throw bad(`A sale price must be at least ${floor} pence (GBP).`);
+  if (price < floor) throw bad(`A sale price must be at least ${floor} cents (USD).`);
   const most = Math.floor((regular * (100 - s.sale_min_percent_off)) / 100);
-  if (price > most) throw bad(`A sale must take at least ${s.sale_min_percent_off}% off the regular price of ${regular} pence: ${most} pence or less.`);
+  if (price > most) throw bad(`A sale must take at least ${s.sale_min_percent_off}% off the regular price of ${regular} cents: ${most} cents or less.`);
   const running = saleOf(p, at);
   if (running) {
     const ends = running.starts_at + days * DAY_MS;
@@ -109,8 +110,6 @@ export function checkoutExpiry(saleEndsAt: number, at = now()): number {
   return Math.floor(Math.max(at + 31 * 60_000, Math.min(saleEndsAt, at + 23 * 3_600_000)) / 1000);
 }
 
-const gbp = (c: number) => '£' + (c / 100).toFixed(2);   // GBP pence (src/money.ts)
-
 /** The console and the agent's update_project: `raw` is {price_cents, days} to start or change a sale, null to end it. */
 export async function applySale(env: Env, p: Project, raw: unknown, actor: string): Promise<Sale | null> {
   const s = await getSettings(env), at = now();
@@ -121,7 +120,7 @@ export async function applySale(env: Env, p: Project, raw: unknown, actor: strin
   // a new sale is news for the players who wished for the game (src/wishlist-news.ts)
   // (loaded on demand: it reaches players' open pages through the social Durable Object)
   if (sale && !before && p.status === 'live') await import('./wishlist-news').then((m) => m.wishSale(env, p.id, sale.starts_at)).catch((e) => console.warn('wishlist sale', String(e)));
-  if (sale) await insert(`${before ? 'Sale changed' : 'Sale started'}: ${gbp(sale.price_cents)} (${sale.percent_off}% off ${gbp(sale.regular_cents)}) until ${new Date(sale.ends_at).toISOString().slice(0, 16).replace('T', ' ')} UTC`);
+  if (sale) await insert(`${before ? 'Sale changed' : 'Sale started'}: ${usd(sale.price_cents)} (${sale.percent_off}% off ${usd(sale.regular_cents)}) until ${new Date(sale.ends_at).toISOString().slice(0, 16).replace('T', ' ')} UTC`);
   else if (before) await insert('Sale ended early');
   return sale;
 }

@@ -1,5 +1,5 @@
-// Multi-factor proof for the actions an account takeover would aim at (payments v7.5 §3.2): changing the sign-in email,
-// changing the payout account and authorising a withdrawal.
+// Multi-factor proof for the actions an account takeover would aim at (payments v7.5 §3.2): changing the sign-in email
+// and opening, changing or entering the selling account (src/sellers.ts), where the creator's money and bank details are.
 import { AppError, type Env } from './env';
 import { loginIdOf, requireUser, type Ctx } from './auth';
 import { CONFIRM_WINDOW_MS, confirmWindowFor, confirmedUntil } from './email-auth';
@@ -20,7 +20,7 @@ export function mfaRequiredError(u: { totp_enabled_at?: number | null }): AppErr
 
 export async function requireMfa(c: Ctx): Promise<void> {
   const u = requireUser(c);
-  if (!(await hasStrongFactor(c.env, u))) throw new AppError(403, 'Turn on two-factor sign-in or add a passkey on your account page first. Changing your email or payout account and withdrawing need one.', 'mfa_setup_required');
+  if (!(await hasStrongFactor(c.env, u))) throw new AppError(403, 'Turn on two-factor sign-in or add a passkey on your account page first. Changing your email and opening your selling account need one.', 'mfa_setup_required');
   const id = await loginIdOf(c.req.raw, c.get('site'));
   const site = c.get('site') === 'admin' ? 'admin' : 'app';
   const r = id ? await c.env.DB.prepare('SELECT mfa_at FROM sessions WHERE id = ? AND site = ?').bind(id, site).first<{ mfa_at: number | null }>() : null;

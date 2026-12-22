@@ -10,9 +10,8 @@ import { getSettings, type Settings } from './settings';
 import { CURRENCY, FEE_POLICY, chargeTotals, commissionBps, refundShare, split, type CommissionSettings } from './money';
 import { now } from './util';
 import { moneyAlertMail } from './mail';
-import { enqueueRisk, flagSale, recordAccountCard } from './risk';
+import { effectiveLevel, enqueueRisk, flagSale, recordAccountCard } from './risk';
 import { verifiedSeconds } from './play-clock';
-import { buildDisputeEvidencePack } from './ai-triage';
 import { stripe } from './stripe';
 
 type FeeSettings = Pick<Settings, 'platform_fee_percent' | 'platform_fee_open_percent'>;
@@ -46,10 +45,6 @@ export function normalizeCountry(v: unknown): string | null {
   return /^[A-Z]{2}$/.test(c) ? c : null;
 }
 
-/** Assembles a dispute evidence draft from the platform's own records (what the creator can answer a dispute with). */
-export function disputeEvidencePack(env: Env, item: Item, purchaseId: string) {
-  return buildDisputeEvidencePack(env, item, purchaseId);
-}
 const ITEM = {
   game: { table: 'purchases', counter: 'sales' },
   skill: { table: 'skill_purchases', counter: 'skill_sales' },
@@ -575,7 +570,7 @@ const DISPUTE_OPEN = new Set(['warning_needs_response', 'warning_under_review', 
  * A second dispute while one is open is sent to an admin. `onLost` is called once with the part that was lost, so the
  * caller gives the platform's fee on it back to the creator (src/services/orders.ts).
  */
-export async function applyDispute(env: Env, d: StripeDispute, onLost?: (l: LostDispute) => Promise<void>): Promise<string> {
+export async function applyDispute(env: Env, d: StripeDispute, onLost?: (l: LostDispute) => Promise<unknown>): Promise<string> {
   const pi = (typeof d.payment_intent === 'string' ? d.payment_intent : d.payment_intent?.id) || null;
   if (!pi || !d.id) return 'none';
   const status = String(d.status || '');
@@ -920,7 +915,7 @@ export async function sellerBlock(env: Env, ownerId: string): Promise<AppError |
     .first<{ status: string | null; stripe_account: string | null; stripe_charges_enabled: number; finding_level: number | null; manual_level: number | null; level: number | null }>();
   if (!r || r.status !== 'active') return new AppError(403, 'This account is suspended, so its games and build skills cannot be sold.', 'account_suspended');
   if ((r.finding_level ?? 0) >= 4) return new AppError(409, 'Your games and build skills cannot be sold on this platform. Contact the platform if you think this is wrong.', 'seller_barred');
-  if (Math.max(r.level ?? 0, r.manual_level ?? 0, r.finding_level ?? 0) >= 3) return new AppError(409, 'New sales are paused on this account while we review it. Your Sales page says what to do.', 'selling_paused');
+  if (effectiveLevel(await getSettings(env), r) >= 3) return new AppError(409, 'New sales are paused on this account while we review it. Your Sales page says what to do.', 'selling_paused');
   if (!r.stripe_account || !r.stripe_charges_enabled) return new AppError(409, 'Set up your selling account first: buyers pay you there.', 'seller_setup_required');
   return null;
 }

@@ -2,16 +2,13 @@
 // directly, and brings in the creator when game-specific technical troubleshooting is needed (owner decision D1).
 //
 // Neither the buyer nor the creator sees the other's email address: everything goes through the site. When asked to
-// step in, the creator answers from Sales (or Buyer messages) and can refund a game sale in one step (taking back their
-// share of it, as any refund: src/refunds.ts). An admin reads the whole conversation under Admin, Money, writes to both,
+// step in, the creator answers from Sales (or Buyer messages) and can refund a game sale in one step (from their own
+// selling account, like any refund of theirs: src/refunds.ts). An admin reads the whole conversation under Admin, Money, writes to both,
 // asks the creator to help, refunds the purchase whatever the policy says (adminRefund), or closes the case without a
 // refund. Build skills are non-refundable on the site.
 import { AppError, notFound, type Env } from './env';
 import { getSettings, type Settings } from './settings';
 import { adminRefund, type RefundPay, type RefundSettings } from './refunds';
-import { balanceOf } from './payouts';
-import { withdrawnBySale } from './earnings';
-import { acquire, release } from './locks';
 import { notifyAdmins, sendMail } from './mail';
 import { triageSupport } from './ai-tasks';
 import { triagePurchaseCaseById } from './ai-triage';
@@ -223,11 +220,10 @@ async function close(env: Env, c: CaseRow, resolution: 'resolved' | 'refunded' |
 }
 
 /**
- * The creator refunds the sale a case is about (on the platform's Stripe account; their share of the sale comes off
- * their earnings once the refund succeeds). Games only: build skills are non-refundable on the site, and gifts are refunded only by the platform.
- * When the creator's earnings would not cover their share of the sale (it was already paid out), the refund is not sent
- * at once: it becomes a refund request the platform finishes, and the case goes to the platform (audit R16). The buyer
- * still gets the refund; the platform first checks it, since the platform would carry the creator's share.
+ * The creator refunds the sale a case is about, from the selling account the buyer paid; the platform gives its
+ * commission on the sale back with it. Games only: build skills are non-refundable on the site, and gifts are refunded
+ * only by the platform. A selling account whose balance does not cover a card refund yet still takes it: it waits there
+ * until the money is in, or fails, and the case follows (caseRefundOutcome).
  */
 export async function creatorRefund(env: Env, s: RefundSettings, creatorId: string, caseId: string, note: unknown, pay: RefundPay, origin?: string, actorId = creatorId): Promise<CaseRow> {
   const c = await caseById(env, caseId);
@@ -237,28 +233,7 @@ export async function creatorRefund(env: Env, s: RefundSettings, creatorId: stri
   if (p.status !== 'paid' || p.dispute_open_at != null) throw new AppError(409, 'This purchase was already refunded or disputed.', 'not_paid');
   if (p.gifted_by || p.provider !== 'stripe' || !(p.price_cents > 0)) throw new AppError(409, 'Nothing was paid for this copy, or it was a gift: ask the platform if it must be refunded.', 'not_charged');
   const text = cleanBody(note);
-  // One creator refund decision at a time per creator (review 2026-12-15 Z4): two refunds sent at once each saw the
-  // other's share still in the balance. The lease covers the check and the request's claim, so the second one sees the
-  // first as in flight; one that cannot take it is asked to try again, nothing is sent.
-  const lease = await acquire(env, `creator-refund:${creatorId}`, 60000);
-  if (!lease) throw new AppError(409, 'This refund is already being processed.', 'refund_in_progress');
-  try { return await creatorRefundLocked(env, s, creatorId, c, p, text, pay, origin, actorId); }
-  finally { await release(env, lease).catch(() => 0); }
-}
-
-async function creatorRefundLocked(env: Env, s: RefundSettings, creatorId: string, c: CaseRow, p: NonNullable<Awaited<ReturnType<typeof purchaseOf>>>, text: string, pay: RefundPay, origin: string | undefined, actorId: string): Promise<CaseRow> {
-  if (await shortOfShare(env, creatorId, p.id)) {
-    const pendingShort = await env.DB.prepare("SELECT 1 FROM refund_requests WHERE purchase_id = ? AND status = 'pending' AND review_reason = 'creator_short' LIMIT 1").bind(p.id).first();
-    if (pendingShort) throw new AppError(409, 'This refund is already being processed.', 'refund_in_progress');
-    await adminRefund(env, s, creatorId, p.id, pay, origin, { as: 'creator', hold: 'creator_short' });
-    const t = now();
-    await env.DB.prepare("UPDATE purchase_cases SET status = 'escalated', escalated_at = ?, escalation_note = ?, last_from = 'creator', updated_at = ? WHERE id = ? AND status != 'resolved'").bind(t, text || null, t, c.id).run();
-    await addMessage(env, c.id, 'creator', actorId, text, 'refund_agreed', t);
-    await clearRefundRequest(env, c.id);
-    const out = (await caseById(env, c.id))!;
-    await notify(env, out, 'creator', 'refund_agreed', text, origin);
-    return out;
-  }
+  // one refund of a sale at a time: the request's claim in adminRefund, and Stripe's idempotency key behind it
   await adminRefund(env, s, creatorId, p.id, pay, origin, { as: 'creator' });
   await clearRefundRequest(env, c.id);
   await closeIfRefunded(env, c, 'creator:' + actorId, 'creator', actorId, text);
@@ -326,25 +301,6 @@ export async function caseRefundOutcome(env: Env, purchaseId: string, outcome: '
     await addMessage(env, c.id, 'platform', null, 'The refund failed, so no money went back yet. The platform will look at it.', 'refund_failed', t);
     await env.DB.prepare("UPDATE purchase_cases SET last_from = 'platform', updated_at = ? WHERE id = ?").bind(t, c.id).run();
   }
-}
-
-/** Whether taking the creator's share of this sale back would leave their earnings below zero (the share was already
- *  paid out and nothing else covers it). */
-/**
- * Whether the creator's earnings cannot carry this sale's share, so the platform checks the refund first (audit R16).
- * A creator refunds directly only from this very sale's unpaid share (review 2026-12-15 Z4): part of it already paid
- * out, or used to cover an offset, goes to the platform whatever else is in the balance, so a "cushion" sale bought by
- * a second account can never pay for refunding one that was withdrawn. The balance must also still cover it after the
- * shares of the creator's other refunds still in flight (not yet taken off their earnings).
- */
-async function shortOfShare(env: Env, creatorId: string, purchaseId: string): Promise<boolean> {
-  const share = (await env.DB.prepare("SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE ref = ? AND user_id = ? AND COALESCE(currency, 'gbp') = 'gbp'").bind(purchaseId, creatorId).first<{ n: number }>())?.n || 0;
-  if (!(share > 0)) return false;
-  const sale = (await withdrawnBySale(env, creatorId)).find((r) => r.ref === purchaseId);
-  if (!sale || sale.covered > 0 || sale.offset > 0) return true;
-  const inFlight = (await env.DB.prepare(`SELECT COALESCE(SUM(l.amount_cents), 0) AS n FROM refund_requests q JOIN creator_ledger l ON l.ref = q.purchase_id AND l.user_id = q.owner_id AND COALESCE(l.currency, 'gbp') = 'gbp'
-      WHERE q.owner_id = ?1 AND q.purchase_id != ?2 AND q.status = 'refunding'`).bind(creatorId, purchaseId).first<{ n: number }>())?.n || 0;
-  return (await balanceOf(env, creatorId)).total - Math.max(0, inFlight) < share;
 }
 
 /** An admin acts on a case: writes to both sides, asks the creator to help, refunds the purchase (whatever the refund policy says), or closes it. */
@@ -459,7 +415,7 @@ async function mailTo(env: Env, to: string, name: string, subject: string, lines
 }
 
 /** Emails whoever should hear about a change to a case. Courtesy email: a failure is logged and passed over. */
-async function notify(env: Env, c: CaseRow, from: CaseAuthor, what: 'opened' | 'message' | 'escalated' | 'creator_requested' | 'refund_agreed' | 'refunded' | 'closed', body: string, origin?: string): Promise<void> {
+async function notify(env: Env, c: CaseRow, from: CaseAuthor, what: 'opened' | 'message' | 'escalated' | 'creator_requested' | 'refunded' | 'closed', body: string, origin?: string): Promise<void> {
   try {
     const base = env.PUBLIC_ORIGIN || origin || 'https://hearthcade.com';
     const sites = resolveSiteOrigins({ ...env, PUBLIC_ORIGIN: base }, new URL(base));
@@ -524,17 +480,6 @@ async function notify(env: Env, c: CaseRow, from: CaseAuthor, what: 'opened' | '
         lines: [`A buyer asked the platform to step in about a purchase of ${r.title}. Admin, Money, Purchase help has the conversation, a refund button and a close button.`, ...(body ? [quote(body)] : [])],
         link: adminLink,
         dedupeKey: `case_escalated:${c.id}`,
-        cooldownMs: 15 * 60_000,
-      }));
-    } else if (what === 'refund_agreed') {
-      buyer && jobs.push(buyer([`The creator of ${r.title} agreed to refund your purchase. The platform finishes the refund, usually within 2 business days, and you get a separate email when it is done.`], quote(body)));
-      jobs.push(notifyAdmins(env, {
-        category: 'support',
-        kind: 'purchase_case_refund_agreed',
-        subject: `Creator refund needs a decision: ${r.title}`,
-        lines: [`The creator of ${r.title} agreed to refund a sale, but their earnings would not cover their share of it. Admin, Money, Purchase help has the case: refund it there to send the refund, or close it.`, ...(body ? [quote(body)] : [])],
-        link: adminLink,
-        dedupeKey: `case_refund_agreed:${c.id}`,
         cooldownMs: 15 * 60_000,
       }));
     } else if (what === 'refunded') {

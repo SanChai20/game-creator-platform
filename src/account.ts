@@ -2,7 +2,7 @@
 // Deleting keeps what the platform must keep as a record (purchases and payments) under the account's id, and removes
 // or blanks everything that is about the person: email, name, passkeys, sign-ins, saves, stats, scores and reviews. The
 // id stays, so purchase records still add up. A creator's sales money was never held here: it is in their own Stripe
-// account, which stays theirs.
+// account, which stays theirs. The row keeps that account's id, because refunds and disputes of past sales are there.
 import type { Env } from './env';
 import { forgetAdStmts } from './ads';
 import { hmacHex, now } from './util';
@@ -95,13 +95,8 @@ export async function deleteBlocker(env: Env, u: { id: string; role: string }): 
   const games = await env.DB.prepare("SELECT COUNT(*) AS n FROM projects WHERE owner_id = ? AND status != 'removed'").bind(u.id).first<{ n: number }>();
   // a creator's games have buyers and players to look after, so deleting a creator account goes through the platform
   if (games?.n) return `You have ${games.n === 1 ? 'a game' : `${games.n} games`} on the platform. To delete a creator account, write to us, so the players of your games can be looked after.`;
-  // Fail closed on DB errors: never swallow failures when checking money, disputes, refunds, or settlements.
-  const t = now();
-  const [owed, moving, settlement, recentPayout, dispute, refReq, prize] = await Promise.all([
-    env.DB.prepare("SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE user_id = ? AND currency = 'gbp'").bind(u.id).first<{ n: number }>(),
-    env.DB.prepare("SELECT 1 FROM payouts WHERE user_id = ? AND status NOT IN ('delivered', 'canceled', 'returned', 'failed') LIMIT 1").bind(u.id).first(),
-    env.DB.prepare("SELECT 1 FROM final_settlements WHERE user_id = ? AND status = 'open' LIMIT 1").bind(u.id).first(),
-    env.DB.prepare("SELECT 1 FROM payouts WHERE user_id = ? AND status IN ('sent', 'delivered') AND COALESCE(delivered_at, sent_at, funded_at, requested_at) > ? LIMIT 1").bind(u.id, t - 30 * DAY_MS).first(),
+  // Fail closed on DB errors: never swallow failures when checking money, disputes or refunds.
+  const [dispute, refReq, prize] = await Promise.all([
     env.DB.prepare(
       `SELECT 1 FROM purchases WHERE (user_id = ?1 OR owner_id = ?1) AND dispute_open_at IS NOT NULL
        UNION ALL SELECT 1 FROM skill_purchases WHERE (user_id = ?1 OR owner_id = ?1) AND dispute_open_at IS NOT NULL LIMIT 1`
@@ -112,12 +107,9 @@ export async function deleteBlocker(env: Env, u: { id: string; role: string }): 
        UNION ALL SELECT 1 FROM skill_purchases WHERE (user_id = ?1 OR owner_id = ?1) AND status = 'refunding' LIMIT 1`
     ).bind(u.id).first(),
     // a cash prize the person claimed and has not been sent yet, or one that is being sent
-    env.DB.prepare("SELECT 1 FROM jam_awards WHERE user_id = ?1 AND kind = 'cash_gbp' AND status = 'checking' UNION ALL SELECT 1 FROM jam_prize_payments WHERE user_id = ?1 AND status = 'paying' LIMIT 1").bind(u.id).first(),
+    env.DB.prepare("SELECT 1 FROM jam_awards WHERE user_id = ?1 AND kind = 'cash' AND status = 'checking' UNION ALL SELECT 1 FROM jam_prize_payments WHERE user_id = ?1 AND status = 'paying' LIMIT 1").bind(u.id).first(),
   ]);
-  // earnings the platform still owes (or a withdrawal on its way, or an open final settlement) are settled first
-  if ((owed?.n || 0) !== 0 || moving || settlement) return 'You have earnings with us, or a withdrawal on its way. Write to us to close your account: we pay a final settlement once the checks are complete.';
   if (prize) return 'You have claimed a prize that has not been sent yet. Wait until it has been sent before deleting your account.';
-  if (recentPayout) return 'A payout was sent within the last 30 days. Wait until 30 days have passed before deleting your account.';
   if (dispute) return 'You have an open payment dispute. Wait until it is resolved before deleting your account.';
   if (refReq) return 'You have an open refund request. Wait until it is resolved before deleting your account.';
   return null;
@@ -129,7 +121,7 @@ export async function deleteAccount(env: Env, userId: string): Promise<void> {
   // Capture email, card fingerprints, 30d refund count, and ban flag BEFORE anonymizing user rows.
   const [userRow, refRow, banRow, cardRows] = await Promise.all([
     db.prepare('SELECT email, status, refund_review_at FROM users WHERE id = ?').bind(userId).first<{ email: string | null; status: string; refund_review_at: number | null }>(),
-    db.prepare("SELECT COUNT(*) AS n FROM purchases p WHERE p.user_id = ? AND p.status = 'refunded' AND p.gifted_by IS NULL AND p.duplicate = 0 AND p.refunded_at > ? AND (p.risk_hold IS NULL OR p.risk_hold NOT LIKE 'takedown:%') AND EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = p.id AND COALESCE(q.origin, 'buyer') = 'buyer')").bind(userId, t - 30 * DAY_MS).first<{ n: number }>(),
+    db.prepare("SELECT COUNT(*) AS n FROM purchases p WHERE p.user_id = ? AND p.status = 'refunded' AND p.gifted_by IS NULL AND p.duplicate = 0 AND p.refunded_at > ? AND EXISTS (SELECT 1 FROM refund_requests q WHERE q.purchase_id = p.id AND COALESCE(q.origin, 'buyer') = 'buyer')").bind(userId, t - 30 * DAY_MS).first<{ n: number }>(),
     db.prepare('SELECT 1 FROM risk_bans WHERE creator_id = ? LIMIT 1').bind(userId).first(),
     db.prepare(
       `SELECT DISTINCT card_fp FROM account_cards WHERE user_id = ?1
@@ -240,6 +232,8 @@ export async function deleteAccount(env: Env, userId: string): Promise<void> {
     db.prepare('DELETE FROM downloads WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM coupon_holds WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM friend_shares WHERE user_id = ?').bind(userId),
+    // a prize winner's name and tax form reference stay only where a prize was paid: the yearly tax return needs them
+    db.prepare("DELETE FROM prize_payees WHERE user_id = ?1 AND NOT EXISTS (SELECT 1 FROM jam_prize_payments WHERE user_id = ?1 AND status IN ('paid', 'returned'))").bind(userId),
     ...forgetAdStmts(db, userId),
     // gift requests to and from it (gifts already given stay: they are purchases)
     db.prepare('DELETE FROM gift_requests WHERE from_id = ?1 OR to_id = ?1').bind(userId),

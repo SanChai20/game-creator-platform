@@ -767,7 +767,7 @@ export async function prizesOf(db, jamId, lang = null) {
     return {
       id: r.id, jam_id: r.jam_id, slot_key: r.slot_key, track: r.track, recipient_role: r.recipient_role,
       rank_from: r.rank_from, rank_to: r.rank_to, kind: r.kind, label, label_i18n: labels,
-      amount_pence: Number(r.amount_pence) || 0, config: cfg,
+      amount_cents: Number(r.amount_cents) || 0, config: cfg,
     };
   });
 }

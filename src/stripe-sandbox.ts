@@ -43,7 +43,7 @@ export const stripeAccountMissing = (env: Env): AccountLookup => {
   const get = async (path: string) => {
     try {
       return await fetch(`${env.STRIPE_API_BASE}${path}`, { headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, 'stripe-version': STRIPE_API_VERSION } });
-    } catch (e) { throw new AppError(502, `Stripe could not be reached: ${(e as Error).message}`, 'stripe_unknown'); }
+    } catch (e) { throw new AppError(502, `The payment service could not be reached: ${(e as Error).message}`, 'stripe_unknown'); }
   };
   let keyWorks: Promise<boolean> | null = null;
   return async (id) => {

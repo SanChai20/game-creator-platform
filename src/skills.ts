@@ -13,6 +13,7 @@ import { listingLangs } from './listing';
 import { AppError, bad, forbidden, notFound, type Env, type Project, type User } from './env';
 import { activeOfficialJamEntry, getProject, logEvent } from './projects';
 import { getSettings, type Settings } from './settings';
+import { usd } from './money';
 import { requireMonetizationLicense } from './license';
 import { ownsSkill, requireSeller, sellerBlock, splitSkillSale } from './earnings';
 import { saleStopped } from './risk';
@@ -49,7 +50,6 @@ export interface SkillTrRow {
 
 export { SKILL_LANGS, SKILL_TRANSLATION_LANGS, availableSkillLangs, missingSkillLangs, normalizeSkillLang, parseSkillI18n };
 
-const gbp = (c: number) => `£${(c / 100).toFixed(2)}`;   // GBP pence (src/money.ts)
 const langNameOf = (l: string) => (SKILL_LANG_NAMES as Record<string, string>)[l] || l;
 const skillI18nOf = (raw: unknown): Record<string, { description: string; content: string }> => parseSkillI18n(raw) as Record<string, { description: string; content: string }>;
 export const NO_CODE = 'A build skill holds a game\'s practices, never its code: the platform refuses code blocks, HTML and code-like lines, and never shares source files or assets.';
@@ -307,14 +307,14 @@ export async function skillGate(env: Env, s: Pick<Settings, 'skill_required_to_p
 /** Sets the skill's price: 0 shares it for free; otherwise within the platform's range. */
 export async function setSkillPrice(env: Env, s: Settings, p: Project, cents: unknown, actor: string) {
   const c = Math.round(Number(cents));
-  if (!Number.isFinite(c) || c < 0) throw bad('skill_price_cents must be 0 (free) or a price in pence (GBP).');
+  if (!Number.isFinite(c) || c < 0) throw bad('skill_price_cents must be 0 (free) or a price in cents (USD).');
   if (c > 0) {
     if (!s.paid_skills_enabled) throw forbidden('Selling build skills is turned off on this platform. Share it for free (0) instead.');
     const jam = await activeOfficialJamEntry(env, p.id);
     if (jam) {
       throw new AppError(409, `This game is entered in the official jam "${jam.title}" and must stay free until the jam results are frozen.`, 'jam_free_entry');
     }
-    if (c < s.skill_price_min_cents || c > s.skill_price_max_cents) throw bad(`A paid build skill costs from ${gbp(s.skill_price_min_cents)} to ${gbp(s.skill_price_max_cents)}.`);
+    if (c < s.skill_price_min_cents || c > s.skill_price_max_cents) throw bad(`A paid build skill costs from ${usd(s.skill_price_min_cents)} to ${usd(s.skill_price_max_cents)}.`);
     if (!(await env.DB.prepare('SELECT 1 FROM game_skills WHERE project_id = ? LIMIT 1').bind(p.id).first())) throw bad('There is no build skill to sell yet.', 'Ask the agent to write it first (build_skill {action: "write"}).');
     if (c !== (p.skill_price_cents || 0)) {
       await requireMonetizationLicense(env, p.owner_id, 'A valid creator license is required to sell build skills.');
@@ -323,7 +323,7 @@ export async function setSkillPrice(env: Env, s: Settings, p: Project, cents: un
   }
   if (c === (p.skill_price_cents || 0)) return;
   await env.DB.prepare('UPDATE projects SET skill_price_cents = ?, updated_at = ? WHERE id = ?').bind(c, now(), p.id).run();
-  await logEvent(env, p.id, 'skill_price', c ? `Build skill priced at ${gbp(c)}` : 'Build skill shared for free', null, actor);
+  await logEvent(env, p.id, 'skill_price', c ? `Build skill priced at ${usd(c)}` : 'Build skill shared for free', null, actor);
 }
 
 /** Who may read a skill's content: everyone for a free one; the creator, admins and buyers for a paid one. */
@@ -415,7 +415,8 @@ export async function storeList(env: Env, origin: string, user: User | null, q: 
   };
 }
 
-/** Whether a creator's paid items can be sold now: an active creator not barred by sanctions or a serious risk finding. */
+/** Whether a creator's paid items can be sold now: an active creator with a selling account that takes
+ *  payments, not barred by a serious risk finding (src/earnings.ts sellerBlock). */
 async function sellerReady(env: Env, p: Pick<Project, 'owner_id' | 'hidden_reason'>): Promise<boolean> {
   if (saleStopped(p.hidden_reason, null)) return false;
   return !(await sellerBlock(env, p.owner_id));
@@ -493,7 +494,7 @@ export async function skillForAgent(env: Env, origin: string, p: Project, versio
   const cov = row ? skillCoverage(row, refTrLangs) : { available: [], missing: [...SKILL_LANGS] };
   return {
     game: p.slug, live_version: p.live_version, newest_version: p.preview_version, shared: !!p.open_implementation,
-    price: p.skill_price_cents > 0 ? gbp(p.skill_price_cents) : 'free',
+    price: p.skill_price_cents > 0 ? usd(p.skill_price_cents) : 'free',
     platform_languages: SKILL_LANGS,
     for_version: target ?? null, written_for_this_version: !!row,
     available_languages: cov.available,
@@ -527,8 +528,8 @@ export async function skillForAgent(env: Env, origin: string, p: Project, versio
 /** Skill sales of one creator, apart from game sales. */
 export async function skillSalesOf(env: Env, ownerId: string) {
   const [total, byGame] = await Promise.all([
-    env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS gross, COALESCE(SUM(fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS fees, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net FROM skill_purchases WHERE owner_id = ? AND status = 'paid' AND COALESCE(currency, 'gbp') = 'gbp'").bind(ownerId).first<{ n: number; gross: number; fees: number; net: number }>(),
-    env.DB.prepare("SELECT p.id, p.title, p.slug, p.skill_copies AS copies, COUNT(x.id) AS n, COALESCE(SUM(x.price_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)), 0) AS gross, COALESCE(SUM(x.fee_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)), 0) AS fees, COALESCE(SUM(x.net_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)), 0) AS net FROM projects p LEFT JOIN skill_purchases x ON x.project_id = p.id AND x.status = 'paid' AND COALESCE(x.currency, 'gbp') = 'gbp' WHERE p.owner_id = ? AND (p.open_implementation = 1 OR x.id IS NOT NULL) GROUP BY p.id ORDER BY net DESC, copies DESC").bind(ownerId).all<any>(),
+    env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS gross, COALESCE(SUM(fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS fees, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net FROM skill_purchases WHERE owner_id = ? AND status = 'paid' AND currency = 'usd'").bind(ownerId).first<{ n: number; gross: number; fees: number; net: number }>(),
+    env.DB.prepare("SELECT p.id, p.title, p.slug, p.skill_copies AS copies, COUNT(x.id) AS n, COALESCE(SUM(x.price_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)), 0) AS gross, COALESCE(SUM(x.fee_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)), 0) AS fees, COALESCE(SUM(x.net_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)), 0) AS net FROM projects p LEFT JOIN skill_purchases x ON x.project_id = p.id AND x.status = 'paid' AND x.currency = 'usd' WHERE p.owner_id = ? AND (p.open_implementation = 1 OR x.id IS NOT NULL) GROUP BY p.id ORDER BY net DESC, copies DESC").bind(ownerId).all<any>(),
   ]);
   return { total: total || { n: 0, gross: 0, fees: 0, net: 0 }, by_game: byGame.results };
 }

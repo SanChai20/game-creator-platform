@@ -51,7 +51,7 @@ apiV1Registry
   .tag('Console', 'Creator console projects, analytics, feedback, agents, and settings')
   .tag('Versions', 'Creator project builds, deploys, previews, and exports')
   .tag('Purchases', 'Checkouts, licenses, gifts, refunds, purchase history, and help')
-  .tag('Earnings', 'Creator earnings, revenue analytics, ledger, payouts, and safety')
+  .tag('Earnings', 'Creator sales, revenue analytics, the selling account, and safety')
   .tag('Social', 'Profiles, jams, community boards, clips, levels, collections, friends, and parties')
   .tag('Collab', 'Project collaboration, members, invites, branches, and change requests')
   .tag('Follows', 'Creator following and notification bell')
@@ -281,15 +281,15 @@ export function registerV1OpenApiRoutes(): void {
   reg('post', '/api/v1/console/purchase-help/:id/refund', 'Issue direct refund from purchase help case', 'Purchases');
   reg('post', '/api/v1/console/purchase-help/:id/refund-request', 'Submit team refund request on purchase help case', 'Purchases');
 
-  // Earnings, Revenue, Payouts, Safety & Settlement
-  reg('get', '/api/v1/console/earnings', 'Creator earnings dashboard, balance, eligibility, and policy summary', 'Earnings', 'session', {
+  // Earnings, Revenue, Selling Account & Safety
+  reg('get', '/api/v1/console/earnings', 'Creator sales summary, selling account state, and policy summary', 'Earnings', 'session', {
     operationId: 'getCreatorEarnings',
   });
-  reg('get', '/api/v1/console/earnings/ledger', 'List creator earnings ledger lines', 'Earnings');
-  reg('get', '/api/v1/console/earnings/withdrawals', 'List creator withdrawal history', 'Earnings');
-  reg('get', '/api/v1/console/earnings/withdrawals/:id/record', 'Printable withdrawal record HTML', 'Earnings', 'session', {
-    responses: { 200: { description: 'HTML withdrawal record', contentType: 'text/html' } },
-  });
+  reg('post', '/api/v1/billing/seller-account', 'Open the creator selling account, or continue its onboarding (returns a one-time link)', 'Earnings');
+  reg('post', '/api/v1/billing/seller-account/dashboard', 'One-time link to the selling account dashboard (balance, payouts, disputes, tax forms)', 'Earnings');
+  reg('post', '/api/v1/billing/seller-account/refresh', 'Read the current state of the selling account', 'Earnings');
+  reg('post', '/api/v1/billing/seller-account/reset', 'Drop a selling account that never sold anything, to open one in another country', 'Earnings');
+  reg('post', '/api/v1/billing/seller-account/agreement', 'Accept the current Creator Distribution Agreement', 'Earnings');
   reg('post', '/api/v1/console/earnings/risk/appeal', 'File appeal for risk review decision', 'Earnings');
   reg('get', '/api/v1/console/earnings/orders', 'Paginated creator orders', 'Earnings', 'session', {
     operationId: 'listEarningsOrders',
@@ -299,7 +299,6 @@ export function registerV1OpenApiRoutes(): void {
     operationId: 'streamEarningsOrdersCsv',
     responses: { 200: { description: 'UTF-8 CSV stream', contentType: 'text/csv' } },
   });
-  reg('get', '/api/v1/console/earnings/by-project', 'Ledger breakdown by project for owner', 'Earnings');
   reg('get', '/api/v1/console/earnings/by-game', 'Earnings breakdown by game', 'Earnings');
   reg('get', '/api/v1/console/earnings/by-skill', 'Earnings breakdown by build skill', 'Earnings');
   reg('get', '/api/v1/console/projects/:id/revenue', 'Project revenue breakdown and commission split', 'Earnings', 'session', {
@@ -310,33 +309,11 @@ export function registerV1OpenApiRoutes(): void {
     operationId: 'streamProjectOrdersCsv',
     responses: { 200: { description: 'UTF-8 CSV stream', contentType: 'text/csv' } },
   });
-  reg('get', '/api/v1/console/projects/:id/ledger', 'Project ledger entries and totals', 'Earnings', 'session', { query: PaginationQuery });
-  reg('put', '/api/v1/console/payout-profile', 'Update creator payout and tax profile', 'Earnings');
-  reg('get', '/api/v1/console/identity', 'Get creator identity verification status', 'Earnings');
-  reg('post', '/api/v1/console/identity', 'Start creator identity verification session', 'Earnings');
-  reg('get', '/api/v1/console/payout-requirements', 'Get dynamic payout bank account form fields', 'Earnings');
-  reg('post', '/api/v1/console/payout-requirements', 'Refresh dynamic payout bank account form fields', 'Earnings');
-  reg('put', '/api/v1/console/payout-recipient', 'Bind creator payout bank recipient', 'Earnings');
-  reg('get', '/api/v1/console/projects/:id/payout', 'View delegated project payout state', 'Earnings');
-  reg('get', '/api/v1/console/projects/:id/payout/requirements', 'Get delegated project payout account form fields', 'Earnings');
-  reg('post', '/api/v1/console/projects/:id/payout/requirements', 'Refresh delegated project payout account form fields', 'Earnings');
-  reg('put', '/api/v1/console/projects/:id/payout/profile', 'Prepare delegated payout profile change for owner confirmation', 'Earnings');
-  reg('put', '/api/v1/console/projects/:id/payout/account', 'Prepare delegated payout bank account change for owner confirmation', 'Earnings');
-  reg('get', '/api/v1/console/payout-changes', 'List pending delegated payout changes for owner', 'Earnings');
-  reg('post', '/api/v1/console/payout-changes/:id/confirm', 'Owner confirmation of delegated payout change', 'Earnings');
-  reg('post', '/api/v1/console/payout-changes/:id/reject', 'Owner rejection of delegated payout change', 'Earnings');
-  reg('post', '/api/v1/console/payouts', 'Request withdrawal quote', 'Earnings');
-  reg('post', '/api/v1/console/payouts/:id/authorize', 'Authorize withdrawal transfer', 'Earnings');
-  reg('post', '/api/v1/console/payouts/:id/cancel', 'Cancel pending withdrawal', 'Earnings');
-  reg('post', '/api/v1/console/payouts/:id/received', 'Confirm withdrawal receipt', 'Earnings');
   reg('post', '/api/v1/console/safety/:id', 'Answer account safety check', 'Earnings');
   reg('get', '/api/v1/safety/emergency', 'Render emergency account safety lock confirmation page', 'Earnings', 'none', {
     responses: { 200: { description: 'HTML safety confirmation page', contentType: 'text/html' } },
   });
-  reg('post', '/api/v1/safety/emergency', 'Execute emergency payout lock and session revocation', 'Earnings', 'none');
-  reg('get', '/api/v1/settlement/:token', 'View emailed final settlement payout link', 'Earnings', 'none');
-  reg('post', '/api/v1/settlement/:token/quote', 'Request quote for final settlement link', 'Earnings', 'none');
-  reg('post', '/api/v1/settlement/:token/authorize', 'Authorize final settlement payout', 'Earnings', 'none');
+  reg('post', '/api/v1/safety/emergency', 'Execute emergency selling account lock and session revocation', 'Earnings', 'none');
 
   // Social, Profiles, Jams, Board, Clips, Levels, Collections & Copyright
   reg('get', '/api/v1/players/:id', 'View public player profile', 'Social', 'none');
@@ -488,13 +465,7 @@ export function registerV1OpenApiRoutes(): void {
 
   // Webhooks (Canonical /webhooks/* and versioned compatibility paths)
   reg('post', '/webhooks/stripe', 'Receive signed Stripe webhook events', 'Webhooks', 'webhook', { operationId: 'stripeWebhook' });
-  reg('post', '/webhooks/wise', 'Receive signed Wise transfer/balance webhook events', 'Webhooks', 'webhook', { operationId: 'wiseWebhook' });
-  reg('post', '/webhooks/didit', 'Receive signed Didit identity verification webhook events', 'Webhooks', 'webhook', { operationId: 'diditWebhook' });
-  reg('post', '/webhooks/taxbandits', 'Receive signed TaxBandits tax filing webhook events', 'Webhooks', 'webhook', { operationId: 'taxbanditsWebhook' });
   reg('post', '/api/v1/stripe/webhook', 'Receive signed Stripe webhook events (compat path)', 'Webhooks', 'webhook');
-  reg('post', '/api/v1/wise/webhook', 'Receive signed Wise webhook events (compat path)', 'Webhooks', 'webhook');
-  reg('post', '/api/v1/didit/webhook', 'Receive signed Didit webhook events (compat path)', 'Webhooks', 'webhook');
-  reg('post', '/api/v1/taxbandits/webhook', 'Receive signed TaxBandits webhook events (compat path)', 'Webhooks', 'webhook');
 }
 
 const api = createRouter();

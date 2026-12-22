@@ -51,7 +51,7 @@ export function slugify(s: string): string {
 export const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 export const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 export function parseJson<T>(s: string | null | undefined, fallback: T): T { try { return s ? JSON.parse(s) : fallback; } catch { return fallback; } }
-/** £12.34 for 1234 pence: GBP is the only business currency (src/money.ts). */
+/** $12.34 for 1234 cents: USD is the only business currency (src/money.ts). */
 export { usd } from './money';
 
 // File types, transfer encodings and the path rules live in src/asset-path.js, shared with the game runtime and tests.

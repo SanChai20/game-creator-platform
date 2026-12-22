@@ -1,18 +1,11 @@
 // HearthCade platform Worker: web API, OAuth authorization server, MCP server, and static hosting
 // for the web app, the SDK, the kits and the vendored Three.js build.
 import { livePatrol } from './live-patrol';
-import { retireChangeRecipients } from './payout-delegation';
 // @ts-ignore plain JS module
 import { auditRequest } from './project-audit';
-import { reconcileCash } from './cash';
-import { settlementRounds } from './settlement';
-import { bootstrapSanctions, refreshSanctions } from './sanctions';
-import { drainBlocklistRetries, refreshStale } from './identity';
-import { fillRefundFx, refundNoticesDue, removalRefunds } from './refunds';
-import { finishTakedownHolds } from './risk-admin';
-import { bookDuePenalties } from './risk-penalty';
-import { retrySaleRisk } from './earnings';
-import { fillProcessingFees, fillPaymentFees, runPayouts } from './payouts';
+import { refundNoticesDue, removalRefunds } from './refunds';
+import { finishTakedowns } from './takedown';
+import { readSaleCharges, retrySaleRisk } from './earnings';
 import { dailyRisk, runRiskQueue } from './risk';
 import { restoreDue } from './copyright';
 import { phaseNotices as jamNotices } from './jams.js';
@@ -111,21 +104,12 @@ type App = { Bindings: Env; Variables: AppVariables };
 const app = new Hono<App>();
 const originOf = (env: Env, req: Request) => resolveSiteOrigins(env, new URL(req.url)).play;
 
-const WEBHOOK_PATHS = new Set([
-  '/webhooks/stripe',
-  '/webhooks/wise',
-  '/webhooks/didit',
-  '/webhooks/taxbandits',
-  '/api/stripe/webhook',
-  '/api/wise/webhook',
-  '/api/didit/webhook',
-  '/api/taxbandits/webhook',
-]);
+const WEBHOOK_PATHS = new Set(['/webhooks/stripe', '/api/stripe/webhook']);
 
 // Machine endpoints that keep answering on the Worker's other hosts (workers.dev, www): game Workers deployed before a
 // domain move call back to the address they were deployed with, and agents keep their configured MCP URL. None of them
 // sets a cookie. Everything else (pages, cookie-session API) moves to its canonical site origin.
-const MACHINE_PATHS = /^\/(webhooks\/|api\/(?:v1\/)?(?:rt|upload|download)\/|api\/(?:stripe|wise|didit|taxbandits)\/webhook$|mcp(\/|$)|oauth\/(token|register|norulo|device(\/token)?)$|\.well-known\/|sdk\/|kits\/|vendor\/|guides\/|templates\/|cli\/|__game\/)/;
+const MACHINE_PATHS = /^\/(webhooks\/|api\/(?:v1\/)?(?:rt|upload|download)\/|api\/stripe\/webhook$|mcp(\/|$)|oauth\/(token|register|norulo|device(\/token)?)$|\.well-known\/|sdk\/|kits\/|vendor\/|guides\/|templates\/|cli\/|__game\/)/;
 const NON_PAGE_PATHS = /^\/(?:api\/|webhooks\/|assets\/|fonts\/|icons\/|download\/|embed\/|oembed$|authorize$|favicon\.(?:svg|ico)$|manifest\.webmanifest$|sw\.js$|offline\.html$|robots\.txt$|sitemap\.xml$|llms(?:-full)?\.txt$)/;
 export function canonicalRedirect(env: Pick<Env, 'PUBLIC_ORIGIN' | 'CREATOR_ORIGIN' | 'ADMIN_ORIGIN' | 'DEPLOY_DRIVER'>, url: URL, method = 'GET'): Response | null {
   if (MACHINE_PATHS.test(url.pathname)) return null;
@@ -1122,16 +1106,10 @@ export async function dispatchScheduledCron(cron: string, env: Env): Promise<voi
       };
       try {
         await money(() => job('stripe events', () => retryStripeEvents(env)));
-        await money(() => job('cash in transit', () => reconcileCash(env)));
-        await money(() => job('processing fees', () => fillProcessingFees(env)));
-        await money(() => job('payment fees', () => fillPaymentFees(env)));
-        await money(() => job('refund exchange', () => fillRefundFx(env)));
-        await money(() => job('takedown holds', () => finishTakedownHolds(env)));
+        await money(() => job('sale charges', () => readSaleCharges(env)));
+        await money(() => job('takedown awards', () => finishTakedowns(env)));
         await money(() => job('removal refunds', () => removalRefunds(env)));
-        await money(() => job('risk penalties', () => bookDuePenalties(env)));
         await money(() => job('refund notices', () => refundNoticesDue(env)));
-        if (env.WISE_API_BASE) await money(() => job('payouts', async () => runPayouts(env, await getSettings(env))));
-        if (env.WISE_API_BASE) await money(() => job('change recipients', () => retireChangeRecipients(env)));
         await money(() => job('commission change', () => applyCommissionChange(env)));
         // the outboxes move no money: they still run when a money job overran
         await job('email outbox', () => drainOutbox(env));
@@ -1145,7 +1123,6 @@ export async function dispatchScheduledCron(cron: string, env: Env): Promise<voi
       // 4,14,24,34,44,54 * * * * — Lane B: AI Triage & Moderation Queues
       await job('risk model', async () => runRiskQueue(env, await getSettings(env)));
       await job('sale risk retry', () => retrySaleRisk(env));
-      await job('identity checks', () => refreshStale(env));
       // jams: lock entries & revoke unused passes at close, advance auditing/auto-freeze, fulfill awards & expire promos/holds, then send phase notices
       await job('jams', async () => {
         const errs: string[] = [];
@@ -1155,8 +1132,6 @@ export async function dispatchScheduledCron(cron: string, env: Env): Promise<voi
         if (errs.length) throw new Error(errs.join('; '));
       });
       await job('copyright restores', () => restoreDue(env));
-      await job('blocklist retries', () => drainBlocklistRetries(env));
-      await job('sanctions bootstrap', () => bootstrapSanctions(env));
       await job('ai triage', () => runAiTriageQueues(env));
       // what waits for an admin and has no email of its own: each new item announced once (src/admin-inbox.ts)
       await job('admin queues', () => { const base = env.PUBLIC_ORIGIN || 'https://hearthcade.com'; return announceQueues(env, notifyAdmins, env.ADMIN_ORIGIN || resolveSiteOrigins({ ...env, PUBLIC_ORIGIN: base }, new URL(base)).admin); });
@@ -1225,8 +1200,6 @@ export async function dispatchScheduledCron(cron: string, env: Env): Promise<voi
       await job('risk daily', async () => dailyRisk(env, await getSettings(env)));
       await job('live patrol', () => livePatrol(env, t));
       await job('gift requests', () => eachStmt(giftCleanupStmts(env, t)));
-      await job('sanctions list', () => refreshSanctions(env));
-      await job('final settlements', () => settlementRounds(env));
       await job('trials', () => env.DB.prepare('DELETE FROM trial_launches WHERE started_at < ? AND trial_until < ?').bind(t - 7 * 86400000, t).run());
       break;
     }

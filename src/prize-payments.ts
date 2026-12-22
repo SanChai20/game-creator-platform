@@ -1,10 +1,10 @@
 // Game Jam cash prizes, paid by the company straight to the winner (sanchai, 2026-12-22).
 //
-// A cash prize never enters a creator's balance and never becomes a withdrawal: only royalties can be withdrawn
-// (src/payouts.ts). The winner claims the prize and completes the same identity, tax and payout-account checks as a
-// creator; the site then tells the admins the prize is ready. An admin starts the payment here (which locks it, so nobody
-// else sends it too), sends the money from the business account at the bank or payment service, and records the
-// transaction id. Nothing in this file moves money.
+// A cash prize has nothing to do with a creator's sales: those are paid on their own selling account (docs/connect-usd.md).
+// The winner claims the prize; an admin asks them by email for what the payment needs, checks it and records it here
+// (src/prize-payee.ts), which makes the prize ready. An admin then starts the payment (which locks it, so nobody else
+// sends it too), sends the money from the company's account at the bank or payment service, and records the transaction id.
+// Nothing in this file moves money.
 //
 //   checking + ready ──start──▶ paying ──mark paid──▶ paid  (the award becomes fulfilled)
 //                                 │                     └──came back──▶ returned (the award is ready to pay again)
@@ -13,8 +13,7 @@
 // One award has at most one live (paying or paid) row and one transaction id is used once: both are unique indexes.
 import { AppError, bad, notFound, type Env } from './env';
 import { getSettings, type Settings } from './settings';
-import { journal, type JournalLine } from './earnings';
-import { payeeOf, prizeWithholding } from './prize-payee';
+import { payeeOf, prizeWithholding, savePayee, type PrizePayee } from './prize-payee';
 import { awardStanding, notifyJamAwardEvent, prizeLabel, processCheckingCashAward, type JamAwardRow, type JamRow } from './jam-prizes';
 import { notifyAdmins } from './mail';
 import { OPERATOR } from './contracts/game';
@@ -23,7 +22,7 @@ import { now, parseJson, rid } from './util';
 
 const DAY = 86400000;
 /** The ways an admin can send a prize. A label on the record, nothing more: no payment service is called from here. */
-export const PAY_METHODS = ['wise', 'paypal', 'bank', 'other'] as const;
+export const PAY_METHODS = ['bank', 'wise', 'paypal', 'other'] as const;
 export type PayMethod = (typeof PAY_METHODS)[number];
 /** What prizes are set in today. Every payment row keeps its own currency, so past ones stay right if this changes. */
 const prizeCurrency = () => CURRENCY.toUpperCase();
@@ -38,7 +37,7 @@ export interface PrizePaymentRow {
   id: string; award_id: string; jam_id: string; user_id: string; status: 'paying' | 'paid' | 'released' | 'returned'; method: string; currency: string;
   gross_amount: number; withheld_amount: number; net_amount: number; withholding_basis: string; withholding_percent: number;
   payee_name: string; payee_country: string; tax_form: string; tax_form_ref: string | null; reference: string;
-  external_ref: string | null; sent_currency: string | null; sent_amount: number | null; fee_amount: number; funded_from: 'payout_balance' | 'other_account' | null;
+  external_ref: string | null; sent_currency: string | null; sent_amount: number | null; fee_amount: number;
   usd_rate: string | null; returned_amount: number | null; note: string | null; started_by: string; started_at: number;
   paid_by: string | null; paid_at: number | null; recorded_at: number | null; closed_by: string | null; closed_at: number | null; closed_reason: string | null;
 }
@@ -58,7 +57,7 @@ export function transferText(brand: string, jamTitle: string, awardId: string, s
 const noteOf = (v: unknown, max = 500) => String(v ?? '').trim().slice(0, max) || null;
 async function cashAward(env: Env, awardId: string): Promise<JamAwardRow> {
   const a = await env.DB.prepare('SELECT * FROM jam_awards WHERE id = ?').bind(awardId).first<JamAwardRow>();
-  if (!a || a.kind !== 'cash_gbp') throw notFound('Prize not found.');
+  if (!a || a.kind !== 'cash') throw notFound('Prize not found.');
   return a;
 }
 async function paymentOf(env: Env, id: string): Promise<PrizePaymentRow> {
@@ -72,9 +71,17 @@ const BLOCKED: Record<string, string> = {
   tax_basis_unset: 'Set "Tax on prizes to winners outside the US" in Settings first (ask your tax adviser), then pay winners who gave a W-8BEN.',
 };
 
+/** Records what an admin checked with the winner of a prize (for all of their prizes), and looks at their claims again. */
+export async function recordPrizePayee(env: Env, adminId: string, awardId: string, b: Record<string, unknown>, at = now()): Promise<PrizePayee> {
+  const award = await cashAward(env, awardId), p = await savePayee(env, adminId, award.user_id, b, at);
+  const open = (await env.DB.prepare("SELECT id FROM jam_awards WHERE user_id = ? AND kind = 'cash' AND status = 'checking'").bind(award.user_id).all<{ id: string }>()).results;
+  for (const a of open) await recheck(env, a.id, at);
+  return p;
+}
+
 /** Takes the prize for payment: the checks are run again now, the amounts are fixed, and nobody else can start it. */
 export async function startPrizePayment(env: Env, adminId: string, awardId: string, b: { method?: unknown; note?: unknown }, at = now()): Promise<PrizePaymentRow> {
-  const method = PAY_METHODS.find((m) => m === (b.method ?? 'wise'));
+  const method = PAY_METHODS.find((m) => m === (b.method ?? 'bank'));
   if (!method) throw bad('Choose how the prize is sent.');
   const note = noteOf(b.note), award = await cashAward(env, awardId);
   const live = await livePayment(env, awardId);
@@ -84,22 +91,18 @@ export async function startPrizePayment(env: Env, adminId: string, awardId: stri
   if (!s.jam_cash_prizes_enabled) throw new AppError(409, 'Cash prizes are switched off.', 'cash_prizes_disabled');
   const st = await awardStanding(env, award);
   if (st.revoke || st.wait) throw new AppError(409, `This prize cannot be paid now (${st.revoke || st.wait}).`, 'award_not_payable');
-  const c = await payeeOf(env, s, award.user_id, award.amount_pence, at);
+  const c = await payeeOf(env, s, award.user_id, award.amount_cents, at);
   if (c.reason) throw new AppError(409, BLOCKED[c.reason] || `This prize cannot be paid now (${c.reason}).`, 'award_not_payable');
-  const who = c.payee!, w = c.withholding!;
-  // the account on file is the usual route; another way needs a word on why
-  if (c.account && method === 'wise') throw new AppError(409, `The winner's payout account cannot be used (${c.account}). Wait for it, or pay another way and say why in the note.`, 'prize_account');
-  if ((c.account || who.currency === 'CNY') && !note) throw new AppError(409, 'Write a note first: how this winner is paid and who confirmed it.', 'prize_note_required');
-  const net = award.amount_pence - w.pence;
+  const who = c.payee!, w = c.withholding!, net = award.amount_cents - w.cents;
   if (net <= 0) throw new AppError(409, 'Nothing is left of this prize after tax.', 'award_not_payable');
   const id = 'jpp_' + rid(14);
   // The award must still be the one checked above; the unique index refuses a second live payment.
   const r = await env.DB.prepare(`INSERT OR IGNORE INTO jam_prize_payments (id, award_id, jam_id, user_id, status, method, currency, gross_amount, withheld_amount, net_amount, withholding_basis, withholding_percent,
       payee_name, payee_country, tax_form, tax_form_ref, reference, note, started_by, started_at)
-    SELECT ?1, a.id, a.jam_id, a.user_id, 'paying', ?2, ?18, a.amount_pence, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14
-    FROM jam_awards a WHERE a.id = ?15 AND a.kind = 'cash_gbp' AND a.status = 'checking' AND a.user_id = ?16 AND a.amount_pence = ?17`)
-    .bind(id, method, w.pence, net, w.basis, w.percent, who.name, who.country, who.tax_form, who.tax_form_ref,
-      transferText(String(s.brand_name || 'HearthCade'), st.jam!.title, award.id, st.game?.slug), note, adminId, at, award.id, award.user_id, award.amount_pence, prizeCurrency()).run();
+    SELECT ?1, a.id, a.jam_id, a.user_id, 'paying', ?2, ?18, a.amount_cents, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14
+    FROM jam_awards a WHERE a.id = ?15 AND a.kind = 'cash' AND a.status = 'checking' AND a.user_id = ?16 AND a.amount_cents = ?17`)
+    .bind(id, method, w.cents, net, w.basis, w.percent, who.name, who.country, who.tax_form, who.tax_form_ref,
+      transferText(String(s.brand_name || 'HearthCade'), st.jam!.title, award.id, st.game?.slug), note, adminId, at, award.id, award.user_id, award.amount_cents, prizeCurrency()).run();
   if (!r.meta.changes) throw new AppError(409, 'This prize is already being paid.', 'prize_payment_exists');
   return paymentOf(env, id);
 }
@@ -115,29 +118,24 @@ export async function markPrizePaid(env: Env, adminId: string, paymentId: string
   const paidAt = Math.min(day, at);
   if (!Number.isFinite(day) || day > at + DAY || day < p.started_at - DAY) throw bad('Enter the day the money was sent (not in the future, not before the payment was started).');
   const cur = String(b.sent_currency || p.currency).trim().toUpperCase();
-  if (!/^[A-Z]{3}$/.test(cur)) throw bad('Enter the currency the winner is sent, such as GBP or USD.');
+  if (!/^[A-Z]{3}$/.test(cur)) throw bad('Enter the currency the winner is sent, such as USD or EUR.');
   const sent = cur === p.currency && (b.sent_amount == null || b.sent_amount === '') ? p.net_amount : parseAmount(b.sent_amount, cur);
   if (!sent) throw bad('Enter the amount the winner is sent.');
   if (cur === p.currency && sent !== p.net_amount) throw new AppError(409, `The winner is due ${money(p.net_amount, p.currency)}. Correct the amount, or put this payment back if the wrong sum was sent and settle it first.`, 'prize_amount_mismatch');
   const fee = b.fee == null || b.fee === '' ? 0 : parseAmount(b.fee, p.currency);
   if (fee == null) throw bad('Enter the fee as an amount, such as 1.20.');
-  const from = b.funded_from === 'other_account' ? 'other_account' : 'payout_balance';
-  if (b.funded_from != null && b.funded_from !== 'other_account' && b.funded_from !== 'payout_balance') throw bad('Choose the account the money came from.');
   const usd = p.currency === 'USD' ? 1 : b.usd_rate == null || b.usd_rate === '' ? null : Number(b.usd_rate);
   if (usd != null && !(usd > 0 && usd < 1000)) throw bad('Enter the rate to US dollars, such as 1.27.');
   const rate = usd == null ? null : String(usd);
   if (await env.DB.prepare('SELECT 1 FROM jam_prize_payments WHERE method = ? AND external_ref = ? AND id != ?').bind(p.method, ref, p.id).first())
     throw new AppError(409, 'This transaction id is already recorded for another prize.', 'prize_ref_used');
-  const lines: JournalLine[] = [['platform_prize_expense', p.gross_amount], ['provider_expense', fee], ['withholding', -p.withheld_amount], [cashAccount(from), -(p.net_amount + fee)]];
-  const guard = { sql: "EXISTS (SELECT 1 FROM jam_prize_payments WHERE id = ? AND status = 'paid' AND recorded_at = ?)", args: [p.id, at] };
   const [u] = await env.DB.batch([
-    env.DB.prepare(`UPDATE jam_prize_payments SET status = 'paid', external_ref = ?1, paid_at = ?2, paid_by = ?3, recorded_at = ?4, sent_currency = ?5, sent_amount = ?6, fee_amount = ?7, funded_from = ?8, usd_rate = ?9,
-        note = CASE WHEN ?10 IS NULL THEN note WHEN note IS NULL THEN ?10 ELSE note || ' / ' || ?10 END WHERE id = ?11 AND status = 'paying'`)
-      .bind(ref, paidAt, adminId, at, cur, sent, fee, from, rate, noteOf(b.note), p.id),
+    env.DB.prepare(`UPDATE jam_prize_payments SET status = 'paid', external_ref = ?1, paid_at = ?2, paid_by = ?3, recorded_at = ?4, sent_currency = ?5, sent_amount = ?6, fee_amount = ?7, usd_rate = ?8,
+        note = CASE WHEN ?9 IS NULL THEN note WHEN note IS NULL THEN ?9 ELSE note || ' / ' || ?9 END WHERE id = ?10 AND status = 'paying'`)
+      .bind(ref, paidAt, adminId, at, cur, sent, fee, rate, noteOf(b.note), p.id),
     // A prize revoked or held while the money was on its way keeps that state; the payment is on record all the same.
     env.DB.prepare(`UPDATE jam_awards SET status = CASE WHEN status = 'checking' THEN 'fulfilled' ELSE status END, fulfilled_at = ?1, check_reason = NULL, pay_ready_at = NULL, updated_at = ?1
         WHERE id = ?2 AND EXISTS (SELECT 1 FROM jam_prize_payments WHERE id = ?3 AND status = 'paid' AND recorded_at = ?1)`).bind(at, p.award_id, p.id),
-    ...journal(env, p.id, 'prize_paid', lines, { evidence: `${p.method} ${ref}`, currency: p.currency.toLowerCase(), at, guard }),
   ]);
   if (!u.meta.changes) throw new AppError(409, 'This payment is closed.', 'prize_payment_closed');
   const award = await cashAward(env, p.award_id);
@@ -155,9 +153,6 @@ export async function alertPaidStopped(env: Env, award: JamAwardRow, net: string
   }).catch(() => 0);
 }
 
-/** The books' account the money left: the balance that also pays creators (src/cash.ts), or any other of the company's. */
-const cashAccount = (from: PrizePaymentRow['funded_from']) => (from === 'other_account' ? 'company_cash' : 'wise_cash');
-
 /** The admin started the payment but sent nothing: the prize can be paid again. */
 export async function releasePrizePayment(env: Env, adminId: string, paymentId: string, b: { reason?: unknown; nothing_sent?: unknown }, at = now()): Promise<PrizePaymentRow> {
   const p = await paymentOf(env, paymentId);
@@ -171,7 +166,7 @@ export async function releasePrizePayment(env: Env, adminId: string, paymentId: 
   return paymentOf(env, p.id);
 }
 
-/** Money that was sent came back (refused by the bank, or returned by the winner): booked, and the prize can be paid again
+/** Money that was sent came back (refused by the bank, or returned by the winner): recorded, and the prize can be paid again
  *  unless it was revoked. */
 export async function returnPrizePayment(env: Env, adminId: string, paymentId: string, b: { reason?: unknown; returned?: unknown }, at = now()): Promise<PrizePaymentRow> {
   const p = await paymentOf(env, paymentId);
@@ -180,12 +175,9 @@ export async function returnPrizePayment(env: Env, adminId: string, paymentId: s
   if (!reason) throw bad('Say why the money came back.');
   const back = b.returned == null || b.returned === '' ? p.net_amount : parseAmount(b.returned, p.currency);
   if (back == null || back <= 0 || back > p.net_amount) throw bad(`Enter what came back (at most ${money(p.net_amount, p.currency)}).`);
-  const guard = { sql: "EXISTS (SELECT 1 FROM jam_prize_payments WHERE id = ? AND status = 'returned' AND closed_at = ?)", args: [p.id, at] };
   const [u] = await env.DB.batch([
     env.DB.prepare("UPDATE jam_prize_payments SET status = 'returned', closed_by = ?, closed_at = ?, closed_reason = ?, returned_amount = ? WHERE id = ? AND status = 'paid'").bind(adminId, at, reason, back, p.id),
     env.DB.prepare(`UPDATE jam_awards SET status = CASE WHEN status = 'fulfilled' THEN 'checking' ELSE status END, fulfilled_at = NULL, check_reason = NULL, pay_ready_at = NULL, updated_at = ?1 WHERE id = ?2 AND EXISTS (SELECT 1 FROM jam_prize_payments WHERE id = ?3 AND status = 'returned' AND closed_at = ?1)`).bind(at, p.award_id, p.id),
-    // what the bank kept on the way back is a cost of sending it, not part of the prize
-    ...journal(env, p.id, 'prize_returned', [[cashAccount(p.funded_from), back], ['provider_expense', p.net_amount - back], ['withholding', p.withheld_amount], ['platform_prize_expense', -p.gross_amount]], { evidence: `${p.method} ${p.external_ref}`, currency: p.currency.toLowerCase(), at, guard }),
   ]);
   if (!u.meta.changes) throw new AppError(409, 'This payment is closed.', 'prize_payment_closed');
   await recheck(env, p.award_id, at);
@@ -198,7 +190,7 @@ async function tellWinnerPaid(env: Env, award: JamAwardRow, p: PrizePaymentRow, 
   if (!jam) return;
   const game = award.project_id ? await env.DB.prepare('SELECT id, slug, title FROM projects WHERE id = ?').bind(award.project_id).first<{ id: string; slug: string; title: string }>() : null;
   await notifyJamAwardEvent(env, {
-    event: 'jam_prize_paid', jam, userId: award.user_id, awardId: award.id, kind: 'cash_gbp', label: await prizeLabel(env, award.prize_id), rank: award.rank, amountPence: award.amount_pence, game, at,
+    event: 'jam_prize_paid', jam, userId: award.user_id, awardId: award.id, kind: 'cash', label: await prizeLabel(env, award.prize_id), rank: award.rank, amountCents: award.amount_cents, game, at,
     payment: { id: p.id, net: money(p.net_amount, p.currency), withheld: p.withheld_amount ? money(p.withheld_amount, p.currency) : null, sent: money(p.sent_amount || 0, p.sent_currency || p.currency), ref: p.external_ref || '', day: new Date(p.paid_at || at).toISOString().slice(0, 10) },
   });
 }
@@ -207,22 +199,22 @@ async function tellWinnerPaid(env: Env, award: JamAwardRow, p: PrizePaymentRow, 
 
 /** Every cash prize with where it stands, newest first; `open` leaves out the ones that are finished. */
 export async function prizeQueue(env: Env, o: { open?: boolean } = {}): Promise<Record<string, unknown>[]> {
-  const rows = (await env.DB.prepare(`SELECT a.id, a.jam_id, a.project_id, a.user_id, a.rank, a.amount_pence, a.status, a.claim_due_at, a.claimed_at, a.fulfilled_at, a.revoked_reason, a.check_reason, a.pay_ready_at, a.passed_from,
+  const rows = (await env.DB.prepare(`SELECT a.id, a.jam_id, a.project_id, a.user_id, a.rank, a.amount_cents, a.status, a.claim_due_at, a.claimed_at, a.fulfilled_at, a.revoked_reason, a.check_reason, a.pay_ready_at, a.passed_from,
       n.id AS passed_to, j.title AS jam_title, j.slug AS jam_slug, p.title AS game_title, p.slug AS game_slug, u.name AS user_name, u.email AS user_email, pr.label_i18n,
-      f.legal_name, f.country, f.tax_form, f.tax_form_ref, f.tax_expires_at, f.tin_match, f.tax_treaty, f.recipient_currency, f.recipient_summary, f.recipient_holder, f.recipient_last4, f.recipient_verified_at,
+      f.payable, f.legal_name, f.country, f.tax_form, f.tax_form_ref, f.tax_form_signed_at, f.treaty_percent, f.backup_withholding, f.note AS payee_note, f.checked_at,
       y.id AS pay_id, y.status AS pay_status, y.method, y.currency, y.net_amount, y.withheld_amount, y.withholding_basis, y.withholding_percent, y.reference, y.external_ref, y.sent_currency, y.sent_amount, y.fee_amount, y.note, y.started_at, y.paid_at, y.closed_reason, y.returned_amount, y.payee_name, y.payee_country,
       (SELECT name FROM users WHERE id = y.started_by) AS started_by_name, (SELECT name FROM users WHERE id = y.paid_by) AS paid_by_name
     FROM jam_awards a JOIN jams j ON j.id = a.jam_id JOIN jam_prizes pr ON pr.id = a.prize_id LEFT JOIN projects p ON p.id = a.project_id LEFT JOIN users u ON u.id = a.user_id
-    LEFT JOIN payout_profiles f ON f.user_id = a.user_id LEFT JOIN jam_awards n ON n.passed_from = a.id
+    LEFT JOIN prize_payees f ON f.user_id = a.user_id LEFT JOIN jam_awards n ON n.passed_from = a.id
     LEFT JOIN jam_prize_payments y ON y.id = (SELECT id FROM jam_prize_payments WHERE award_id = a.id ORDER BY status IN ('paying', 'paid') DESC, started_at DESC LIMIT 1)
-    WHERE a.kind = 'cash_gbp' ${o.open ? "AND (a.status IN ('awaiting_claim', 'checking', 'held') OR (a.status = 'expired' AND n.id IS NULL) OR y.status = 'paying')" : ''}
+    WHERE a.kind = 'cash' ${o.open ? "AND (a.status IN ('awaiting_claim', 'checking', 'held') OR (a.status = 'expired' AND n.id IS NULL) OR y.status = 'paying')" : ''}
     ORDER BY y.status = 'paying' DESC, a.pay_ready_at IS NOT NULL DESC, a.updated_at DESC LIMIT 200`).all<Record<string, any>>()).results;
   const s = await getSettings(env);
   return rows.map((r) => {
-    const w = r.tax_form ? prizeWithholding(r as any, r.amount_pence, s) : null;
+    const w = r.tax_form ? prizeWithholding(r as any, r.amount_cents, s) : null;
     const labels = parseJson<Record<string, string>>(r.label_i18n, {});
-    const { label_i18n: _l, tax_treaty: _t, ...rest } = r;
-    return { ...rest, currency: r.currency || prizeCurrency(), label: labels.en || Object.values(labels)[0] || '', due_net_amount: w ? r.amount_pence - w.pence : null, due_withheld_amount: w?.pence ?? null, due_withholding_percent: w?.percent ?? null, sent_text: r.sent_amount ? money(r.sent_amount, r.sent_currency) : null };
+    const { label_i18n: _l, ...rest } = r;
+    return { ...rest, currency: r.currency || prizeCurrency(), label: labels.en || Object.values(labels)[0] || '', due_net_amount: w ? r.amount_cents - w.cents : null, due_withheld_amount: w?.cents ?? null, due_withholding_percent: w?.percent ?? null, sent_text: r.sent_amount ? money(r.sent_amount, r.sent_currency) : null };
   });
 }
 
@@ -261,7 +253,7 @@ export async function prizeRecordHtml(env: Env, userId: string, awardId: string)
     row('Recipient', '收款人', `${esc(p.payee_name)} (${esc(p.payee_country)})`),
     row('Event', '活动', esc(p.jam_title)),
     ...(p.game_title ? [row('Entry', '参赛作品', esc(p.game_title) + (p.rank ? ` (#${p.rank})` : ''))] : []),
-    row('What this payment is for', '付款事由', zh('A cash prize in a contest of skill. It is not a royalty and not payment for services.', '技能竞赛的现金奖金，不是版税，也不是服务报酬。')),
+    row('What this payment is for', '付款事由', zh('A cash prize in a contest of skill. It is not income from sales and not payment for services.', '技能竞赛的现金奖金，不是销售收入，也不是服务报酬。')),
     row('Prize', '奖金', esc(money(p.gross_amount, p.currency))),
     ...(p.withheld_amount ? [row('Tax withheld', '预扣税款', esc(money(p.withheld_amount, p.currency)))] : []),
     row('Paid', '实付金额', esc(money(p.net_amount, p.currency))),

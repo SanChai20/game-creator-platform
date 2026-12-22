@@ -8,6 +8,7 @@ import { getSettings } from './settings';
 import { resolveSiteOrigins } from './sites';
 import { hmacHex, now, parseJson, rid } from './util';
 import { CURRENCY, money, usd } from './money';
+import { verifiedSeconds } from './play-clock';
 import type { StripeDispute } from './earnings';
 import type { SellerStatus } from './sellers';
 import { recordAlert } from './admin-inbox';
@@ -670,13 +671,27 @@ export async function commissionChangeMail(env: Env, origin?: string): Promise<n
 // never name the payment company.
 const utcMinute = (ms: number) => `${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 
+interface DisputedSale { id: string; price_cents: number; currency: string | null; created_at: number; user_id: string; project_id: string; gifted_by: string | null; title: string; what: string; email: string | null; name: string | null }
+
+/** What the platform recorded about a sale, for the creator to answer its dispute with: when the buyer got it, and for a
+ *  game, how much they played (the platform's own play clock, never what the game says). */
+async function saleFacts(env: Env, r: DisputedSale): Promise<string> {
+  const got = `What HearthCade recorded: ${r.gifted_by ? 'the buyer paid for it as a gift, and the player they gave it to got it' : 'the buyer paid and got it'} at ${utcMinute(r.created_at)}`;
+  const number = `Give the bank the sale number ${r.id}.`;
+  if (r.what !== 'game') return `${got}. ${number}`;
+  const plays = (await env.DB.prepare("SELECT started_at, seen_at, gap_ms FROM plays WHERE user_id = ? AND project_id = ? AND env = 'live' ORDER BY started_at").bind(r.user_id, r.project_id).all<{ started_at: number; seen_at: number | null; gap_ms: number }>()).results;
+  const minutes = Math.round(verifiedSeconds(plays) / 60), last = plays.at(-1);
+  return `${got}${last ? `, and played it ${plays.length === 1 ? 'once' : `${plays.length} times`}, about ${minutes} ${minutes === 1 ? 'minute' : 'minutes'} in total, last at ${utcMinute(last.started_at)}` : ', and has not played it'}. ${number}`;
+}
+
 /** Tells a creator about a dispute on one of their sales that waits for their answer (an inquiry or a chargeback), or, with
  *  no dispute, that the card's bank reported the payment as fraud. Returns whether it was sent. */
 export async function saleDisputeMail(env: Env, paymentIntent: string, d: Pick<StripeDispute, 'status' | 'amount' | 'currency' | 'evidence_details'> | null, origin?: string): Promise<boolean> {
-  const r = await env.DB.prepare(`SELECT x.id, x.price_cents, x.currency, p.title, 'game' AS what, u.email, u.name FROM purchases x JOIN projects p ON p.id = x.project_id JOIN users u ON u.id = x.owner_id WHERE x.payment_intent = ?1
-      UNION ALL SELECT x.id, x.price_cents, x.currency, p.title, 'build skill', u.email, u.name FROM skill_purchases x JOIN projects p ON p.id = x.project_id JOIN users u ON u.id = x.owner_id WHERE x.payment_intent = ?1 LIMIT 1`).bind(paymentIntent)
-    .first<{ id: string; price_cents: number; currency: string | null; title: string; what: string; email: string | null; name: string | null }>();
+  const r = await env.DB.prepare(`SELECT x.id, x.price_cents, x.currency, x.created_at, x.user_id, x.project_id, x.gifted_by, p.title, 'game' AS what, u.email, u.name FROM purchases x JOIN projects p ON p.id = x.project_id JOIN users u ON u.id = x.owner_id WHERE x.payment_intent = ?1
+      UNION ALL SELECT x.id, x.price_cents, x.currency, x.created_at, x.user_id, x.project_id, NULL, p.title, 'build skill', u.email, u.name FROM skill_purchases x JOIN projects p ON p.id = x.project_id JOIN users u ON u.id = x.owner_id WHERE x.payment_intent = ?1 LIMIT 1`).bind(paymentIntent)
+    .first<DisputedSale>();
   if (!mailable(r?.email)) return false;
+  const facts = d ? await saleFacts(env, r) : '';
   const sale = `the ${r.what} ${r.title} (${money(r.price_cents, r.currency || CURRENCY)}, sale ${r.id})`;
   const due = d?.evidence_details?.due_by ? ` by ${utcMinute(d.evidence_details.due_by * 1000)}` : ' as soon as you can';
   const amount = d?.amount != null ? money(d.amount, d.currency || CURRENCY) : 'the disputed amount';
@@ -685,9 +700,9 @@ export async function saleDisputeMail(env: Env, paymentIntent: string, d: Pick<S
         'You can refund the sale in your selling account now. Payments reported like this often turn into chargebacks, and a chargeback also costs you a dispute fee.']]
     : String(d.status).startsWith('warning_')
       ? [`a buyer's bank asked about a sale of ${r.title}`, [`A buyer's bank asked about a payment for ${sale}. This is an inquiry: no money has moved yet.`,
-          `Answer it in your selling account${due}, or refund the sale there in full to close it. An inquiry nobody answers can turn into a chargeback, which also costs you a dispute fee.`]]
+          `Answer it in your selling account${due}, or refund the sale there in full to close it. An inquiry nobody answers can turn into a chargeback, which also costs you a dispute fee.`, facts]]
       : [`a sale of ${r.title} was charged back`, [`A buyer disputed their payment for ${sale} with their bank. ${amount} and a dispute fee are held from your selling account until the bank decides.`,
-          `Answer it in your selling account${due}, with what shows the buyer got the game or build skill and used it. If nobody answers, the buyer wins.`,
+          `Answer it in your selling account${due}, with what shows the buyer got the game or build skill and used it. If nobody answers, the buyer wins.`, facts,
           'If the bank decides for the buyer, they lose what they bought and HearthCade gives its commission on the sale back to you.']];
   return simpleMail(env, r.email, r.name || '', subject, lines, { href: `${origin || creatorOriginOf(env)}/console/earnings?dashboard=1`, label: 'Open your selling account' });
 }
@@ -748,9 +763,9 @@ export async function safetyCheckMail(env: Env, userId: string, earlier: string[
   }
   const brand = (await getSettings(env).catch(() => null))?.brand_name || 'HearthCade';
   const lines = [
-    "Your account's sign-in details and payout account were changed from a new device. Was this you?",
-    'Open your earnings and answer. Until you do, withdrawals not yet sent wait. If it was not you, choose "No, it wasn\'t me": we lock your payout details and sign out every other device.',
-    ...(emergencyUrl ? [`Locked out and cannot sign in? Use this 1-click emergency stop to lock payout details and sign out every device: ${emergencyUrl}`] : []),
+    "Your account's sign-in details were changed from a new device, and your selling account was asked for. Was this you?",
+    'Open your earnings and answer. Until you do, your selling account cannot be opened from here; your sales go on. If it was not you, choose "No, it wasn\'t me": we lock the way into your selling account and sign out every other device.',
+    ...(emergencyUrl ? [`Locked out and cannot sign in? Use this 1-click emergency stop to lock the way into your selling account and sign out every device: ${emergencyUrl}`] : []),
   ];
   const earningsUrl = `${base}/console/earnings`;
   const text = [`Hi ${u?.name || ''},`, ...lines, `Open your earnings: ${earningsUrl}`, `— ${brand}`].join('\n\n');

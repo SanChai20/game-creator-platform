@@ -349,7 +349,7 @@ export async function contentCheck({ listing, html = '', pageText = '', texts = 
   // never allowed, whatever the review says
   const r = contentRules(listingText + ' · ' + text, content);
   if (r && r.category === 'dangerous') return { ok: false, category: r.category, reason: r.reason, notes, ai: null, by: 'rules' };
-  // explicit sexual content is never allowed, declared or not (/legal/content; Stripe's and Wise's rules on adult content)
+  // explicit sexual content is never allowed, declared or not (/legal/content; Stripe's rules on adult content)
   const declaredExplicit = d.sexual >= 3 ? { ok: false, category: 'explicit', reason: 'It declares explicit sexual content. Pornography and explicit sexual activity are never allowed on this platform, declared or not.', notes } : null;
   let judged = null;
   if (ai) {

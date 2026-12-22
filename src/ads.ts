@@ -133,14 +133,14 @@ export async function attachAdClick(env: Env, req: Request, userId: string, from
 export async function collectAdEvents(env: Env, t = now()): Promise<number> {
   const db = env.DB, oldest = t - SEND_WITHIN_MS;
   const insert = (kind: AdKind, ref: string, value: string, at: string, from: string) => db.prepare(
-    `INSERT OR IGNORE INTO ad_events (id, network, kind, user_id, ref, click_id, utm_campaign, value_pence, occurred_at, next_at, created_at)
+    `INSERT OR IGNORE INTO ad_events (id, network, kind, user_id, ref, click_id, utm_campaign, value_cents, occurred_at, next_at, created_at)
      SELECT 'reddit:${kind}:' || ${ref}, 'reddit', '${kind}', a.user_id, ${ref}, a.click_id, a.utm_campaign, ${value}, ${at}, ?1, ?1
      FROM ad_attribution a JOIN users u ON u.id = a.user_id AND u.status = 'active' AND u.role != 'admin' ${from}
      WHERE a.network = 'reddit' AND ${at} >= a.landed_at AND ${at} <= a.landed_at + ${CLICK_DAYS * DAY} AND ${at} > ?2 AND ${at} <= ?1`).bind(t, oldest);
   const firstPlay = "(SELECT MIN(pl.started_at) FROM plays pl WHERE pl.user_id = a.user_id AND pl.env = 'live' AND pl.kind = 'player' AND pl.counted = 1)";
   const firstPublish = '(SELECT MIN(p.published_at) FROM projects p WHERE p.owner_id = a.user_id AND p.published_at IS NOT NULL)';
-  // a real card payment in GBP that still stands; a gift counts for the friend who paid
-  const paid = "x.provider = 'stripe' AND x.status = 'paid' AND LOWER(x.currency) = 'gbp'";
+  // a real card payment in US dollars that still stands; a gift counts for the friend who paid
+  const paid = "x.provider = 'stripe' AND x.status = 'paid' AND LOWER(x.currency) = 'usd'";
   const rs = await db.batch([
     insert('sign_up', 'u.id', 'NULL', 'u.created_at', ''),
     insert('first_play', 'u.id', 'NULL', firstPlay, ''),
@@ -154,7 +154,7 @@ export async function collectAdEvents(env: Env, t = now()): Promise<number> {
 }
 
 // ---- sending to Reddit ------------------------------------------------------------------------------------------------------
-interface AdEventRow { id: string; kind: AdKind; click_id: string; value_pence: number | null; occurred_at: number; attempts: number; email: string }
+interface AdEventRow { id: string; kind: AdKind; click_id: string; value_cents: number | null; occurred_at: number; attempts: number; email: string }
 
 /**
  * Reddit's name for each conversion. A campaign can be optimised for PageVisit, AddToCart, Purchase, Lead and SignUp only,
@@ -174,7 +174,7 @@ export function redditEmail(email: string): string {
   return e.slice(0, at).split('+')[0].replace(/\./g, '') + e.slice(at);
 }
 
-export async function redditEvent(r: Pick<AdEventRow, 'id' | 'kind' | 'click_id' | 'value_pence' | 'occurred_at' | 'email'>, origin: string) {
+export async function redditEvent(r: Pick<AdEventRow, 'id' | 'kind' | 'click_id' | 'value_cents' | 'occurred_at' | 'email'>, origin: string) {
   return {
     event_at: r.occurred_at,                    // v3 of the API: milliseconds
     action_source: 'WEBSITE',
@@ -184,7 +184,7 @@ export async function redditEvent(r: Pick<AdEventRow, 'id' | 'kind' | 'click_id'
     user: { email: await sha256(redditEmail(r.email)) },
     metadata: {
       conversion_id: await sha256(r.id),        // the same on every retry, and says nothing about our ids
-      ...(r.value_pence ? { value: r.value_pence / 100, currency: 'GBP', item_count: 1 } : {}),
+      ...(r.value_cents ? { value: r.value_cents / 100, currency: 'USD', item_count: 1 } : {}),
     },
   };
 }
@@ -233,7 +233,7 @@ export async function sendAdEvents(env: Env, keys: { pixel: string; token: strin
   const rows: AdEventRow[] = [];
   for (const ids of chunks(claimed)) {
     // the address is read when it is sent, never stored with the event; a closed or suspended account sends nothing
-    rows.push(...(await db.prepare(`SELECT e.id, e.kind, e.click_id, e.value_pence, e.occurred_at, e.attempts, u.email FROM ad_events e
+    rows.push(...(await db.prepare(`SELECT e.id, e.kind, e.click_id, e.value_cents, e.occurred_at, e.attempts, u.email FROM ad_events e
       JOIN users u ON u.id = e.user_id AND u.status = 'active' WHERE e.id IN (${marks(ids.length)})`).bind(...ids).all<AdEventRow>()).results);
   }
   const found = new Set(rows.map((r) => r.id)), gone = claimed.filter((id) => !found.has(id));
@@ -290,7 +290,7 @@ export const adCleanupStmts = (db: D1Database, t = now()): D1PreparedStatement[]
 export async function sendTestEvent(env: Env, testId: string): Promise<{ ok: boolean; status: number; detail: string }> {
   const keys = redditKeys(env, await getSettings(env));
   if (!keys) return { ok: false, status: 0, detail: 'not_configured' };
-  const t = now(), r = await postReddit(keys, [await redditEvent({ id: `test:${t}`, kind: 'sign_up', click_id: '', value_pence: null, occurred_at: t, email: 'test@example.com' }, env.PUBLIC_ORIGIN || 'https://hearthcade.com')], testId);
+  const t = now(), r = await postReddit(keys, [await redditEvent({ id: `test:${t}`, kind: 'sign_up', click_id: '', value_cents: null, occurred_at: t, email: 'test@example.com' }, env.PUBLIC_ORIGIN || 'https://hearthcade.com')], testId);
   return r.ok ? { ok: true, status: 200, detail: '' } : { ok: false, status: r.status, detail: r.detail };
 }
 
@@ -301,7 +301,7 @@ export async function adsReport(env: Env, t = now()) {
     db.prepare(`SELECT COALESCE(e.utm_campaign, '') AS campaign,
         SUM(e.kind = 'sign_up') AS sign_ups, SUM(e.kind = 'first_play') AS first_plays, SUM(e.kind = 'first_publish') AS first_publishes, SUM(e.kind = 'purchase') AS purchases,
         SUM(CASE WHEN e.kind = 'purchase' AND (EXISTS (SELECT 1 FROM purchases x WHERE x.id = e.ref AND x.status = 'paid') OR EXISTS (SELECT 1 FROM skill_purchases x WHERE x.id = e.ref AND x.status = 'paid')
-          OR EXISTS (SELECT 1 FROM payments x WHERE x.id = e.ref AND x.status = 'paid')) THEN e.value_pence ELSE 0 END) AS revenue_pence
+          OR EXISTS (SELECT 1 FROM payments x WHERE x.id = e.ref AND x.status = 'paid')) THEN e.value_cents ELSE 0 END) AS revenue_cents
       FROM ad_events e WHERE e.occurred_at > ? GROUP BY 1 ORDER BY sign_ups DESC, purchases DESC LIMIT 100`).bind(t - 90 * DAY).all<Record<string, number | string>>(),
     db.prepare("SELECT SUM(status IN ('pending', 'sending')) AS waiting, SUM(status = 'sent') AS sent, SUM(status = 'dead') AS dead FROM ad_events").first<{ waiting: number | null; sent: number | null; dead: number | null }>(),
   ]);

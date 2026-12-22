@@ -219,16 +219,10 @@ export const JOBS: JobDefinition[] = [
 
   // Lane A — Money & Outbox (*/10 * * * *, strictly serialized)
   { job: 'stripe events', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 120_000, what: 'Stripe webhook event retries' },
-  { job: 'cash in transit', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 120_000, what: 'Stripe-to-Wise cash reconciliation' },
-  { job: 'processing fees', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 120_000, what: 'Stripe processing fees on new sales' },
-  { job: 'payment fees', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 120_000, what: 'Stripe processing fees on creator license payments' },
-  { job: 'refund exchange', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 120_000, what: 'Refund exchange difference backfill' },
-  { job: 'takedown holds', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 60_000, what: 'Takedown earnings holds completion' },
+  { job: 'sale charges', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 120_000, what: 'Card and risk details of new sales, read from Stripe' },
+  { job: 'takedown awards', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 60_000, what: 'Game Jam prizes of taken-down games' },
   { job: 'removal refunds', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 120_000, what: 'Refunds for removed games' },
-  { job: 'risk penalties', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 60_000, what: 'Risk penalty parts booked or released after their 30-day appeal window' },
   { job: 'refund notices', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 25_000, what: 'Pending refund outcome emails' },
-  { job: 'payouts', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 120_000, what: 'Authorised creator withdrawals' },
-  { job: 'change recipients', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 60_000, what: 'Deactivation of lapsed team payout recipients' },
   { job: 'commission change', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 20_000, what: 'Scheduled commission rate activation' },
   { job: 'email outbox', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 30_000, what: 'Queued email delivery' },
   { job: 'push outbox', every: 10, lane: 'money', cron: CRON_MONEY, timeoutMs: 20_000, what: 'Queued push notification fanout' },
@@ -236,11 +230,8 @@ export const JOBS: JobDefinition[] = [
   // Lane B — AI Triage & Moderation Queues (4,14,24,34,44,54 * * * *)
   { job: 'risk model', every: 10, lane: 'ai', cron: CRON_AI, timeoutMs: 120_000, what: 'Creator risk queue evaluation' },
   { job: 'sale risk retry', every: 10, lane: 'ai', cron: CRON_AI, timeoutMs: 60_000, what: 'Sale risk check retries' },
-  { job: 'identity checks', every: 10, lane: 'ai', cron: CRON_AI, timeoutMs: 120_000, what: 'Stale identity verification refresh' },
   { job: 'jams', every: 10, lane: 'ai', cron: CRON_AI, timeoutMs: 20_000, what: 'Jam voting and results notices' },
   { job: 'copyright restores', every: 10, lane: 'ai', cron: CRON_AI, timeoutMs: 20_000, what: 'Games restored after a copyright counter-notice' },
-  { job: 'blocklist retries', every: 10, lane: 'ai', cron: CRON_AI, timeoutMs: 25_000, what: 'Failed blocklist write retries' },
-  { job: 'sanctions bootstrap', every: 10, lane: 'ai', cron: CRON_AI, timeoutMs: 120_000, what: 'Initial US sanctions lists download' },
   { job: 'ai triage', every: 10, lane: 'ai', cron: CRON_AI, timeoutMs: 120_000, what: 'AI frontline triage and moderation queues' },
   { job: 'admin queues', every: 10, lane: 'ai', cron: CRON_AI, timeoutMs: 30_000, what: 'New items waiting for an admin, announced by email and in the console' },
 
@@ -267,8 +258,6 @@ export const JOBS: JobDefinition[] = [
   { job: 'risk daily', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 120_000, what: 'Daily creator risk pass' },
   { job: 'live patrol', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 120_000, what: 'Daily patrol of live games: findings, violations, jam prices, one page of the bucket audit (review 2026-12-20)' },
   { job: 'gift requests', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 25_000, what: 'Lapsed gift request cleanup' },
-  { job: 'sanctions list', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 120_000, what: 'Daily sanctions list refresh and rescreening' },
-  { job: 'final settlements', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 120_000, what: 'Final earnings settlement rounds' },
   { job: 'trials', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 20_000, what: 'Expired trial launch cleanup' },
 ];
 

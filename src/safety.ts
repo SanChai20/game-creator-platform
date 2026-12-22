@@ -1,10 +1,11 @@
 // Account safety track (creator risk model design §8.4). A takeover looks like this, within 72 hours: a sign-in from a
 // network and a device the account has not used before, a change to how the account signs in (its email, two-step
-// verification, a passkey), and a change of payout account or a new withdrawal. Then withdrawals not yet funded wait as
-// `safety_hold` and the creator is asked "Was this you?" at the address on file and at the earlier one. Yes (with two-step
-// verification) ends the wait; no locks the payout details, ends other sessions and cancels the unfunded withdrawals; no
-// answer lets the usual step deadline cancel them. This never touches the risk level and is never called a risk matter.
-import type { Env } from './env';
+// verification, a passkey), and then a request to open, change or enter the selling account, where the creator's money and
+// bank details are. That request waits, and the creator is asked "Was this you?" at the address on file and at the earlier
+// one. Yes (with two-step verification) ends the wait; no locks the way into the selling account and ends other sessions
+// until an admin has checked. Sales go on meanwhile: buyers pay the creator's own account. This never touches the risk
+// level and is never called a risk matter.
+import { AppError, type Env } from './env';
 import { now, safeEqual } from './util';
 import { stopWorkbench } from './norulo';
 import { moneyAlertMail, safetyCheckMail, safetyEmergencySig } from './mail';
@@ -16,7 +17,8 @@ export async function recordSecurity(env: Env, userId: string, kind: 'email_chan
   await env.DB.prepare('INSERT INTO account_security (user_id, at, kind, old_email) VALUES (?, ?, ?, ?)').bind(userId, at, kind, oldEmail).run();
 }
 
-/** When the takeover pattern holds for this account now, the time its window began; otherwise null. */
+/** When the takeover pattern holds for this account now (what comes before the request for the selling account), the time
+ *  its window began; otherwise null. */
 export async function takeoverPattern(env: Env, userId: string, at = now()): Promise<number | null> {
   const since = at - H72;
   // a sign-in whose network and device were both new, on an account that had signed in before
@@ -27,20 +29,17 @@ export async function takeoverPattern(env: Env, userId: string, at = now()): Pro
   if (!fresh?.t) return null;
   const sec = await env.DB.prepare('SELECT MIN(at) AS t FROM account_security WHERE user_id = ? AND at > ?').bind(userId, since).first<{ t: number | null }>();
   if (!sec?.t) return null;
-  const money = await env.DB.prepare(`SELECT MIN(t) AS t FROM (SELECT created_at AS t FROM payout_recipients WHERE user_id = ?1 AND created_at > ?2
-      UNION ALL SELECT requested_at FROM payouts WHERE user_id = ?1 AND requested_at > ?2)`).bind(userId, since).first<{ t: number | null }>();
-  if (!money?.t) return null;
-  return Math.min(fresh.t, sec.t, money.t);
+  return Math.min(fresh.t, sec.t);
 }
 
 /**
- * Whether a withdrawal of this creator must wait for their answer: 'safety_hold' while a check is open (one is opened,
- * and the creator emailed, the first time the pattern is seen), 'safety_no' after they said it was not them, else null.
+ * Whether a request for the selling account must wait for the creator's answer: 'safety_hold' while a check is open (one is
+ * opened, and the creator emailed, the first time the pattern is seen), 'safety_no' after they said it was not them, else
+ * null.
  */
 export async function safetyGate(env: Env, userId: string, at = now()): Promise<'safety_hold' | 'safety_no' | null> {
-  if (await env.DB.prepare('SELECT 1 FROM payout_profiles WHERE user_id = ? AND payout_locked_at IS NOT NULL').bind(userId).first()) return 'safety_no';
-  // an open check keeps withdrawals waiting until it is answered or the step deadline cancels them, even once the events
-  // that raised it have left the 72-hour window
+  if (await env.DB.prepare('SELECT 1 FROM users WHERE id = ? AND selling_locked_at IS NOT NULL').bind(userId).first()) return 'safety_no';
+  // an open check stays open until it is answered, even once the events that raised it have left the 72-hour window
   if (await openSafetyCheck(env, userId)) return 'safety_hold';
   const start = await takeoverPattern(env, userId, at);
   if (start == null) return null;
@@ -56,30 +55,36 @@ export async function safetyGate(env: Env, userId: string, at = now()): Promise<
   return 'safety_hold';
 }
 
+/** Refuses a request to open, change or enter the selling account while a check is open or after a "no". */
+export async function requireSafe(env: Env, userId: string): Promise<void> {
+  const g = await safetyGate(env, userId);
+  if (g === 'safety_no') throw new AppError(403, 'The way into your selling account is locked, because you told us someone else changed your account. Contact support to unlock it.', 'selling_locked');
+  if (g) throw new AppError(409, 'Your account was changed from a new device. Answer "Was this you?" on the Sales page first.', 'safety_check');
+}
+
 /** The open check the creator is asked to answer, if any. */
 export async function openSafetyCheck(env: Env, userId: string): Promise<{ id: string; created_at: number } | null> {
   return env.DB.prepare("SELECT id, created_at FROM safety_checks WHERE user_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 1").bind(userId).first<{ id: string; created_at: number }>();
 }
 
 /**
- * The creator's answer. Yes: the wait ends (the usual 48 hours for a new payout account still apply). No: payout details
- * are locked until an admin unlocks them, withdrawals not yet sent are cancelled and returned (by the caller, which also
- * ends the other sessions), and the admins are told.
+ * The creator's answer. Yes: the wait ends. No: the way into the selling account is locked until an admin unlocks it, and
+ * the admins are told (the caller ends the other sessions).
  */
 export async function answerSafety(env: Env, userId: string, id: string, yes: boolean, at = now()): Promise<boolean> {
   const r = await env.DB.prepare("UPDATE safety_checks SET status = ?, answered_at = ? WHERE id = ? AND user_id = ? AND status = 'pending'").bind(yes ? 'yes' : 'no', at, id, userId).run();
   if (!r.meta.changes) return false;
   if (!yes) {
-    await env.DB.prepare('UPDATE payout_profiles SET payout_locked_at = ? WHERE user_id = ?').bind(at, userId).run();
-    await moneyAlertMail(env, 'a creator reported changes they did not make', [`Creator ${userId} answered "No" to "Was this you?" (${id}).`, 'Their payout details are locked, other sessions were ended and withdrawals not yet sent were cancelled. Check the account and unlock payout details in Admin, Money when it is safe.']).catch(() => 0);
+    await env.DB.prepare('UPDATE users SET selling_locked_at = ? WHERE id = ?').bind(at, userId).run();
+    await moneyAlertMail(env, 'a creator reported changes they did not make', [`Creator ${userId} answered "No" to "Was this you?" (${id}).`, 'The way into their selling account is locked and other sessions were ended; their sales go on. Check the account (also its bank account at Stripe) and unlock it in Admin, Money when it is safe.']).catch(() => 0);
   }
   return true;
 }
 
-/** An admin unlocked payout details: the creator's "no" is superseded (kept for the record as 'unlocked'). */
-export async function unlockPayouts(env: Env, userId: string, at = now()): Promise<void> {
+/** An admin unlocked the way into the selling account: the creator's "no" is superseded (kept for the record as 'unlocked'). */
+export async function unlockSelling(env: Env, userId: string, at = now()): Promise<void> {
   await env.DB.batch([
-    env.DB.prepare('UPDATE payout_profiles SET payout_locked_at = NULL WHERE user_id = ?').bind(userId),
+    env.DB.prepare('UPDATE users SET selling_locked_at = NULL WHERE id = ?').bind(userId),
     env.DB.prepare("UPDATE safety_checks SET status = 'unlocked', answered_at = COALESCE(answered_at, ?) WHERE user_id = ? AND status = 'no'").bind(at, userId),
   ]);
 }
@@ -97,8 +102,8 @@ export async function verifySafetyEmergency(env: Env, id: string, sig: string): 
 }
 
 /**
- * 1-click emergency stop from safetyCheckMail (no session or 2FA required): verifies the HMAC signature, freezes
- * payout details, ends all sessions and workbench logins, and alerts admins. Callers also cancel unfunded withdrawals.
+ * 1-click emergency stop from safetyCheckMail (no session or 2FA required): verifies the HMAC signature, locks the way
+ * into the selling account, ends all sessions and workbench logins, and alerts admins.
  */
 export async function emergencyStopSafety(
   env: Env,
@@ -118,13 +123,13 @@ export async function emergencyStopSafety(
     return { ok: false, reason: 'answered' };
   }
   await env.DB.batch([
-    env.DB.prepare('UPDATE payout_profiles SET payout_locked_at = ? WHERE user_id = ?').bind(at, row.user_id),
+    env.DB.prepare('UPDATE users SET selling_locked_at = ? WHERE id = ?').bind(at, row.user_id),
     env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(row.user_id),
   ]);
   await stopWorkbench(env, row.user_id);
   await moneyAlertMail(env, 'a creator reported changes they did not make', [
     `Creator ${row.user_id} used the 1-click emergency stop on "Was this you?" (${row.id}).`,
-    'Their payout details are locked, all sessions were ended and withdrawals not yet sent were cancelled. Check the account and unlock payout details in Admin, Money when it is safe.',
+    'The way into their selling account is locked and all sessions were ended; their sales go on. Check the account (also its bank account at Stripe) and unlock it in Admin, Money when it is safe.',
   ]).catch(() => 0);
   return { ok: true, userId: row.user_id, already: false };
 }

@@ -1,44 +1,34 @@
-// Layer 2 Creator Earnings, Revenue, Payouts & CSV Export Domain Service.
+// Layer 2 creator sales: the Earnings page's summary, orders, one game's sales over time, and the CSV export. The money
+// itself is in the creator's own selling account (src/sellers.ts); these figures are read from the purchase rows, after
+// the platform's commission and before the payment service's own fee, which it takes from that account.
 import type { Env, Project, User } from '../env';
 import { getSettings } from '../settings';
 import { stripeReady } from '../stripe';
 import {
   CURRENCY,
-  NO_PAYOUT_COUNTRIES,
-  OPEN_PAYOUT_STATUSES,
-  PAYOUT_CURRENCIES,
   TAKEDOWN_REFUND_DAYS,
-  canRequestWithdrawal,
   commissionChangeAt,
   formatSaleBreakdown,
-  holdMs,
-  isPayoutCountryOpen,
-  openPayoutCurrencies,
   orderStatusKey,
   ratesAt,
-  taxFormFor,
 } from '../contracts/commerce';
 import { freeSkillShared, sellerBlock, splitSale, splitSkillSale } from '../earnings';
-import { creatorCheck, checkView, identityReady } from '../identity';
 import { money } from '../money';
-import { payoutView } from '../payouts';
 import { WINNER_STEPS } from '../prize-payee';
-import { ownerLedger, projectEntries, projectFigures } from '../project-ledger';
 import { creatorRiskStatus } from '../risk';
-import { creatorPenaltyView } from '../risk-penalty';
 import { openSafetyCheck } from '../safety';
+import { sellerView } from '../sellers';
 import { skillSalesOf } from '../skills';
 import { now, parseJson } from '../util';
 import { pubUser } from './users';
 
 export const ORDERS_SQL = `SELECT * FROM (
-    SELECT x.id, 'game' AS item, p.id AS project_id, p.title, p.slug, x.price_cents, x.fee_cents, x.net_cents, x.currency, x.status, x.created_at, x.refunded_at, x.dispute_open_at, x.dispute_ref, (x.gifted_by IS NOT NULL) AS gift, x.duplicate,
-      (x.risk_hold IS NOT NULL AND x.risk_hold NOT LIKE 'resolved:%') AS checking,
+    SELECT x.id, 'game' AS item, p.id AS project_id, p.title, p.slug, x.price_cents, x.refunded_cents, x.fee_cents, x.net_cents, x.currency, x.status, x.created_at, x.refunded_at, x.dispute_open_at, x.dispute_ref, (x.gifted_by IS NOT NULL) AS gift, x.duplicate,
       COALESCE((SELECT q.stripe_refund_status FROM refund_requests q WHERE q.purchase_id = x.id), CASE WHEN x.duplicate = 1 THEN (SELECT r.status FROM stripe_refunds r WHERE r.payment_intent = x.payment_intent ORDER BY r.updated_at DESC LIMIT 1) END) AS refund_status
     FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ?1 AND x.provider = 'stripe' AND (?4 IS NULL OR x.project_id = ?4)
     UNION ALL
-    SELECT x.id, 'skill' AS item, p.id AS project_id, p.title, p.slug, x.price_cents, x.fee_cents, x.net_cents, x.currency, x.status, x.created_at, x.refunded_at, x.dispute_open_at, x.dispute_ref, 0 AS gift, 0 AS duplicate,
-      (x.risk_hold IS NOT NULL AND x.risk_hold NOT LIKE 'resolved:%') AS checking, NULL AS refund_status
+    SELECT x.id, 'skill' AS item, p.id AS project_id, p.title, p.slug, x.price_cents, x.refunded_cents, x.fee_cents, x.net_cents, x.currency, x.status, x.created_at, x.refunded_at, x.dispute_open_at, x.dispute_ref, 0 AS gift, 0 AS duplicate,
+      NULL AS refund_status
     FROM skill_purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ?1 AND x.provider = 'stripe' AND x.fee_cents + x.net_cents > 0 AND (?4 IS NULL OR x.project_id = ?4)
   ) ORDER BY created_at DESC, id DESC LIMIT ?2 OFFSET ?3`;
 
@@ -46,31 +36,31 @@ export const ORDERS_COUNT = `SELECT (SELECT COUNT(*) FROM purchases WHERE owner_
   + (SELECT COUNT(*) FROM skill_purchases WHERE owner_id = ?1 AND provider = 'stripe' AND fee_cents + net_cents > 0 AND (?2 IS NULL OR project_id = ?2)) AS n`;
 
 const ORDERS_CURSOR_SQL = `SELECT * FROM (
-    SELECT x.id, 'game' AS item, p.id AS project_id, p.title, p.slug, x.price_cents, x.fee_cents, x.net_cents, x.currency, x.status, x.created_at, x.refunded_at, x.dispute_open_at, x.dispute_ref, (x.gifted_by IS NOT NULL) AS gift, x.duplicate,
-      (x.risk_hold IS NOT NULL AND x.risk_hold NOT LIKE 'resolved:%') AS checking,
+    SELECT x.id, 'game' AS item, p.id AS project_id, p.title, p.slug, x.price_cents, x.refunded_cents, x.fee_cents, x.net_cents, x.currency, x.status, x.created_at, x.refunded_at, x.dispute_open_at, x.dispute_ref, (x.gifted_by IS NOT NULL) AS gift, x.duplicate,
       COALESCE((SELECT q.stripe_refund_status FROM refund_requests q WHERE q.purchase_id = x.id), CASE WHEN x.duplicate = 1 THEN (SELECT r.status FROM stripe_refunds r WHERE r.payment_intent = x.payment_intent ORDER BY r.updated_at DESC LIMIT 1) END) AS refund_status
     FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ?1 AND x.provider = 'stripe' AND (?2 IS NULL OR x.project_id = ?2)
     UNION ALL
-    SELECT x.id, 'skill' AS item, p.id AS project_id, p.title, p.slug, x.price_cents, x.fee_cents, x.net_cents, x.currency, x.status, x.created_at, x.refunded_at, x.dispute_open_at, x.dispute_ref, 0 AS gift, 0 AS duplicate,
-      (x.risk_hold IS NOT NULL AND x.risk_hold NOT LIKE 'resolved:%') AS checking, NULL AS refund_status
+    SELECT x.id, 'skill' AS item, p.id AS project_id, p.title, p.slug, x.price_cents, x.refunded_cents, x.fee_cents, x.net_cents, x.currency, x.status, x.created_at, x.refunded_at, x.dispute_open_at, x.dispute_ref, 0 AS gift, 0 AS duplicate,
+      NULL AS refund_status
     FROM skill_purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ?1 AND x.provider = 'stripe' AND x.fee_cents + x.net_cents > 0 AND (?2 IS NULL OR x.project_id = ?2)
   )
   WHERE (?3 IS NULL OR created_at < ?3 OR (created_at = ?3 AND id < ?4))
   ORDER BY created_at DESC, id DESC LIMIT 500`;
 
+const statusKey = (o: Record<string, any>) =>
+  orderStatusKey({ status: String(o.status || ''), refund_status: o.refund_status, duplicate: o.duplicate, refunded_cents: Number(o.refunded_cents) || 0 });
+const breakdownOf = (o: Record<string, any>) =>
+  formatSaleBreakdown({
+    price_cents: Number(o.price_cents) || 0,
+    refunded_cents: Number(o.refunded_cents) || 0,
+    fee_cents: Number(o.fee_cents) || 0,
+    net_cents: Number(o.net_cents) || 0,
+    status: String(o.status || ''),
+    currency: o.currency,
+  });
+
 export function enrichOrderRow<T extends Record<string, any>>(o: T) {
-  return {
-    ...o,
-    status_key: orderStatusKey({ status: String(o.status || ''), refund_status: o.refund_status, duplicate: o.duplicate }),
-    breakdown: formatSaleBreakdown({
-      price_cents: Number(o.price_cents) || 0,
-      fee_cents: Number(o.fee_cents) || 0,
-      net_cents: Number(o.net_cents) || 0,
-      tax_cents: o.tax_cents != null ? Number(o.tax_cents) : 0,
-      status: String(o.status || ''),
-      currency: o.currency,
-    }),
-  };
+  return { ...o, status_key: statusKey(o), breakdown: breakdownOf(o) };
 }
 
 /**
@@ -121,8 +111,9 @@ export function streamOrdersCsv(env: Env, ownerId: string, projectId: string | n
                 'status',
                 'currency',
                 'price',
-                'platform_fee',
-                'to_you',
+                'refunded',
+                'platform_commission',
+                'to_you_before_payment_fees',
                 'created_at',
                 'refunded_at',
               ]),
@@ -140,18 +131,19 @@ export function streamOrdersCsv(env: Env, ownerId: string, projectId: string | n
       }
       let chunk = '';
       for (const o of rows) {
-        const st = orderStatusKey({ status: String(o.status || ''), refund_status: o.refund_status, duplicate: o.duplicate });
+        const b = breakdownOf(o);
         chunk += csvRow([
           o.id,
           o.project_id,
           o.title,
           o.item,
           o.gift ? 'yes' : 'no',
-          st,
+          statusKey(o),
           String(o.currency || CURRENCY).toUpperCase(),
           formatMajorUnits(o.price_cents),
-          formatMajorUnits(o.fee_cents),
-          formatMajorUnits(o.net_cents),
+          formatMajorUnits(b.refundedCents),
+          formatMajorUnits(b.feeCents),
+          formatMajorUnits(b.netCents),
           o.created_at ? new Date(Number(o.created_at)).toISOString() : '',
           o.refunded_at ? new Date(Number(o.refunded_at)).toISOString() : '',
         ]);
@@ -173,7 +165,7 @@ export async function listUserPromos(db: D1Database, userId: string) {
     await db
       .prepare(
         `SELECT pr.id, pr.project_id, p.slug AS project_slug, p.title AS project_title,
-                pr.award_id, pr.kind, pr.status, pr.value_int, pr.cap_pence, pr.spent_pence,
+                pr.award_id, pr.kind, pr.status, pr.value_int, pr.cap_cents, pr.spent_cents,
                 pr.activate_by, pr.duration_days, pr.starts_at, pr.ends_at, pr.revoked_at
          FROM project_promos pr
          JOIN projects p ON p.id = pr.project_id
@@ -193,8 +185,8 @@ export async function listUserPromos(db: D1Database, userId: string) {
     kind: r.kind,
     status: r.status,
     value_int: Number(r.value_int) || 0,
-    cap_pence: Number(r.cap_pence) || 0,
-    spent_pence: Number(r.spent_pence) || 0,
+    cap_cents: Number(r.cap_cents) || 0,
+    spent_cents: Number(r.spent_cents) || 0,
     activate_by: r.activate_by ?? null,
     duration_days: r.duration_days ?? null,
     starts_at: r.starts_at ?? null,
@@ -210,7 +202,7 @@ export async function listUserAwards(db: D1Database, userId: string, lang: strin
         `SELECT a.id, a.jam_id, j.slug AS jam_slug, j.title AS jam_title, a.prize_id,
                 pr.slot_key, pr.track, pr.label_i18n, a.project_id,
                 p.slug AS project_slug, p.title AS project_title,
-                a.recipient_role, a.rank, a.kind, a.amount_pence, a.config_json,
+                a.recipient_role, a.rank, a.kind, a.amount_cents, a.config_json,
                 a.status, a.claim_due_at, a.claimed_at, a.fulfilled_at,
                 a.revoked_at, a.revoked_reason, a.created_at, a.updated_at, a.check_reason, a.pay_ready_at,
                 y.status AS pay_status, y.paid_at, y.currency AS pay_currency, y.withheld_amount, y.sent_currency, y.sent_amount, y.external_ref
@@ -245,7 +237,7 @@ export async function listUserAwards(db: D1Database, userId: string, lang: strin
       recipient_role: r.recipient_role,
       rank: r.rank ?? null,
       kind: r.kind,
-      amount_pence: Number(r.amount_pence) || 0,
+      amount_cents: Number(r.amount_cents) || 0,
       config: parseJson<Record<string, unknown>>(r.config_json, {}),
       status: r.status,
       claim_due_at: r.claim_due_at ?? null,
@@ -274,20 +266,20 @@ export async function getEarningsSummary(env: Env, u: User, summaryOnly: boolean
       ? Promise.resolve({ results: [] as Record<string, any>[] })
       : db
           .prepare(
-            "SELECT p.id, p.title, p.slug, COUNT(*) AS n, SUM(x.price_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)) AS gross, SUM(x.fee_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)) AS fees, SUM(x.net_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)) AS net FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' AND COALESCE(x.currency, 'gbp') = 'gbp' AND x.provider != 'kept' GROUP BY x.project_id ORDER BY net DESC LIMIT 10",
+            "SELECT p.id, p.title, p.slug, COUNT(*) AS n, SUM(x.price_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)) AS gross, SUM(x.fee_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)) AS fees, SUM(x.net_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)) AS net FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' AND x.currency = 'usd' AND x.provider != 'kept' GROUP BY x.project_id ORDER BY net DESC LIMIT 10",
           )
           .bind(u.id)
           .all<Record<string, any>>(),
     db
       .prepare(
-        "SELECT COUNT(*) AS n, COALESCE(SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS gross, COALESCE(SUM(fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS fees, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net FROM purchases WHERE owner_id = ? AND status = 'paid' AND COALESCE(currency, 'gbp') = 'gbp' AND provider != 'kept'",
+        "SELECT COUNT(*) AS n, COALESCE(SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS gross, COALESCE(SUM(fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS fees, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net FROM purchases WHERE owner_id = ? AND status = 'paid' AND currency = 'usd' AND provider != 'kept'",
       )
       .bind(u.id)
       .first(),
     summaryOnly
       ? db
           .prepare(
-            "SELECT COUNT(*) AS n, COALESCE(SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS gross, COALESCE(SUM(fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS fees, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net FROM skill_purchases WHERE owner_id = ? AND status = 'paid' AND COALESCE(currency, 'gbp') = 'gbp'",
+            "SELECT COUNT(*) AS n, COALESCE(SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS gross, COALESCE(SUM(fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS fees, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net FROM skill_purchases WHERE owner_id = ? AND status = 'paid' AND currency = 'usd'",
           )
           .bind(u.id)
           .first()
@@ -300,45 +292,21 @@ export async function getEarningsSummary(env: Env, u: User, summaryOnly: boolean
     .prepare("SELECT COUNT(*) AS n FROM projects WHERE owner_id = ? AND status != 'removed' AND (price_cents > 0 OR skill_price_cents > 0)")
     .bind(u.id)
     .first<{ n: number }>();
-  const [pv, sb] = await Promise.all([payoutView(env, u.id, s), sellerBlock(env, u.id)]);
-  const openSet = new Set<string>(OPEN_PAYOUT_STATUSES);
-  const openPayout = (pv.payouts as Record<string, any>[]).find((p) => openSet.has(String(p.status))) || null;
-  const withdrawablePence = Number((pv.balance as any).withdrawable ?? pv.balance.available ?? 0);
-  const recipientLinked = !!pv.profile?.recipient_verified_at;
-  const canWithdraw = canRequestWithdrawal({
-    payoutsEnabled: !!s.payouts_enabled,
-    eligible: !!pv.eligibility.ok,
-    recipientLinked,
-    hasOpenPayout: !!openPayout,
-    gateBlocked: !!pv.gate,
-    withdrawablePence,
-    minPence: s.payout_min_cents,
-  });
-  const alipayEnabled = !!s.payout_alipay_enabled;
-  const openCurrencies = openPayoutCurrencies(s.payout_recipient_currencies, alipayEnabled);
+  const [seller, sb, risk, safety] = await Promise.all([sellerView(env, s, u.id), sellerBlock(env, u.id), creatorRiskStatus(env, s, u.id), openSafetyCheck(env, u.id)]);
   const ratesNow = ratesAt(s);
   const gTot = (gameTotal || { n: 0, gross: 0, fees: 0, net: 0 }) as { n: number; gross: number; fees: number; net: number };
   const sTot = (skills.total || { n: 0, gross: 0, fees: 0, net: 0 }) as { n: number; gross: number; fees: number; net: number };
 
   return {
-    gate: pv.gate,
-    recipients: pv.recipients,
+    // the creator's selling account, and what stops a sale now (null: nothing does)
+    seller: { ...seller, priced_items: priced?.n || 0, block: sb?.code || null },
     mfa_ready: !!u.totp_enabled_at || !!(await db.prepare('SELECT 1 FROM passkeys WHERE user_id = ? LIMIT 1').bind(u.id).first()),
-    seller: { has_account: !!pv.profile, ready: !sb, verified: pv.eligibility.ok, priced_items: priced?.n || 0 },
-    balance: pv.balance,
-    profile: pv.profile,
-    eligibility: pv.eligibility,
-    payouts: pv.payouts,
-    ledger: pv.ledger,
-    payouts_enabled: !!s.payouts_enabled,
     currency: CURRENCY,
     commission_change: s.commission_change_on
       ? { on: s.commission_change_on, cut: s.platform_fee_percent_next, open: s.platform_fee_open_percent_next, skill: s.skill_fee_percent_next }
       : null,
-    payout_min_cents: s.payout_min_cents,
-    hold_days: s.earnings_hold_days,
     jam_cash_prizes_enabled: !!s.jam_cash_prizes_enabled,
-    jam_commercial_promos_enabled: !!(s.jam_commercial_promos_enabled && s.gbp_prices_confirmed),
+    jam_commercial_promos_enabled: !!(s.jam_commercial_promos_enabled && s.usd_prices_confirmed),
     jam_awards: jamAwards,
     promos,
     fee_percent: s.platform_fee_percent,
@@ -351,44 +319,24 @@ export async function getEarningsSummary(env: Env, u: User, summaryOnly: boolean
     orders: orders.results.map(enrichOrderRow),
     payments: stripeReady(env),
     paid_games: !!s.paid_games_enabled,
-    alipay: alipayEnabled,
     user: pubUser(u),
-    risk: await creatorRiskStatus(env, u.id),
-    penalties: await creatorPenaltyView(env, u.id),
-    safety: await openSafetyCheck(env, u.id),
-    identity: { available: identityReady(env), check: pv.profile && identityReady(env) ? checkView(await creatorCheck(env, u.id)) : null },
+    risk,
+    safety,
     // Authoritative server-computed commerce policy & eligibility DTO for frontend pages (Earnings.tsx)
     policy: {
       currency: CURRENCY,
-      payout_min_pence: s.payout_min_cents,
-      hold_days: s.earnings_hold_days,
-      hold_ms: holdMs(s),
       refund_window_hours: s.refund_window_hours,
       takedown_refund_days: TAKEDOWN_REFUND_DAYS,
       fee_percent: ratesNow.platform_fee_percent,
       fee_open_percent: ratesNow.platform_fee_open_percent,
       skill_fee_percent: ratesNow.skill_fee_percent,
       commission_change_at: commissionChangeAt(s),
-      no_payout_countries: NO_PAYOUT_COUNTRIES,
-      all_payout_currencies: PAYOUT_CURRENCIES,
-      open_payout_currencies: openCurrencies,
-      payout_countries_raw: s.payout_countries || '',
-      recommended_tax_form: pv.profile ? taxFormFor(pv.profile.country) : null,
-      country_open: pv.profile ? isPayoutCountryOpen(s.payout_countries, pv.profile.country, alipayEnabled) : true,
-    },
-    withdrawal_eligibility: {
-      can_request: canWithdraw,
-      has_open_payout: !!openPayout,
-      open_payout_id: openPayout?.id || null,
-      recipient_linked: recipientLinked,
-      withdrawable_pence: withdrawablePence,
-      min_pence: s.payout_min_cents,
     },
     summary: {
       total_sales: (gTot.n || 0) + (sTot.n || 0),
-      total_gross_pence: (gTot.gross || 0) + (sTot.gross || 0),
-      total_fees_pence: (gTot.fees || 0) + (sTot.fees || 0),
-      total_net_pence: (gTot.net || 0) + (sTot.net || 0),
+      total_gross_cents: (gTot.gross || 0) + (sTot.gross || 0),
+      total_fees_cents: (gTot.fees || 0) + (sTot.fees || 0),
+      total_net_cents: (gTot.net || 0) + (sTot.net || 0),
     },
   };
 }
@@ -443,7 +391,7 @@ export async function getProjectRevenue(
       .prepare(
         `SELECT COUNT(*) AS n, COALESCE(SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS gross, COALESCE(SUM(fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS fees, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net,
         (SELECT COUNT(*) FROM ${table} WHERE owner_id = ?1 AND project_id = ?2 AND provider = 'stripe' AND status != 'paid'${table === 'purchases' ? ' AND duplicate = 0' : ' AND fee_cents + net_cents > 0'}) AS refunded
-      FROM ${table} WHERE owner_id = ?1 AND project_id = ?2 AND status = 'paid' AND provider != 'kept' AND currency = 'gbp'`,
+      FROM ${table} WHERE owner_id = ?1 AND project_id = ?2 AND status = 'paid' AND provider != 'kept' AND currency = 'usd'`,
       )
       .bind(p.owner_id, p.id)
       .first<{ n: number; gross: number; fees: number; net: number; refunded: number }>();
@@ -451,7 +399,7 @@ export async function getProjectRevenue(
     db
       .prepare(
         `SELECT ${KEY} AS k, COUNT(*) AS n, SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)) AS gross, SUM(fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)) AS fees, SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)) AS net
-      FROM ${table} WHERE owner_id = ?1 AND project_id = ?2 AND status = 'paid' AND provider != 'kept' AND currency = 'gbp' AND created_at >= ?4 GROUP BY k`,
+      FROM ${table} WHERE owner_id = ?1 AND project_id = ?2 AND status = 'paid' AND provider != 'kept' AND currency = 'usd' AND created_at >= ?4 GROUP BY k`,
       )
       .bind(p.owner_id, p.id, shift, from)
       .all<{ k: string; n: number; gross: number; fees: number; net: number }>();
@@ -518,16 +466,4 @@ export async function getProjectRevenue(
     },
     currency: CURRENCY,
   };
-}
-
-export async function getProjectLedgerPage(env: Env, ownerId: string, projectId: string, limit: number, offset: number) {
-  const [figures, lines] = await Promise.all([
-    projectFigures(env, ownerId, projectId),
-    projectEntries(env, ownerId, projectId, limit, offset),
-  ]);
-  return { figures, entries: lines.entries, total: lines.total };
-}
-
-export async function getOwnerLedgerSummary(env: Env, ownerId: string) {
-  return ownerLedger(env, ownerId);
 }

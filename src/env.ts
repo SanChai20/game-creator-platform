@@ -20,7 +20,7 @@ export interface Env {
   GAME_SESSION_RL?: RateLimit;       // calls to a game's server code, and its store calls, per player (account or guest id; audit 2026-12-06 M-03, F-02)
   GAME_ANON_RL?: RateLimit;          // calls to a game's server code without a play session, per network (IPv6 as its /64)
   GAME_NET_RL?: RateLimit;           // a game's server code calls from one network (IPv4 address or IPv6 /64), all its players together
-  // Cloudflare Email Service (send_email binding): payout emails to creators (src/mail.ts)
+  // Cloudflare Email Service (send_email binding): emails to players, creators and admins (src/mail.ts)
   EMAIL?: { send(m: { from: { email: string; name: string }; to: string; subject: string; text: string; html: string; replyTo?: string; headers?: Record<string, string> }): Promise<{ messageId: string }> };
   ASSISTANT?: Fetcher;              // the creator assistant Worker (assistant/), reached only through src/assistant.ts
   AI?: Ai;                          // Workers AI: plain-language summaries of open implementations
