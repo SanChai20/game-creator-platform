@@ -8,9 +8,15 @@
 //    Norulo sends an HS256 assertion naming the creator (sub = the external user id given at session open). The answer
 //    is a short-lived access token for /mcp issued through the ordinary authorization-code path, so it is listed,
 //    expires and is revocable like every other grant. Each creator keeps one such grant: a new one revokes the last.
+//
+// A bench opened on HearthCade lives on Norulo's side, so signing out here does not close it. Two things make that harmless
+// (review 2026-12-22, finding 9): workbench_logins remembers which sign-ins opened a bench, and no token is given while
+// none of them is signed in; and the id Norulo knows the person by carries a count (users.workbench_gen) that goes up
+// when sign-ins are ended for safety (stopWorkbench), so every bench opened before that stays without a token.
 import { Hono, type Context } from 'hono';
 import { AppError, type Env } from './env';
-import { rateLimit, requireUser, userById, type AppVariables } from './auth';
+import { loginIdOf, rateLimit, requireUser, userById, type AppVariables, type Ctx } from './auth';
+import { requireConfirmed } from './mfa';
 import { b64u, now, sha256, token } from './util';
 import { getSettings } from './settings';
 import type { TokenExchange } from './routes/device';
@@ -28,6 +34,42 @@ const GRANT_KEY = (uid: string) => `norulo-grants:${uid}`;
 const KEEP_GRANTS = 3;
 const noStore = { 'cache-control': 'no-store' };
 
+// ----- who opened a bench, and stopping them -------------------------------------------------------------------------
+/** The id Norulo knows this person by. The first count is left out, so a bench keeps its history from before counts. */
+const externalId = (userId: string, gen: number) => (gen ? `${userId}.${gen}` : userId);
+function fromExternalId(sub: string): { uid: string; gen: number } {
+  const m = /^(.+)\.([1-9]\d{0,9})$/.exec(sub);
+  return m ? { uid: m[1], gen: Number(m[2]) } : { uid: sub, gen: 0 };
+}
+
+/** Whether a bench opened under this count may still act: the count is the current one, and a sign-in that opened a bench
+ *  is still signed in. */
+async function benchStands(env: Pick<Env, 'DB'>, userId: string, gen: number): Promise<boolean> {
+  return !!(await env.DB.prepare(`SELECT 1 FROM users u WHERE u.id = ?1 AND u.workbench_gen = ?2 AND EXISTS (
+      SELECT 1 FROM workbench_logins w JOIN sessions s ON s.id = w.login_id AND s.user_id = w.user_id AND s.expires_at > ?3 WHERE w.user_id = u.id)`)
+    .bind(userId, gen, now()).first());
+}
+
+/**
+ * Sign-ins of this account were ended for safety (sign out everywhere else, two-factor sign-in turned off, the emergency
+ * stop, a suspension): every bench they opened loses its access now and gets no new token. `keep` is the sign-in that
+ * goes on: when it is the only one that ever opened a bench, nothing changes; otherwise it opens the bench again, and
+ * its conversation starts fresh, since the bench cannot tell which sign-in a conversation belongs to.
+ */
+export async function stopWorkbench(env: Env, userId: string, keep: string | null = null): Promise<void> {
+  const [r] = await env.DB.batch([
+    env.DB.prepare('UPDATE users SET workbench_gen = workbench_gen + 1 WHERE id = ?1 AND EXISTS (SELECT 1 FROM workbench_logins WHERE user_id = ?1 AND login_id IS NOT ?2)').bind(userId, keep),
+    env.DB.prepare('DELETE FROM workbench_logins WHERE user_id = ?1 AND login_id IS NOT ?2').bind(userId, keep),
+  ]);
+  if (r.meta.changes || !keep) await revokeWorkbenchGrants(env, userId).catch(() => false);
+}
+
+/** One browser signed out: when no other sign-in has the bench open, its access ends now instead of within the hour. */
+export async function endWorkbenchIfUnused(env: Env, userId: string): Promise<void> {
+  const open = await env.DB.prepare('SELECT 1 FROM workbench_logins w JOIN sessions s ON s.id = w.login_id AND s.expires_at > ?2 WHERE w.user_id = ?1 LIMIT 1').bind(userId, now()).first();
+  if (!open) await revokeWorkbenchGrants(env, userId).catch(() => false);
+}
+
 // ----- the console: open a session ------------------------------------------------------------------------------------
 export const noruloApi = new Hono<App>();
 
@@ -37,10 +79,19 @@ noruloApi.post('/session', async (c) => {
   const key = c.env.NORULO_API_KEY;
   if (!key) throw new AppError(503, 'The workbench is not set up yet. Try again later.', 'unavailable');
   await rateLimit(c.env, 'norulo-session:' + u.id, 30, 600);
+  // The bench acts on every game of the account, so a sign-in's first opening asks for the confirmation that connecting
+  // any other agent asks for.
+  const login = await loginIdOf(c.req.raw, c.get('site'));
+  if (!(await c.env.DB.prepare('SELECT 1 FROM workbench_logins WHERE login_id = ? AND user_id = ?').bind(login, u.id).first())) await requireConfirmed(c as unknown as Ctx);
+  // recorded only while the sign-in stands, before the count is read: a stop landing in between leaves this bench on the old count
+  const noted = await c.env.DB.prepare('INSERT INTO workbench_logins (login_id, user_id, opened_at) SELECT id, user_id, ?3 FROM sessions WHERE id = ?1 AND user_id = ?2 ON CONFLICT(login_id) DO UPDATE SET opened_at = excluded.opened_at')
+    .bind(login, u.id, now()).run();
+  if (!noted.meta.changes) throw new AppError(401, 'Sign in first.', 'unauthenticated');
+  const gen = (await c.env.DB.prepare('SELECT workbench_gen AS n FROM users WHERE id = ?').bind(u.id).first<{ n: number }>())?.n || 0;
   const r = await fetch(`${NORULO_API}/v1/bench/sessions`, {
     method: 'POST',
     headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ external_user: { id: u.id, name: u.name }, return_url: `${c.get('sites').creator}/console` }),
+    body: JSON.stringify({ external_user: { id: externalId(u.id, gen), name: u.name }, return_url: `${c.get('sites').creator}/console` }),
   });
   if (!r.ok) {
     console.warn('norulo session', r.status, (await r.text().catch(() => '')).slice(0, 300));
@@ -98,8 +149,10 @@ export function noruloToken(exchange: TokenExchange) {
     const seen = `norulo-jti:${await sha256(jti)}`;
     if (await env.OAUTH_KV.get(seen)) return refuse('invalid_grant', 'The subject token was already used.', 'jti_reused', { sub });
     await env.OAUTH_KV.put(seen, '1', { expirationTtl: Math.max(60, exp - t + 60) });
-    const user = await userById(env, sub);
+    const { uid, gen } = fromExternalId(sub), user = await userById(env, uid);
     if (!user || user.status !== 'active') return refuse('invalid_grant', 'This account is not active.', user ? 'inactive' : 'unknown_user', { sub });
+    const stopped = () => refuse('invalid_grant', 'This workbench was signed out. Open it again on HearthCade.', 'signed_out', { sub });
+    if (!(await benchStands(env, user.id, gen))) return stopped();
     try { await rateLimit(env, 'norulo-token:' + user.id, 120, 3600); } catch { return refuse('slow_down', 'Too many token requests for this account.', 'rate', { sub }, 429); }
 
     // Issue through the ordinary authorization-code path (as device sign-in does): listed, expiring, revocable.
@@ -125,6 +178,11 @@ export function noruloToken(exchange: TokenExchange) {
       kept = [grantId, ...kept.filter((g) => typeof g === 'string' && g !== grantId)];
       await env.OAUTH_KV.put(GRANT_KEY(user.id), JSON.stringify(kept.slice(0, KEEP_GRANTS)));
       for (const old of kept.slice(KEEP_GRANTS)) await env.OAUTH_PROVIDER.revokeGrant(old, user.id).catch(() => {});
+    }
+    // stopped while the token was being made: the stop may have read the list before this grant was on it
+    if (!(await benchStands(env, user.id, gen))) {
+      if (grantId) await env.OAUTH_PROVIDER.revokeGrant(grantId, user.id).catch(() => {});
+      return stopped();
     }
     const s = await getSettings(env);
     return c.json({ access_token: tokens.access_token, issued_token_type: ACCESS_TOKEN_TYPE, token_type: 'Bearer', expires_in: Number(tokens.expires_in) || s.oauth_access_ttl_s, scope: 'games' }, 200, noStore);

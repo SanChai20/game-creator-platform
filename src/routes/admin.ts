@@ -30,7 +30,7 @@ import { requireConfirmed } from './api';
 import { alertsFor, attention, markRead } from '../admin-inbox';
 import { isCategory, markRemoved, takedownGame, takeOffline, undoTakedown, VIOLATIONS, withdrawWrongFinding } from '../takedown';
 import { grantLicense, isPlan, revokeLicense } from '../license';
-import { revokeWorkbenchGrants } from '../norulo';
+import { stopWorkbench } from '../norulo';
 import { RULES, RULESET, gameKindReview, contentReviewWhy, gateView, recordGate, releaseGate, unwaive, waive } from '../release-gate';
 import { reportQueuePage, reviewReports, suspendedRatingsStmts, type ReviewAction } from '../store-quality';
 import { closeShelfRequestsStmt, decideShelf } from '../shelf-requests';
@@ -310,7 +310,7 @@ admin.patch('/users/:id', async (c) => {
       unhideOwnerGamesStmt(c.env.DB, id, 'owner_suspended'),
     ]);
     // a suspended account's workbench grants stop now (src/norulo.ts)
-    if (b.status === 'suspended') await revokeWorkbenchGrants(c.env, id).catch(() => {});
+    if (b.status === 'suspended') await stopWorkbench(c.env, id).catch(() => {});
   }
   // For someone who lost both their authenticator and their recovery codes: after checking it is really them, an admin
   // turns two-factor off and they sign in with an email code alone (and can turn it on again from their account).

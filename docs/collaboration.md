@@ -154,7 +154,10 @@ Agents and the workbench (stage 6; workbench updated 2026-12-17): every MCP tool
 needs buyers edit, saved for the owner's case). The workbench is a hosted bench
 (`src/norulo.ts`) open to every active account, with no creator license required. Its agents reach HearthCade only
 through the MCP server with a token issued for the account, so the per-project checks above apply to them as to any MCP
-client; suspending or deleting an account revokes the workbench's grants (`revokeWorkbenchGrants`).
+client. A sign-in's first opening asks for the same confirmation as connecting any agent, and no token is given while no
+sign-in that opened a bench is signed in (`workbench_logins`). "Sign out everywhere else", turning two-factor sign-in
+off, the emergency stop and a suspension stop every bench opened before (`stopWorkbench`); deleting an account revokes
+its grants (`revokeWorkbenchGrants`).
 
 ## Workspaces and versions
 

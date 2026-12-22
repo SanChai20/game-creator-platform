@@ -210,6 +210,7 @@ export async function deleteAccount(env: Env, userId: string): Promise<void> {
     db.prepare('DELETE FROM trial_launches WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM blocks WHERE user_id = ?1 OR blocked_id = ?1').bind(userId),
     db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(userId),
+    db.prepare('DELETE FROM workbench_logins WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM assistant_sessions WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM assistant_usage WHERE user_id IN (?, ?)').bind(userId, 'p:' + userId),
     // support requests and their messages (src/support.ts)
