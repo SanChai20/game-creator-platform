@@ -21,6 +21,7 @@ import { b64u, now, sha256, token } from './util';
 import { getSettings } from './settings';
 import type { TokenExchange } from './routes/device';
 import { dropGrantLinks } from './grant-links';
+import { WORKBENCH_CLIENT } from './mcp/workbench';
 
 type App = { Bindings: Env; Variables: AppVariables };
 
@@ -29,7 +30,7 @@ export const NORULO_BENCH_KEY = 'pk_live_okeHUqa14TDnj7-iL6CundzL';   // the ben
 export const NORULO_SDK = 'https://norulo.com/v1/bench.js';
 const TOKEN_EXCHANGE = 'urn:ietf:params:oauth:grant-type:token-exchange';
 const ACCESS_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:access_token';
-const CLIENT_NAME = 'Workbench';
+const CLIENT_NAME = WORKBENCH_CLIENT;
 const GRANT_KEY = (uid: string) => `norulo-grants:${uid}`;
 const KEEP_GRANTS = 3;
 const noStore = { 'cache-control': 'no-store' };

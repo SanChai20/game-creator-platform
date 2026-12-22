@@ -10,6 +10,7 @@ import { ENGINE_KIT, engineKit, engineMarkdown } from '../engine-kit.js';
 import { DISCOVERY, NOT_PROVIDED, platformServices } from './services';
 import { checkArgs, listed, missingArgs, normalizeArgs, signature } from './schema';
 import { SCOPE, toolLines } from './overview';
+import { toolsFor } from './workbench';
 
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const rpcError = (id: unknown, code: number, message: string) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
@@ -57,9 +58,9 @@ async function dispatch(msg: any, c: ToolCtx): Promise<unknown | null> {
     }
     case 'ping': return ok({});
     case 'tools/list':
-      return ok({ tools: TOOLS.map(listed) });
+      return ok({ tools: toolsFor(TOOLS, c.client).map(listed) });
     case 'tools/call': {
-      const tool = TOOLS.find((t) => t.name === params?.name);
+      const tool = toolsFor(TOOLS, c.client).find((t) => t.name === params?.name);
       if (!tool) return rpcError(id, -32602, `Unknown tool: ${params?.name}. Call tools/list.`);
       try {
         // repaired where the intent is unambiguous (a JSON string, a wrapped object, "true", "3", project_id), then held to the schema

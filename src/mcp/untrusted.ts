@@ -65,7 +65,7 @@ export function untrustedSources(v: unknown, out = new Set<string>(), depth = 0)
 /** Tools that cannot be undone, spend the owner's money or speak for the game in public. */
 export const SENSITIVE_TOOLS = new Set([
   'delete_project', 'unpublish', 'publish', 'rollback', 'update_project',
-  'upload_files', 'create_upload_url', 'deploy_preview', 'checkout_version', 'create_project',
+  'upload_files', 'delete_files', 'create_upload_url', 'deploy_preview', 'checkout_version', 'create_project',
   'coupons', 'bundles', 'community', 'devlog', 'game_data', 'collaborators', 'branches', 'playtest', 'jam',
   'change_requests', 'build_skill', 'game_metadata', 'compatibility', 'game_room', 'preview_bots',
 ]);
@@ -94,7 +94,7 @@ export const ACK_ARG = 'after_untrusted';
 const READ_ACTIONS = new Set(['summary', 'list', 'get', 'leaderboard', 'reviews', 'threads', 'thread', 'invitations', 'results', 'status', 'check', 'inspect', 'options']);
 const NO_ACTION_WRITES = new Set([
   'delete_project', 'unpublish', 'publish', 'rollback', 'update_project',
-  'upload_files', 'create_upload_url', 'deploy_preview', 'checkout_version', 'create_project',
+  'upload_files', 'delete_files', 'create_upload_url', 'deploy_preview', 'checkout_version', 'create_project',
 ]);
 const READ_DEFAULT_TOOLS = new Set(['collaborators', 'branches', 'change_requests', 'game_metadata', 'compatibility', 'game_room', 'preview_bots']);
 /** Whether this call of a sensitive tool changes something (and so waits for the confirmation after an untrusted read). */
