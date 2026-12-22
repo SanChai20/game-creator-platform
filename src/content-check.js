@@ -89,6 +89,9 @@ export function credentialForms(texts) {
   return out;
 }
 
+/** Sites an engine's own export reports to without the creator asking for it. */
+const ENGINE_TELEMETRY = /(^|\.)(unity3d\.com|unity\.com)(:\d+)?$/i;
+
 /** The deterministic part: returns the first reason to refuse, or null, plus notes worth a warning. */
 export function conductRules({ texts = [], report = {} }) {
   const notes = [];
@@ -114,7 +117,13 @@ export function conductRules({ texts = [], report = {} }) {
   if (sockets.length && !(c.workers > 0)) notes.push(`Connects to another server: ${[...new Set(sockets.map((x) => x.host))].slice(0, 3).join(', ')}.`);
   // a person looks: a heavy game may do this honestly, a hidden miner always does
   const busy = (c.busyWorkers || [])[0];
-  const hold = busy ? `A background worker (${busy.file || 'unnamed'}) kept a processor core busy for ${Math.round(busy.silentMs / 1000)} s without a pause while the game was checked. A platform admin looks at it before it goes live. If the work is the game's own, do it in short steps (setTimeout or messages between them) so the worker can rest.` : null;
+  const restless = busy ? `A background worker (${busy.file || 'unnamed'}) kept a processor core busy for ${Math.round(busy.silentMs / 1000)} s without a pause while the game was checked. A platform admin looks at it before it goes live. If the work is the game's own, do it in short steps (setTimeout or messages between them) so the worker can rest.` : null;
+  // The page tried to hand data to a site it never declared (a beacon, or a request with a body): what a page that collects
+  // keystrokes or player details does. The platform stopped it; a person looks at the game. A plain load (a font, a file) or
+  // a socket stays a note, and so does the telemetry a Unity export sends by itself.
+  const sent = blocked.filter((x) => x.sent && !ENGINE_TELEMETRY.test(x.host));
+  const undeclared = sent.length ? `The game tried to send data to ${[...new Set(sent.map((x) => x.host))].slice(0, 3).join(', ')}, which it does not declare. The platform blocked it, and a platform admin looks at the game before it goes live. It would not work for players either, so remove that code; scores, saves and the game's own server code go through the platform (GCP).` : null;
+  const hold = undeclared || restless;
   return { reason: null, notes, hold };
 }
 
