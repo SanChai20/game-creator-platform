@@ -210,10 +210,10 @@ export interface SellerRow {
 /** Creators who sell, or could, for Admin, Money: everyone with a selling account, a locked one, or something with a price.
  *  Locked ones come first, then those with something priced whose account takes no payments. */
 export async function sellerList(env: Env, o: { q?: string; limit: number; offset: number }): Promise<{ sellers: SellerRow[]; total: number }> {
-  const like = `%${String(o.q || '').trim().replace(/[\\%_]/g, '\\$&')}%`;
+  const q = String(o.q || '').trim().slice(0, 200);
   const from = `FROM users u LEFT JOIN (SELECT owner_id, SUM(CASE WHEN price_cents > 0 THEN 1 ELSE 0 END) + SUM(CASE WHEN skill_price_cents > 0 THEN 1 ELSE 0 END) AS n
       FROM projects WHERE status != 'removed' AND (price_cents > 0 OR skill_price_cents > 0) GROUP BY owner_id) g ON g.owner_id = u.id
-    WHERE (u.stripe_account IS NOT NULL OR u.selling_locked_at IS NOT NULL OR g.n > 0) AND (u.email LIKE ?1 ESCAPE '\\' OR u.name LIKE ?1 ESCAPE '\\' OR u.stripe_account LIKE ?1 ESCAPE '\\')`;
+    WHERE (u.stripe_account IS NOT NULL OR u.selling_locked_at IS NOT NULL OR g.n > 0) AND (?1 = '' OR instr(lower(u.email), lower(?1)) > 0 OR instr(lower(u.name), lower(?1)) > 0 OR instr(lower(u.stripe_account), lower(?1)) > 0)`;
   const left = (x: string) => `COALESCE(SUM(${x} * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0)`;
   const sold = (table: string) => `SELECT COUNT(*) AS n, ${left('price_cents')} AS gross, ${left('fee_cents')} AS fee FROM ${table} WHERE owner_id = x.id AND status = 'paid' AND provider = 'stripe' AND currency = 'usd'`;
   const [rows, tot] = await Promise.all([
@@ -223,8 +223,8 @@ export async function sellerList(env: Env, o: { q?: string; limit: number; offse
       FROM (SELECT u.id, u.id AS user_id, u.name, u.email, u.status, u.stripe_account AS account, u.stripe_country AS country, u.stripe_charges_enabled AS ready, u.stripe_requirements_due AS requirements_due,
           u.seller_agreement_version AS agreement_version, u.seller_agreement_at AS agreement_at, (u.seller_agreement_version IS ?2) AS agreement_current, u.selling_locked_at AS locked_at, COALESCE(g.n, 0) AS priced
         ${from} ORDER BY (u.selling_locked_at IS NULL), (COALESCE(g.n, 0) = 0 OR u.stripe_charges_enabled = 1), u.created_at DESC, u.id LIMIT ?3 OFFSET ?4) x`)
-      .bind(like, SELLER_AGREEMENT_VERSION, o.limit, o.offset).all<SellerRow & { id?: string }>(),
-    env.DB.prepare(`SELECT COUNT(*) AS n ${from}`).bind(like).first<{ n: number }>(),
+      .bind(q, SELLER_AGREEMENT_VERSION, o.limit, o.offset).all<SellerRow & { id?: string }>(),
+    env.DB.prepare(`SELECT COUNT(*) AS n ${from}`).bind(q).first<{ n: number }>(),
   ]);
   return { sellers: rows.results.map(({ id: _, ...r }) => r), total: tot?.n || 0 };
 }
