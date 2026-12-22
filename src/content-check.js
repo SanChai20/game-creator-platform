@@ -112,7 +112,10 @@ export function conductRules({ texts = [], report = {} }) {
   const blocked = (c.blocked || []).filter((x) => x && x.host);
   if (blocked.length) notes.push(`Tried to reach ${[...new Set(blocked.map((x) => x.host))].slice(0, 3).join(', ')}, which it does not declare; the platform blocked it.`);
   if (sockets.length && !(c.workers > 0)) notes.push(`Connects to another server: ${[...new Set(sockets.map((x) => x.host))].slice(0, 3).join(', ')}.`);
-  return { reason: null, notes };
+  // a person looks: a heavy game may do this honestly, a hidden miner always does
+  const busy = (c.busyWorkers || [])[0];
+  const hold = busy ? `A background worker (${busy.file || 'unnamed'}) kept a processor core busy for ${Math.round(busy.silentMs / 1000)} s without a pause while the game was checked. A platform admin looks at it before it goes live. If the work is the game's own, do it in short steps (setTimeout or messages between them) so the worker can rest.` : null;
+  return { reason: null, notes, hold };
 }
 
 // Used when AI cannot answer: only unambiguous words, so no ordinary game is refused by them.
@@ -380,6 +383,7 @@ export async function contentCheck({ listing, html = '', pageText = '', texts = 
         const lean = bad ? ` It leaned towards ${LABEL[bad[0]] || bad[0]} (${pct(bad[1])}).` : '';
         return { ok: false, category: 'review', review: true, reason: `The content review was only ${pct(fine)} sure it is fine to show players.${lean} A platform admin looks at it before it goes live.`, notes, ai: judged, by: 'ai' };
       }
+      if (conduct.hold) return { ok: false, category: 'review', review: true, reason: conduct.hold, notes, ai: judged, by: 'rules' };
       return { ok: true, category: null, reason: '', notes, ai: judged, by: 'ai' };
     }
     // The review was asked and gave no usable answer (every model failed, timed out or answered without its
@@ -392,5 +396,6 @@ export async function contentCheck({ listing, html = '', pageText = '', texts = 
   if (declaredExplicit) return { ...declaredExplicit, ai: judged, by: 'rules' };
   if (r && r.reason) return { ok: false, category: r.category, undeclared: !!r.undeclared, reason: r.reason, notes, ai: judged, by: 'rules' };
   if (r && r.notes) notes.push(...r.notes);
+  if (conduct.hold) return { ok: false, category: 'review', review: true, reason: conduct.hold, notes, ai: judged, by: 'rules' };
   return { ok: true, category: null, reason: '', notes, ai: judged, by: judged ? 'ai' : 'rules' };
 }

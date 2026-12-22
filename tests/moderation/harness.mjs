@@ -29,7 +29,11 @@ const workersShim = { name: 'cloudflare-workers-shim', setup(b) {
 await esbuild.build({ entryPoints: [join(ROOT, 'src/projects.ts')], bundle: true, format: 'esm', platform: 'node', mainFields: ['module', 'main'], outfile: join(out, 'projects.mjs'), logLevel: 'warning', plugins: [workersShim] });
 const projects = await import(pathToFileURL(join(out, 'projects.mjs')).href + '?' + Date.now());
 const { handle, signPlayToken } = await import(pathToFileURL(join(ROOT, 'src/runtime/game-worker.js')).href);
-const { verifyPage } = await import(pathToFileURL(join(ROOT, 'src/verify-core.js')).href);
+// The verifier as it is deployed: bundled by esbuild with keepNames, as wrangler does. From the source file alone a page
+// function that only breaks in the bundle passes here and fails in production (the twin run did, 2026-12-22).
+const vcFile = join(tmpdir(), `gcp-verify-core-${process.pid}.mjs`);
+require('esbuild').buildSync({ entryPoints: [join(ROOT, 'src/verify-core.js')], bundle: true, format: 'esm', platform: 'node', keepNames: true, outfile: vcFile });
+export const { verifyPage, twinCheck } = await import(pathToFileURL(vcFile).href);
 const O = await import(pathToFileURL(join(ROOT, 'src/originality.js')).href);
 const { analyzeBundle, isVendor, READABLE } = await import(pathToFileURL(join(ROOT, 'src/implementation.js')).href);
 const { decodePng } = await import(pathToFileURL(join(ROOT, 'src/craft-review.js')).href);

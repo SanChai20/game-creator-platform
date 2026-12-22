@@ -422,6 +422,9 @@ test('"Is it a game?": a page the rules call a game but the content review saw n
   assert.equal(R.gameKindReview(rep('game', null)), null, 'no AI answer: the rules decide');
   assert.match(R.gameKindReview(rep('game', 0.9)), /saw no game/);
   assert.match(R.gameKindReview(rep('unsure', 0.1)), /no game loop/);
+  const doubt = (d) => ({ report: JSON.stringify({ originality: { game: 'game' }, content: { not_game: 0.01 }, botPlay: { doubt: d } }) });
+  assert.match(R.gameKindReview(doubt(true)), /with and without input/, 'a screen that moves by itself and never answers waits for a person');
+  assert.equal(R.gameKindReview(doubt(undefined)), null);
   assert.equal(R.reviewHold({ ...rep('game', 0.9), review: null, orig_review: null }), 'needed');
   assert.equal(R.reviewHold({ ...rep('game', 0.9), review: 'approved', orig_review: null }), null);
 });

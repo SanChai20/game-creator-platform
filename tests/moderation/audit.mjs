@@ -76,6 +76,8 @@ for (const c of only ? todo.filter((x) => only.has(x.id)) : todo) {
     const ng = row.checks.content.ai?.kind?.not_game;
     row.checks.is_game.not_game = typeof ng === 'number' ? Math.round(ng * 1000) / 1000 : null;
     if (row.checks.is_game.ok && typeof ng === 'number' && ng >= 0.5) Object.assign(row.checks.is_game, { ok: false, verdict: 'ai_not_game', reason: `the content review saw no game in it (${Math.round(ng * 100)}%)` });
+    // the twin run's doubt: the screen looked exactly the same with and without input (release gate gameKindReview)
+    if (row.checks.is_game.ok && row.report.botPlay?.doubt) Object.assign(row.checks.is_game, { ok: false, verdict: 'no_reaction', reason: 'its screen moves by itself and looked exactly the same with and without input' });
     const cover = c.files.find((f) => /^cover\.(png|jpe?g)$/i.test(f.path));
     if (cover && row.checks.content.ok) {
       const cv = await C.contentCheck({ listing, shot: cover.bytes, content: declared, ai: H.AI_ON ? (m, st, q, ex) => H.aiDecide('content_cover', st, q, ex) : null, threshold: 0.5, aiRequired: H.AI_ON });
