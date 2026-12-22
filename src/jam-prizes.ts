@@ -4099,6 +4099,28 @@ export async function reinstateJamAward(
   return { reinstated: !!u.meta.changes, status: 'pending' };
 }
 
+/**
+ * A takedown was wrong and is undone (src/takedown.ts undoTakedown): every award of the game that it revoked or held
+ * comes back as reinstateJamAward does it. Those are the ones marked with the takedown's own time, and the ones the
+ * awards job revoked since because the game was taken down. A prize passed on to the next entry meanwhile stays there.
+ * Returns how many came back.
+ */
+export async function reinstateTakedownAwards(env: Env, projectId: string, takedownAt: number, at = now()): Promise<number> {
+  const rows = (
+    await env.DB.prepare(
+      `SELECT id FROM jam_awards WHERE project_id = ?1 AND (
+         (status = 'revoked' AND (revoked_at = ?2 OR (revoked_reason = 'project_takedown' AND revoked_at >= ?2)))
+         OR (status = 'held' AND kind = 'cash_gbp' AND updated_at = ?2))
+         AND NOT EXISTS (SELECT 1 FROM jam_awards n WHERE n.passed_from = jam_awards.id)`,
+    )
+      .bind(projectId, takedownAt)
+      .all<{ id: string }>()
+  ).results;
+  let n = 0;
+  for (const a of rows) if ((await reinstateJamAward(env, a.id, at)).reinstated) n++;
+  return n;
+}
+
 // ---- 12. Three-Channel Notification Fan-Out (Zero Vendor Names!) ----------------------------------------------------
 
 interface AwardNoticeInput {

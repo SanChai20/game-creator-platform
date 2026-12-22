@@ -202,7 +202,9 @@ export async function backfill(env: Env, max = 5) {
  * Other creators' live games that this version overlaps with, most similar first. Code, files and look count against
  * versions made before this one; listing and names count against games created before this game. Each match carries
  * the code measures (compare) and the identity measures (kinship: title, tagline, names, build), its verdict is the
- * stronger of the two, and why lists exactly what matched.
+ * stronger of the two, and why lists exactly what matched. A game its creator took offline is compared too (review
+ * 2026-12-22, finding 12: anyone could publish its files as their own, and its creator's next version was then refused as
+ * the copy). `mine_first`: this game was released before their version was made, so who copied whom is a person's call.
  */
 export async function matchesFor(env: Env, p: Project, v: Version, me: Print & Partial<Identity>) {
   // Every lookup below starts from the hash indexes (CROSS JOIN keeps SQLite from starting at the projects table), so a
@@ -211,7 +213,7 @@ export async function matchesFor(env: Env, p: Project, v: Version, me: Print & P
   const keys = [...new Set([...sketchOf(me.prints), ...me.assets.slice(0, 30).map((s) => parseInt(s.slice(0, 8), 16) | 0)])].slice(0, 94);
   const ids = new Map<string, number>();
   if (keys.length) {
-    const rows = (await env.DB.prepare(`SELECT i.project_id, i.version, COUNT(*) AS n FROM fp_index i CROSS JOIN projects p ON p.id = i.project_id AND (p.live_version = i.version OR (p.live_version IS NULL AND (p.status = 'removed' OR p.copyright_hold IS NOT NULL))) AND (p.status IN ('live', 'removed') OR p.copyright_hold IS NOT NULL) AND p.owner_id != ? CROSS JOIN versions v ON v.project_id = i.project_id AND v.n = i.version AND v.created_at < ? WHERE i.h IN (${keys.map(() => '?').join(',')}) GROUP BY i.project_id, i.version ORDER BY n DESC LIMIT 8`).bind(p.owner_id, v.created_at, ...keys).all<{ project_id: string; version: number; n: number }>()).results;
+    const rows = (await env.DB.prepare(`SELECT i.project_id, i.version, COUNT(*) AS n FROM fp_index i CROSS JOIN projects p ON p.id = i.project_id AND (p.live_version = i.version OR (p.live_version IS NULL AND (p.status = 'removed' OR p.copyright_hold IS NOT NULL))) AND (p.status IN ('live', 'offline', 'removed') OR p.copyright_hold IS NOT NULL) AND p.owner_id != ? CROSS JOIN versions v ON v.project_id = i.project_id AND v.n = i.version AND v.created_at < ? WHERE i.h IN (${keys.map(() => '?').join(',')}) GROUP BY i.project_id, i.version ORDER BY n DESC LIMIT 8`).bind(p.owner_id, v.created_at, ...keys).all<{ project_id: string; version: number; n: number }>()).results;
     for (const r of rows) if (r.n >= 3) ids.set(r.project_id, r.version);
   }
   // games that share no code but take its identity: the same or a near title, the same tagline, many of the same
@@ -229,13 +231,13 @@ export async function matchesFor(env: Env, p: Project, v: Version, me: Print & P
     }
     const top = [...score].filter(([, n]) => n >= 3).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([id]) => id);
     if (top.length) {
-      const ok = (await env.DB.prepare(`SELECT id, COALESCE(live_version, (SELECT MAX(n) FROM versions WHERE project_id = projects.id)) AS live_version FROM projects WHERE id IN (${top.map(() => '?').join(',')}) AND (status IN ('live', 'removed') OR copyright_hold IS NOT NULL) AND owner_id != ? AND created_at < ?`).bind(...top, p.owner_id, p.created_at).all<{ id: string; live_version: number }>()).results;
+      const ok = (await env.DB.prepare(`SELECT id, COALESCE(live_version, (SELECT MAX(n) FROM versions WHERE project_id = projects.id)) AS live_version FROM projects WHERE id IN (${top.map(() => '?').join(',')}) AND (status IN ('live', 'removed') OR (status = 'offline' AND live_version IS NOT NULL) OR copyright_hold IS NOT NULL) AND owner_id != ? AND created_at < ?`).bind(...top, p.owner_id, p.created_at).all<{ id: string; live_version: number }>()).results;
       ok.filter((r) => r.live_version === at.get(r.id)).sort((a, b) => (score.get(b.id) || 0) - (score.get(a.id) || 0)).slice(0, 3).forEach((r) => { if (!ids.has(r.id)) ids.set(r.id, r.live_version); });
     }
   }
   const out = [];
   for (const [pid, n] of [...ids].slice(0, 8)) {
-    const q = await env.DB.prepare('SELECT p.title, p.slug, p.tagline, p.description, p.tags, p.created_at AS p_created, v.files AS v_files, v.report AS v_report FROM projects p JOIN versions v ON v.project_id = p.id AND v.n = ? WHERE p.id = ?').bind(n, pid).first<any>();
+    const q = await env.DB.prepare('SELECT p.title, p.slug, p.tagline, p.description, p.tags, p.created_at AS p_created, v.created_at AS v_created, v.files AS v_files, v.report AS v_report FROM projects p JOIN versions v ON v.project_id = p.id AND v.n = ? WHERE p.id = ?').bind(n, pid).first<any>();
     if (!q) continue;
     const fp = await env.DB.prepare('SELECT * FROM fingerprints WHERE project_id = ? AND version = ? AND algo = ?').bind(pid, n, PRINTS_VERSION).first<any>();
     const code = fp ? compare(me, rowPrint(fp)) : { verdict: 'different', code: 0, same_files: 0, assets: 0, look_distance: 64, palette_overlap: 0, looks_alike: false };
@@ -247,9 +249,10 @@ export async function matchesFor(env: Env, p: Project, v: Version, me: Print & P
     const verdict = rank[code.verdict] >= rank[kin.verdict] ? code.verdict : kin.verdict;
     const why = [...kin.why];
     if (code.verdict !== 'different') why.push(`${code.code}% of its own code${code.assets ? `, ${code.assets}% of its asset files` : ''}${code.looks_alike ? ' and the same look' : ''}`);
-    out.push({ project_id: pid, version: n, title: q.title, slug: q.slug, listing: { title: q.title, tagline: q.tagline, description: String(q.description || '').slice(0, 400), tags: theirs.tags }, ...code, kin, identity: kin.verdict !== 'different' && kin.why.length > 0 && !/^the same genre/.test(kin.why.join(' ')), verdict, why });
+    out.push({ project_id: pid, version: n, title: q.title, slug: q.slug, listing: { title: q.title, tagline: q.tagline, description: String(q.description || '').slice(0, 400), tags: theirs.tags }, ...code, kin, identity: kin.verdict !== 'different' && kin.why.length > 0 && !/^the same genre/.test(kin.why.join(' ')), verdict, why, mine_first: p.published_at != null && p.published_at < q.v_created });
   }
-  return out.sort((a, b) => rank[b.verdict] - rank[a.verdict] || b.code - a.code || b.kin.shared_names - a.kin.shared_names || b.assets - a.assets);
+  // a copy of a game released before this one is refused, so it comes before one a person decides (mine_first)
+  return out.sort((a, b) => rank[b.verdict] - rank[a.verdict] || Number(a.mine_first) - Number(b.mine_first) || b.code - a.code || b.kin.shared_names - a.kin.shared_names || b.assets - a.assets);
 }
 const rank = { copy: 2, similar: 1, different: 0 } as Record<string, number>;
 /** What matched, in words a creator can act on. */
@@ -259,6 +262,8 @@ const namesText = (m: any) => m.kin?.name_examples?.length ? ` Names found in bo
 
 const dupAiConfigured = (env: Env, s: { dup_ai: boolean }) => !!s.dup_ai && env.DEPLOY_DRIVER !== 'local';
 /** An admin's originality review approved this version next to this other creator's game (not another one found later). */
+/** A copy of a game that came after this one was released: not refused as the copy, an admin compares the two. */
+const copiedFrom = (m: { verdict: string; mine_first?: boolean } | undefined) => !!m && m.verdict === 'copy' && !!m.mine_first;
 const origApprovedFor = (v: Pick<Version, 'orig_review' | 'orig_review_target'>, other: string) => v.orig_review === 'approved' && (!v.orig_review_target || v.orig_review_target === other);
 /** Whether the content review is meant to run with AI here (it is on and a model is bound), whatever today's budget says. */
 const contentAiConfigured = (env: Env, s: { content_check: boolean }) => !!s.content_check && !!env.AI && env.DEPLOY_DRIVER !== 'local';
@@ -331,7 +336,15 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
     }
   }
   const measured = top ? matchedText(top) : '';
-  if (copyJudgeHeld) {
+  const releasedFirst = !copyJudgeHeld && copiedFrom(top);
+  if (releasedFirst && v.orig_review === 'approved') {
+    flag({ id: 'original', ok: true, label: 'Original work', detail: `Matches "${top.title}" by another creator, released after this game; the platform compared them and approved this version.`, hint: '' });
+  } else if (releasedFirst) {
+    copyJudgeHeld = true;
+    if (record) await copyJudgeHold(env, p.id, v.n, `matches ${top.slug}, which was made after this game was released: ${measured}`, top.project_id);
+    flag({ id: 'original', ok: false, held: true, label: 'Original work review', detail: `Matches "${top.title}" (/g/${top.slug}) by another creator: ${measured}. Your game was released first, so a platform admin compares the two before version ${v.n} goes live.`, hint: 'Nothing to change: wait for the review. If the other game copied yours, report it from its page.' });
+    if (record) await logEvent(env, p.id, 'copy_review_hold', `Held for manual originality review (vs ${top.slug}): this game was released first`, v.n, 'originality').catch(() => {});
+  } else if (copyJudgeHeld) {
     flag({ id: 'original', ok: false, held: true, label: 'Original work review', detail: `Shares similarities with "${top.title}" (/g/${top.slug}), and the automated originality judge could not finish right now. Version ${v.n} has been placed into manual review hold.`, hint: 'Wait for platform staff to complete the manual review, or deploy_preview again later.' });
     if (record) await logEvent(env, p.id, 'copy_review_hold', `Held for manual originality review (vs ${top.slug}): copy_judge unavailable`, v.n, 'originality').catch(() => {});
   } else if (top && top.verdict === 'copy') {
@@ -376,7 +389,7 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
       if (!s.content_block) { c.ok = true; c.detail = `Warning: ${c.detail}`; report.warnings = [...(report.warnings || []), `${c.label}: ${content.reason}`]; }
       checks.push(c);
       if (record) await logEvent(env, p.id, 'content_flagged', `${content.category}: ${content.reason}`.slice(0, 300), v.n, 'content');
-      if (record) await recordContentEvent(env, p.id, v.n, 'refused', content.category).catch((e) => console.error('risk content event failed', (e as Error).message));
+      if (record) await recordContentEvent(env, p.id, v.n, 'refused', content.category, `version:${v.n}`).catch((e) => console.error('risk content event failed', (e as Error).message));
       if (record) await moneyAlertMail(env, `Content flagged on version ${v.n}: ${p.title}`, [
         `Version ${v.n} of "${p.title}" (${p.id}, /g/${p.slug}) was refused by content review.`,
         `Category: ${content.category || 'unknown'}`,
@@ -393,6 +406,7 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
       declared,
       v.n,
       'alert:ai_unavail:version',
+      record ? 'saved' : 'dry',
     );
     if (textRes.err) {
       checks.push({
@@ -403,7 +417,7 @@ export async function originalityCheck(env: Env, p: Project, v: Version, report:
         hint: textRes.err.code === 'listing_review_unavailable' ? 'Deploy the preview again in a few minutes.' : 'Update the game listing and translations, then deploy again.',
       });
     }
-    const mediaRes = await moderateStoredCovers(env, p, s, declared, v.n);
+    const mediaRes = await moderateStoredCovers(env, p, s, declared, v.n, record ? 'saved' : 'dry');
     if (mediaRes.err) {
       checks.push({
         id: 'content',
@@ -490,6 +504,13 @@ function textChunks(text: string, size = 1400): string[] {
   return out;
 }
 
+/** What a listing or cover under review is: the one the game has now (players of a live game see it), a change that is
+ *  saved only if it passes, or a dry run, which only says what publishing would do and leaves no record. */
+type Under = 'saved' | 'change' | 'dry';
+/** The content event of a refusal. A change the review stops is never seen by a player, so it is an attempt, not live
+ *  content: counting it as live held every sale of the game over a sentence nobody saw (review 2026-12-22, finding 1). */
+const refusalKind = (p: Project, s: { content_block: boolean }, under: Under) => (p.status === 'live' && (under === 'saved' || !s.content_block) ? 'live_refused' : 'refused');
+
 type ModerationResult = { err: { status: number; code: string; reason: string } | null; clean: boolean };
 
 async function moderateListingText(
@@ -501,14 +522,17 @@ async function moderateListingText(
   declared: unknown,
   version: number | null,
   alertKey: string,
+  under: Under = 'saved',
 ): Promise<ModerationResult> {
+  const record = under !== 'dry', kind = refusalKind(p, s, under);
   let clean = true;
   const fullText = [listing.title, listing.tagline, listing.description, listing.controls, translations].filter(Boolean).join(' · ');
   const cr = contentRules(fullText, declared as any) as { reason?: string; category?: string } | null;
+  const contentKey = record ? `text:${await sha256(fullText)}` : null;
   if (cr?.reason) {
-    await logEvent(env, p.id, 'content_flagged', `listing: ${cr.category}: ${cr.reason}`.slice(0, 300), version, 'content');
-    await recordContentEvent(env, p.id, version, p.status === 'live' ? 'live_refused' : 'refused', cr.category).catch((e) => console.error('risk content event failed', (e as Error).message));
-    await moneyAlertMail(env, `Content flagged on listing: ${p.title}`, [
+    if (record) await logEvent(env, p.id, 'content_flagged', `listing: ${cr.category}: ${cr.reason}`.slice(0, 300), version, 'content');
+    if (record) await recordContentEvent(env, p.id, version, kind, cr.category, contentKey).catch((e) => console.error('risk content event failed', (e as Error).message));
+    if (record) await moneyAlertMail(env, `Content flagged on listing: ${p.title}`, [
       `Listing for "${p.title}" (${p.id}, /g/${p.slug}) was refused by content rules.`,
       `Category: ${cr.category || 'unknown'}`,
       `Reason: ${cr.reason}`,
@@ -532,9 +556,9 @@ async function moderateListingText(
       aiRequired: true,
     });
     if (!ar.ok && ar.category !== 'review_unavailable') {
-      await logEvent(env, p.id, 'content_flagged', `listing: ${ar.category}: ${ar.reason}`.slice(0, 300), version, 'content');
-      await recordContentEvent(env, p.id, version, p.status === 'live' ? 'live_refused' : 'refused', ar.category).catch((e) => console.error('risk content event failed', (e as Error).message));
-      await moneyAlertMail(env, `Content flagged on listing: ${p.title}`, [
+      if (record) await logEvent(env, p.id, 'content_flagged', `listing: ${ar.category}: ${ar.reason}`.slice(0, 300), version, 'content');
+      if (record) await recordContentEvent(env, p.id, version, kind, ar.category, contentKey).catch((e) => console.error('risk content event failed', (e as Error).message));
+      if (record) await moneyAlertMail(env, `Content flagged on listing: ${p.title}`, [
         `Listing for "${p.title}" (${p.id}, /g/${p.slug}) was refused by content review.`,
         `Category: ${ar.category || 'unknown'}`,
         `Reason: ${ar.reason || ''}`,
@@ -560,7 +584,9 @@ async function moderateStoredCovers(
   s: Awaited<ReturnType<typeof getSettings>>,
   declared: unknown,
   version: number | null,
+  under: Under = 'saved',
 ): Promise<ModerationResult> {
+  const record = under !== 'dry';
   if (!env.FILES) return { err: null, clean: true };
   const aiRequired = contentAiConfigured(env, s);
   let clean = true;
@@ -618,9 +644,9 @@ async function moderateStoredCovers(
       continue;
     }
     if (!r.ok) {
-      await logEvent(env, p.id, 'content_flagged', `cover (${label}): ${r.category}: ${r.reason}`.slice(0, 300), version, 'content');
-      await recordContentEvent(env, p.id, version, p.status === 'live' ? 'live_refused' : 'refused', r.category).catch((e) => console.error('risk content event failed', (e as Error).message));
-      await moneyAlertMail(env, `Content flagged on cover: ${p.title}`, [
+      if (record) await logEvent(env, p.id, 'content_flagged', `cover (${label}): ${r.category}: ${r.reason}`.slice(0, 300), version, 'content');
+      if (record) await recordContentEvent(env, p.id, version, refusalKind(p, s, under), r.category, `cover:${await sha256(bytes)}`).catch((e) => console.error('risk content event failed', (e as Error).message));
+      if (record) await moneyAlertMail(env, `Content flagged on cover: ${p.title}`, [
         `Cover (${label}) for "${p.title}" (${p.id}, /g/${p.slug}) was refused by content review.`,
         `Category: ${r.category || 'unknown'}`,
         `Reason: ${r.reason || ''}`,
@@ -675,7 +701,7 @@ export async function publishGate(env: Env, p: Project, v: Version, opts: { dryR
       if (!opts.dryRun) await env.DB.prepare("UPDATE versions SET review = 'pending', review_note = NULL, reviewed_at = NULL, reviewed_by = NULL WHERE project_id = ? AND n = ? AND review IS NOT 'denied'").bind(p.id, v.n).run();
       return { review: opts.dryRun ? 'needed' : 'pending', reason: `Version ${v.n}: ${r.content.reason}` };
     }
-    if (held && bad.every((c: any) => c.held || (c.id === 'content' && c.ok))) return { review: opts.dryRun ? 'needed' : 'pending', reason: `Version ${v.n} ${held.detail.replace(/^Shares/, 'shares')}` };
+    if (held && bad.every((c: any) => c.held || (c.id === 'content' && c.ok))) return { review: opts.dryRun ? 'needed' : 'pending', reason: `Version ${v.n} ${held.detail.replace(/^(Shares|Matches)/, (w: string) => w.toLowerCase())}` };
     if (bad.length) {
       const reason = `Version ${v.n} cannot be published: ${bad.map((c: any) => `${c.label.toLowerCase()}: ${c.detail}`).join(' ')}`;
       // the review could not run: an outage, not a finding about the game
@@ -691,9 +717,10 @@ export async function publishGate(env: Env, p: Project, v: Version, opts: { dryR
         declared,
         v.n,
         'alert:ai_unavail:listing',
+        opts.dryRun ? 'dry' : 'saved',
       );
       if (textRes.err) return listingRefusal(v.n, textRes.err);
-      const mediaRes = await moderateStoredCovers(env, p, s, declared, v.n);
+      const mediaRes = await moderateStoredCovers(env, p, s, declared, v.n, opts.dryRun ? 'dry' : 'saved');
       if (mediaRes.err) return listingRefusal(v.n, mediaRes.err);
     }
     if (!s.dup_block) return null;
@@ -708,9 +735,10 @@ export async function publishGate(env: Env, p: Project, v: Version, opts: { dryR
         declared,
         v.n,
         'alert:ai_unavail:listing',
+        opts.dryRun ? 'dry' : 'saved',
       );
       if (textRes.err) return listingRefusal(v.n, textRes.err);
-      const mediaRes = await moderateStoredCovers(env, p, s, declared, v.n);
+      const mediaRes = await moderateStoredCovers(env, p, s, declared, v.n, opts.dryRun ? 'dry' : 'saved');
       if (mediaRes.err) return listingRefusal(v.n, mediaRes.err);
     }
     // the title is checked against other creators' live games when it changed since verification, as a live game's title
@@ -736,7 +764,8 @@ export async function publishGate(env: Env, p: Project, v: Version, opts: { dryR
     const { listing: theirs, project_id: _p, version: _v, slug: _s, title: _t, verdict: _x, why: _w, identity: _i, kin, ...code } = top as any;
     const measures = { ...code, title_sim: kin.title_sim, tagline_sim: kin.tagline_sim, same_genre: kin.same_genre, tags_overlap: kin.tags_overlap, shared_names: kin.shared_names, names_share: kin.names_share, name_examples: kin.name_examples, traits_overlap: kin.traits_overlap };
     const judged = await judgeCopy(env, { new_game: { listing, facts: facts4ai(analyzeBundle(await readTexts(env, p.id, v.n, parseJson<any[]>(v.files, [])), report)) }, existing_game: { listing: theirs, facts: otherFacts && facts4ai(otherFacts) }, measurements: measures }, !!kin.clef_only, p.owner_id);
-    if (judged?.final && judged.verdict === 'copy') {
+    if (judged?.final && judged.verdict === 'copy' && top.mine_first) top.verdict = 'copy';   // decided below
+    else if (judged?.final && judged.verdict === 'copy') {
       return `Version ${v.n} matches "${top.title}" (/g/${top.slug}) by another creator: ${matchedText(top)}.${namesText(top)} Publishing copies of other creators' games is not allowed: give it its own title, tagline and names, and your own code and look.`;
     }
     if ((!judged || !judged.final) && dupAiConfigured(env, s)) {
@@ -746,9 +775,15 @@ export async function publishGate(env: Env, p: Project, v: Version, opts: { dryR
       return { review: 'pending', reason: `Version ${v.n} is like "${top.title}" by another creator, and the automated originality judge could not finish, so a platform admin compares them before it goes live.` };
     }
   }
+  if (copiedFrom(top) && v.orig_review !== 'approved') {
+    const reason = `Version ${v.n} matches "${top.title}" (/g/${top.slug}) by another creator: ${matchedText(top)}. Your game was released first, so a platform admin compares the two before it goes live.`;
+    if (opts.dryRun) return { review: 'needed', reason };
+    await copyJudgeHold(env, p.id, v.n, `matches ${top.slug}, which was made after this game was released: ${matchedText(top)}`, top.project_id);
+    return { review: 'pending', reason };
+  }
   // the version going live is indexed under the title and tagline it goes live with (a refused one is not)
-  if (!(top && top.verdict === 'copy')) await indexIdentity(env, p, v.n, me.names || [], me.look);
-  return top && top.verdict === 'copy' ? `Version ${v.n} matches "${top.title}" (/g/${top.slug}) by another creator: ${matchedText(top)}.${namesText(top)} Publishing copies of other creators' games is not allowed: give it its own title, tagline and names, and your own code and look.` : null;
+  if (!(top && top.verdict === 'copy' && !top.mine_first)) await indexIdentity(env, p, v.n, me.names || [], me.look);
+  return top && top.verdict === 'copy' && !top.mine_first ? `Version ${v.n} matches "${top.title}" (/g/${top.slug}) by another creator: ${matchedText(top)}.${namesText(top)} Publishing copies of other creators' games is not allowed: give it its own title, tagline and names, and your own code and look.` : null;
 }
 
 // ---- a live or coming-soon game's listing, changed after release or announcement (audit H5) ----------------------------
@@ -800,6 +835,7 @@ export async function guardListing(env: Env, p: Project, next: ListingText): Pro
       await liveDeclared(env, p),
       p.live_version ?? null,
       'alert:ai_unavail:listing',
+      'change',
     );
     if (res.err) {
       if (res.err.code === 'listing_review_unavailable') throw new AppError(503, 'This listing could not be reviewed right now, so it was not saved. Try again later.', 'listing_review_unavailable');
@@ -854,7 +890,7 @@ export async function guardCover(env: Env, p: Project, bytes: Uint8Array, lang =
   }
   if (!r.ok) {
     await logEvent(env, p.id, 'content_flagged', `cover (${lang}): ${r.category}: ${r.reason}`.slice(0, 300), p.live_version ?? null, 'content');
-    await recordContentEvent(env, p.id, p.live_version ?? null, p.status === 'live' ? 'live_refused' : 'refused', r.category).catch((e) => console.error('risk content event failed', (e as Error).message));
+    await recordContentEvent(env, p.id, p.live_version ?? null, refusalKind(p, s, 'change'), r.category, `cover:${await sha256(bytes)}`).catch((e) => console.error('risk content event failed', (e as Error).message));
     await moneyAlertMail(env, `Content flagged on cover: ${p.title}`, [
       `Cover (${lang}) for "${p.title}" (${p.id}, /g/${p.slug}) was refused by content review.`,
       `Category: ${r.category || 'unknown'}`,

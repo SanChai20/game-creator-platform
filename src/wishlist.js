@@ -38,8 +38,14 @@ export function cleanReleaseNote(raw) {
 /** Whether a project's page is a public coming soon page. */
 export const isComingSoon = (p) => !!p && !!p.coming_soon_at && !p.published_at && p.status !== 'live' && p.status !== 'removed' && !p.hidden_at;
 
+/** The listing a review reads before the page goes up (src/originality-check.ts moderateListingBeforeComingSoon). */
+const REVIEWED = ['title', 'tagline', 'description', 'controls', 'listing_i18n', 'cover_key', 'portrait_key', 'cover_video_key'];
+
 /**
- * Turns the coming soon page on or off, or changes its release note. on: true needs announceIssues() to be empty.
+ * Turns the coming soon page on or off, or changes its release note. on: true needs announceIssues() to be empty, and
+ * puts the page up only while the game still has the listing in `p`, the one that was just reviewed: a change saved
+ * meanwhile was not (an unannounced game's listing is saved without review), so it would be public unreviewed
+ * (review 2026-12-22, finding 11). Changing only the note never puts a page up that was taken down since.
  * Returns { coming_soon, release_note, coming_soon_at }.
  */
 export async function setComingSoon(db, p, { on, release_note } = {}, t = now()) {
@@ -52,8 +58,14 @@ export async function setComingSoon(db, p, { on, release_note } = {}, t = now())
     const issues = announceIssues(p);
     if (issues.length) throw new WishError(409, `Not ready to announce: ${issues.map((i) => i.message).join(' ')}`, 'not_ready');
   }
-  const at = on === true ? (p.coming_soon_at || t) : p.coming_soon_at || null;
-  await db.prepare('UPDATE projects SET coming_soon_at = ?, release_note = ? WHERE id = ?').bind(at, note, p.id).run();
+  if (on === true && !p.coming_soon_at) {
+    const w = await db.prepare(`UPDATE projects SET coming_soon_at = ?, release_note = ? WHERE id = ?${REVIEWED.map((c) => ` AND ${c} IS ?`).join('')}`)
+      .bind(t, note, p.id, ...REVIEWED.map((c) => p[c] ?? null)).run();
+    if (!w.meta.changes) throw new WishError(409, 'The store listing or a cover changed while it was being reviewed, so the coming soon page did not go up. Turn it on again: the listing as it is now is reviewed first.', 'conflict');
+    return { coming_soon: true, release_note: note, coming_soon_at: t };
+  }
+  await db.prepare('UPDATE projects SET release_note = ? WHERE id = ?').bind(note, p.id).run();
+  const at = (await db.prepare('SELECT coming_soon_at FROM projects WHERE id = ?').bind(p.id).first())?.coming_soon_at || null;
   return { coming_soon: !!at, release_note: note, coming_soon_at: at };
 }
 

@@ -2,7 +2,7 @@
 // reviewer can do. Every action needs a note and is written to risk_events (on top of the admin log every admin request
 // gets). Vendor names are fine here: this is the admin backend.
 import { AppError, bad, type Env, type Project } from './env';
-import { isCategory, takedownGame, VIOLATIONS, type Category } from './takedown';
+import { isCategory, takedownGame, VIOLATIONS, withdrawWrongFinding, type Category } from './takedown';
 import { clawbackProjectJamAwards, holdProjectJamAwards } from './jam-prizes';
 import type { Item } from './earnings';
 import { blocklistCreator } from './identity';
@@ -16,7 +16,7 @@ import { logEvent } from './projects';
 import { undeployGame } from './deploy';
 import { suspendedRatingsStmts } from './store-quality';
 import { moneyAlertMail } from './mail';
-import { FINDING_STANDS, bookDuePenalties, penaltyRate, withdrawFinding } from './risk-penalty';
+import { FINDING_STANDS, bookDuePenalties, penaltyRate } from './risk-penalty';
 
 const DAY = 86400000;
 const TABLE = (item: string) => (item === 'skill' ? 'skill_purchases' : 'purchases');
@@ -156,7 +156,7 @@ export async function riskAction(env: Env, st: RiskSettings, adminId: string, cr
   } else if (action === 'withdraw_finding') {
     // the finding was wrong (owner decision, sanchai 2026-12-21): no penalty for it, its held part paid, a booked part
     // given back, and it no longer counts against the creator (src/risk-penalty.ts)
-    out = await withdrawFinding(env, adminId, creatorId, String(b.finding || ''), note, at);
+    out = await withdrawWrongFinding(env, adminId, creatorId, String(b.finding || ''), note, at);
   } else if (action === 'reverse_game') {
     out = await reverseGame(env, creatorId, String(b.game || ''), String(b.typed || ''), note);
   } else if (action === 'answer_appeal') {
@@ -174,7 +174,7 @@ export async function riskAction(env: Env, st: RiskSettings, adminId: string, cr
     // finding stays (its own column), because the appeal answers the signals and the pause, not the finding (audit R04)
     // An appeal about a confirmed finding (src/risk-penalty.ts) answers that finding only: overturned withdraws it (no
     // penalty, its held part paid); upheld books its penalty (below). Signals and a pause are not touched.
-    if (ap.finding_ref) { if (outcome === 'overturned') out = { withdrawn: await withdrawFinding(env, adminId, creatorId, ap.finding_ref, `appeal overturned: ${note}`, at) }; }
+    if (ap.finding_ref) { if (outcome === 'overturned') out = { withdrawn: await withdrawWrongFinding(env, adminId, creatorId, ap.finding_ref, `appeal overturned: ${note}`, at) }; }
     else if (outcome === 'overturned') {
       const live = (await env.DB.prepare(`SELECT * FROM risk_signals WHERE creator_id = ? AND status IN ('active', 'confirmed')${again ? ' AND first_seen <= ? AND COALESCE(decided_at, 0) <= ?' : ''}`).bind(creatorId, ...(again ? [cutoff, cutoff] : [])).all<Record<string, any>>()).results;
       for (const sg of live) {
