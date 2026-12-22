@@ -1181,6 +1181,8 @@ export async function dispatchScheduledCron(cron: string, env: Env): Promise<voi
       await job('admin alerts', () => pruneAlerts(env, t));
       await job('cleanup', () => eachStmt([
         env.DB.prepare('DELETE FROM sessions WHERE expires_at < ?').bind(t),
+        // kept after its sign-in ended, so a later "sign out everywhere else" still stops the bench it opened (src/norulo.ts)
+        env.DB.prepare('DELETE FROM workbench_logins WHERE opened_at < ? AND login_id NOT IN (SELECT id FROM sessions)').bind(t - 90 * 86400000),
         env.DB.prepare('DELETE FROM uploads WHERE expires_at < ?').bind(t),
         env.DB.prepare('DELETE FROM downloads WHERE expires_at < ?').bind(t),
         env.DB.prepare('DELETE FROM device_codes WHERE expires_at < ?').bind(t - 86400000),

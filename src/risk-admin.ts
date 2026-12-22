@@ -13,6 +13,7 @@ import { releaseRiskHold } from './payouts';
 import { businessHours, evaluateCreator, hideOwnerGamesStmt, logRisk, recipientKey, type RiskSettings, SIGNALS } from './risk';
 import { holdSale, withdrawnBySale } from './earnings';
 import { logEvent } from './projects';
+import { stopWorkbench } from './norulo';
 import { undeployGame } from './deploy';
 import { suspendedRatingsStmts } from './store-quality';
 import { moneyAlertMail } from './mail';
@@ -288,6 +289,7 @@ async function confirmFinding(env: Env, adminId: string, creatorId: string, find
     env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(creatorId),
     hideOwnerGamesStmt(env.DB, creatorId, 'owner_suspended', at, ['reports', 'admin']),
   ]);
+  if (suspend) await stopWorkbench(env, creatorId).catch(() => {});
   // a finding's level has its own column: a reviewer taking their pause off, or an overturned appeal about the signals,
   // never lowers it (audit R04)
   if (level != null) await env.DB.prepare(`INSERT INTO risk_cases (creator_id, level, level_since, finding_level, updated_at) VALUES (?1, 0, ?2, ?3, ?2)

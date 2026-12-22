@@ -11,6 +11,7 @@ import type { Site } from '../sites';
 import { hasEarningsAccess, licenseOf } from '../license';
 import { disableTwoFactor } from '../two-factor';
 import { recordSecurity } from '../safety';
+import { endWorkbenchIfUnused, stopWorkbench } from '../norulo';
 import * as socialMod from '../social';
 import { now, sha256 } from '../util';
 
@@ -101,6 +102,7 @@ export async function logoutSession(
     if (user && env.SOCIAL) await socialMod.socialHub(env, user.id).closeLogin(loginId).catch(() => {});
   }
   if (user) await closeUserSocialSocketsIfPresent(env, user.id);
+  if (user) await endWorkbenchIfUnused(env, user.id).catch(() => {});
   return sessionCookies(env, req, '', 0, site);
 }
 
@@ -119,6 +121,7 @@ export async function endOtherSessionsForUser(
         .bind(userId, sessionSite, mine || '')
         .run()
     ).meta.changes || 0;
+  await stopWorkbench(env, userId, mine);
   await closeUserSocialSocketsIfPresent(env, userId);
   return ended;
 }
@@ -150,6 +153,7 @@ export async function disableTwoFactorAndRotateSession(
     (await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(userId).run()).meta.changes || 0;
   const ended = mine && totalDeleted > 0 ? Math.max(0, totalDeleted - 1) : totalDeleted;
 
+  await stopWorkbench(env, userId);
   await closeUserSocialSocketsIfPresent(env, userId);
 
   // Rotate and keep ONLY the re-authenticated current session (2FA is now off so mfaUsed = false)
