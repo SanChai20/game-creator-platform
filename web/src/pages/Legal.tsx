@@ -9,13 +9,14 @@ import { SkT, SkText } from '../ui/skeleton';
 import { LEGAL_DOCS, legalText, type Block, type LegalDoc } from '../legal-text';
 import { hasLegalText, loadLegalText, type LegalTextFn } from '../legal';
 import { CopyrightForms } from '../copyright-forms';
+import { AdChoiceSetting } from '../ad-choice';
 import { legalTitle } from '../legal-title';
 export { LEGAL_DOCS, legalTitle, type LegalDoc };
 
 /** The date each text takes effect. Change it whenever that text changes in a meaningful way. */
 const EFFECTIVE: Record<LegalDoc, string> = {
-  terms: '2026-12-19', purchases: '2026-12-19', refunds: '2026-12-20', content: '2026-12-21', creators: '2026-12-21',
-  payouts: '2026-12-16', privacy: '2026-12-16', cookies: '2026-12-14', copyright: '2026-12-11',
+  terms: '2026-12-19', purchases: '2026-12-19', refunds: '2026-12-20', content: '2026-12-22', creators: '2026-12-22',
+  payouts: '2026-12-22', privacy: '2026-12-22', cookies: '2026-12-22', copyright: '2026-12-11',
 };
 
 /** What an empty country list means (every country except sanctioned ones), in each legal text language. */
@@ -93,6 +94,7 @@ export function Legal({ doc }: { doc: LegalDoc }) {
         </div>
       ) : <LegalSections />}
       {doc === 'copyright' && <CopyrightForms />}
+      {doc === 'cookies' && <AdChoiceSetting />}
     </LegalFrame>
   );
 }

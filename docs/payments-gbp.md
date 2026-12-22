@@ -195,3 +195,18 @@ owner's own approval.
     as evidence only.
 12. **Wise read-only check** after the first live withdrawal: the transfer, its fee and its final state match the
     payout row and the journal.
+
+## Game Jam cash prizes (2026-12-22)
+
+Only royalties can be withdrawn. A cash prize of an official event never enters `creator_ledger`, a balance, a withdrawal
+or a final settlement: an admin pays it from the company's business account straight to the winner and records it here.
+
+- `src/prize-payments.ts` and `jam_prize_payments` (migration 0165): start (locks the prize), paid (with the transaction
+  id), released (nothing was sent), returned (the money came back). One live payment per award and one use per
+  transaction id are unique indexes. No payment service is called; `method` is only a label.
+- Each payment keeps its own currency, amounts and exchange rate to USD. The books get `prize_paid` / `prize_returned`.
+- `src/prize-payee.ts` is the only link to the payout code: who the winner is and whether they may be paid. If royalties
+  move to another service, change `payeeOf` there.
+- Settings: `jam_cash_prizes_enabled` (off), `jam_cash_prize_min_cents`, `jam_prize_claim_days`, `jam_prize_withholding`
+  (while it is `unset`, winners with a W-8BEN cannot be paid: the answer is the owner's tax adviser's).
+- Admin: Money, Prizes to pay. Export per year for the accountant. Tests: `tests/prize-payments.mjs`.

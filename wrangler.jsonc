@@ -98,5 +98,6 @@
   //   CF_ACCOUNT_ID           the account games are deployed into (required)
   //   ADMIN_CLAIM_TOKEN       one-time token for claiming the first admin account
   //   STRIPE_SECRET_KEY       Stripe restricted key (rk_…; docs/stripe.md lists its permissions): every sale is on the platform's own account (no Connect)
+  //   REDDIT_CONVERSIONS_TOKEN  optional: Reddit Ads conversion access token (docs/ad-measurement.md); unset: no ad measurement
   //   STRIPE_WEBHOOK_SECRET   signing secret of the platform payments endpoint (snapshot events, "Your account")
 }

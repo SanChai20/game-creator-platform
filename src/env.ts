@@ -50,6 +50,7 @@ export interface Env {
   // connected accounts, and of the one for the accounts themselves (thin v2.core.account events).
   STRIPE_CONNECT_WEBHOOK_SECRET?: string;
   STRIPE_ACCOUNTS_WEBHOOK_SECRET?: string;
+  REDDIT_CONVERSIONS_TOKEN?: string;   // secret, optional: Reddit Ads conversion access token (src/ads.ts). Unset: nothing is measured or sent
   TEST_MAIL_TOKEN?: string;         // secret, optional: lets the live test scripts read their own sign-up links and codes for @example.com addresses (src/mail.ts testMailbox)
   DEV_MAIL?: string;                // "1" only in wrangler dev: emails are kept in memory for the tests (GET /api/dev/mail) instead of sent
   PUBLIC_ORIGIN?: string;           // set to pin the public origin (custom domain); otherwise taken from the request
@@ -97,6 +98,7 @@ export interface Project {
   storage_bytes?: number | null;                // storage this game may use; null: the platform default (bundle_max_bytes)
   owners_only?: number;                         // offline, still playable by its buyers (src/routes/api.ts takeOffline)
   removal_refund_since?: number | null;         // a removal refunds purchases made from this time (src/refunds.ts)
+  takedown_prev_violation?: number | null;      // the blocked version before the takedown that stands now (src/takedown.ts undoTakedown)
   violation_version?: number | null;            // taken offline for a fixable violation in this version (src/release-gate.ts)
   disposition_gen?: number;                     // bumped by every platform decision about the game (src/disposition.ts)
   copyright_hold?: string | null;               // the copyright notice that disabled access to the game (src/copyright.ts)

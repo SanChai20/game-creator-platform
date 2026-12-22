@@ -18,6 +18,7 @@ const R = await load('src/release-gate.ts');
 const P = await load('src/projects.ts');
 const O = await load('src/originality-check.ts');
 const G = await load('src/go-live.ts');
+const E = await load('src/earnings.ts'), Risk = await load('src/risk.ts');
 const { getSettings } = await load('src/settings.ts');
 const { TOOLS } = await load('src/mcp/tools.ts');
 const { admin } = await load('src/routes/admin.ts');
@@ -389,6 +390,88 @@ test('Recheck #2: a version without an originality report is checked at publish:
   const d = await a.decide(id, 'approve');
   assert.equal(d.body.published, true);
   assert.deepEqual(a.jobs.map((j) => j.kind), ['publish']);
+});
+
+// ----- Review 2026-12-22: findings 1, 11 and 12
+const contentEvents = (a) => a.sql.prepare('SELECT kind, category FROM risk_content_events ORDER BY rowid').all().map((e) => ({ ...e }));
+const heldSales = (a) => a.sql.prepare("SELECT COUNT(*) AS n FROM purchases WHERE risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%'").get().n;
+async function sell(a, id, n) {
+  const st = { ...(await getSettings(a.env, true)), gbp_prices_confirmed: true, paid_games_enabled: true, min_paid_price_cents: 100 };
+  for (let i = 0; i < n; i++) {
+    a.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES (?, ?, 'B', '', 'user', 'active', 0)").run(`buyer${i}`, `buyer${i}@example.test`);
+    await E.recordPurchase(a.env, st, { userId: `buyer${i}`, projectId: id, ownerId: a.p(id).owner_id, title: 'G', priceCents: 1000, provider: 'stripe', providerRef: `cs_${i}`, paymentIntent: `pi_${i}` });
+  }
+  a.sql.prepare('UPDATE purchases SET risk_hold = NULL').run();
+  return st;
+}
+
+test('Review 2026-12-22 #1: a refused listing change of a live game is never seen, so it holds no sales', async () => {
+  const a = await world(), id = a.seed(bundle('g-snake'), { live: true });
+  await a.index(id);
+  const st = await sell(a, id, 6), before = a.p(id).description;
+  a.behavior.listing = 'money';
+  for (let i = 0; i < 2; i++) await assert.rejects(a.tool(id, 'update_project', { description: 'Win prizes in the weekly cup.' }));
+  assert.equal(a.p(id).description, before);
+  assert.deepEqual(contentEvents(a), [{ kind: 'refused', category: 'money' }], 'an attempt, counted once');
+  await Risk.evaluateCreator(a.env, st, a.p(id).owner_id);
+  assert.equal(heldSales(a), 0);
+  // a listing players do see is live content, as before
+  a.sql.prepare("UPDATE projects SET description = 'Send money to win money.' WHERE id = ?").run(id);
+  await a.verify(id); await a.gate(id).catch(() => {});
+  assert.ok(contentEvents(a).some((e) => e.kind === 'live_refused'), JSON.stringify(contentEvents(a)));
+});
+
+test('Review 2026-12-22 #1: a dry run leaves no content event', async () => {
+  const a = await world(), id = a.seed(bundle('g-snake'));
+  await a.verify(id);
+  a.sql.prepare("UPDATE projects SET description = 'Win prizes in the weekly cup.' WHERE id = ?").run(id);
+  a.behavior.listing = 'money';
+  for (let i = 0; i < 3; i++) assert.equal((await a.tool(id, 'publish', { dry_run: true })).would_go_live, false);
+  assert.deepEqual(contentEvents(a), []);
+});
+
+test('Review 2026-12-22 #11: a coming-soon page never goes up with text changed while its review ran', async () => {
+  const a = await world(), id = a.seed(bundle('g-snake')), real = a.env.AI.run;
+  let swapped = false;
+  a.env.AI.run = async (m, input) => {
+    if (!swapped) { swapped = true; await a.tool(id, 'update_project', { tagline: 'Text nobody reviewed' }); }
+    return real(m, input);
+  };
+  const refused = await a.tool(id, 'update_project', { coming_soon: true }).then(() => null, (e) => e);
+  assert.ok(swapped); assert.match(refused?.message || '', /changed while it was being reviewed/);
+  assert.equal(a.p(id).coming_soon_at, null, 'the page is not up');
+  await a.tool(id, 'update_project', { coming_soon: true });   // asked again: the new text is reviewed
+  assert.ok(a.p(id).coming_soon_at);
+});
+
+/** The snake game by its author, and the same files as another creator's game. */
+async function sameFiles(status) {
+  const a = await world(), src = bundle('g-snake'), orig = a.seed(src, { live: true });
+  await a.index(orig);
+  if (status !== 'live') a.sql.prepare('UPDATE projects SET status = ? WHERE id = ?').run(status, orig);
+  const copy = a.seed({ ...src, id: 'copy01', owner: 'copier' }, { title: src.listing?.title });
+  return { a, orig, copy };
+}
+test('Review 2026-12-22 #12: a copy of a game its creator took offline is refused like a copy of a live one', async () => {
+  for (const status of ['live', 'offline']) {
+    const { a, copy } = await sameFiles(status);
+    assert.equal((await a.verify(copy)).ok, false, status);
+    assert.equal((await a.gate(copy)).ok, false, status);
+  }
+});
+
+test('Review 2026-12-22 #12: the game released first is held for a person, not refused as the copy, and approval lets it through', async () => {
+  const { a, orig, copy } = await sameFiles('live');
+  a.sql.prepare("UPDATE projects SET status = 'live', live_version = 1, published_at = 2500 WHERE id = ?").run(copy);
+  await a.index(copy);
+  a.sql.prepare('UPDATE versions SET created_at = 3000 WHERE project_id = ?').run(orig);   // its next version is newer than the copy
+  const check = async () => { const rep = JSON.parse(a.v(orig).report); rep.checks = rep.checks.filter((c) => c.id !== 'original'); await O.originalityCheck(a.env, a.p(orig), a.v(orig), rep); return rep.checks.find((c) => c.id === 'original'); };
+  const c = await check();
+  assert.equal(c.held, true, JSON.stringify(c)); assert.equal(c.ok, false);
+  assert.equal(a.v(orig).orig_review, 'pending');
+  assert.equal(a.sql.prepare("SELECT COUNT(*) AS n FROM events WHERE project_id = ? AND kind = 'copy_flagged'").get(orig).n, 0);
+  a.sql.prepare("UPDATE versions SET orig_review = 'approved' WHERE project_id = ?").run(orig);
+  assert.equal((await check()).ok, true);
 });
 
 test('Unsure content (fine below 80%) waits for a person: publish asks, approval publishes, denial holds', async () => {

@@ -18,7 +18,7 @@ export const ADMIN_HOST_COOKIE = '__Host-' + ADMIN_COOKIE;
 // accepts the shared domain cookie: it uses its own short-lived host-only SameSite=Strict cookie (__Host-gcp_admin).
 // Untrusted games live on GAME_HOST (hearthcade.app), a completely different site, so they can never read or write
 // cookies on hearthcade.com.
-const isHttps = (req: Request) => new URL(req.url).protocol === 'https:';
+export const isHttps = (req: Request) => new URL(req.url).protocol === 'https:';
 export const cookieName = (req: Request, base: string) => (isHttps(req) ? '__Host-' + base : base);
 /** This request's session token. Admin requests ONLY read the host-only __Host-gcp_admin cookie (plain gcp_admin on HTTP). */
 export const sessionToken = (req: Request, site?: Site) => {

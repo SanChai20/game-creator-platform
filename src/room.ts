@@ -57,20 +57,10 @@ export class GameRoom extends DurableObject<Env> {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (request.headers.get('upgrade') !== 'websocket') return new Response('Expected a WebSocket', { status: 426 });
-    // The room's size is fixed by whoever opens it, so a later joiner cannot raise it by asking for more.
-    const asked = Math.max(2, Math.min(Number(url.searchParams.get('cap')) || 16, 64));
-    let max = await this.ctx.storage.get<number>('cap');
-    if (!max || !this.peers().length) { max = asked; await this.ctx.storage.put('cap', max); }
     const pair = new WebSocketPair();
-    const existing = this.peers();
     this.ctx.acceptWebSocket(pair[1]);
     const q = url.searchParams, g = q.get('g') || undefined, e = q.get('e') || undefined, r = q.get('r') || undefined;
     const uid = q.get('uid') || undefined, s = q.get('s') || undefined, k = q.get('k') || undefined, x = Number(q.get('x')) || undefined, tr = q.get('tr') === '1';
-    if (g && e && r) {
-      const acl = await this.ctx.storage.get<{ g: string; e: string; r: string }>('room_acl');
-      if (!acl || !existing.length) await this.ctx.storage.put('room_acl', { g, e, r });
-      else if (acl.g !== g || acl.e !== e || acl.r !== r) { pair[1].close(4003, 'Wrong room'); return new Response(null, { status: 101, webSocket: pair[0] }); }
-    }
     if (s && g && e && uid) {
       const nowMs = Date.now();
       if (tr && x && nowMs / 1000 > x) { this.send(pair[1], { t: 'error', code: 'session_ended', message: 'The free trial is over.' }); pair[1].close(4001, 'Session ended'); return new Response(null, { status: 101, webSocket: pair[0] }); }
@@ -79,7 +69,8 @@ export class GameRoom extends DurableObject<Env> {
         if (problem) { this.send(pair[1], { t: 'error', code: 'session_ended', message: problem.message }); pair[1].close(4001, 'Session ended'); return new Response(null, { status: 101, webSocket: pair[0] }); }
       }
     }
-    if (url.searchParams.get('w') === '1') {
+    const watch = q.get('w') === '1';
+    if (watch) {
       if (this.env.SESSION_SECRET) {
         const wts = Number(q.get('wts') || 0), wsig = q.get('wsig') || '';
         const fresh = Number.isFinite(wts) && Math.abs(Date.now() - wts) <= 60_000;
@@ -94,6 +85,21 @@ export class GameRoom extends DurableObject<Env> {
         }
         if (!ok) { pair[1].close(4003, 'Watch ticket required'); return new Response(null, { status: 101, webSocket: pair[0] }); }
       }
+    }
+    // Who is here is read only now: the checks above ask the database, and other players join while they wait (review
+    // 2026-12-22, finding 19: two players joining together were both told they host, neither saw the other, and the room
+    // went over its size). From here to the attachment only this object's own storage is waited for, which holds back
+    // every other event. The room's size is fixed by whoever opens it, so a later joiner cannot raise it.
+    const asked = Math.max(2, Math.min(Number(q.get('cap')) || 16, 64));
+    let max = await this.ctx.storage.get<number>('cap');
+    if (!max || !this.peers().length) { max = asked; await this.ctx.storage.put('cap', max); }
+    if (g && e && r) {
+      const acl = await this.ctx.storage.get<{ g: string; e: string; r: string }>('room_acl');
+      if (!acl || !this.peers().length) await this.ctx.storage.put('room_acl', { g, e, r });
+      else if (acl.g !== g || acl.e !== e || acl.r !== r) { pair[1].close(4003, 'Wrong room'); return new Response(null, { status: 101, webSocket: pair[0] }); }
+    }
+    const existing = this.peers();
+    if (watch) {
       // a spectator: only into a room where a match is on, and only so many
       if (!existing.length) { pair[1].close(4004, 'No match to watch'); return new Response(null, { status: 101, webSocket: pair[0] }); }
       if (this.watchers().length >= MAX_WATCHERS) { pair[1].close(4003, 'Too many watching'); return new Response(null, { status: 101, webSocket: pair[0] }); }

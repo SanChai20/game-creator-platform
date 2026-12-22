@@ -51,8 +51,10 @@ A violation is the creator breaking the platform's rules, so the creator bears i
   the finding from the console. No appeal by day 30, or an upheld appeal: booked once by the money-lane job (`risk_penalty`
   ledger line + journal). An open appeal keeps it waiting past day 30. An overturned appeal, an admin `withdraw_finding`,
   or restoring the game as "the risk finding was wrong": no penalty, the part is paid (a booked one is given back with a
-  `risk_penalty_reversed` line), and the finding no longer sets a level or counts as a prior finding. A wrong finding
-  never costs the creator anything. Never on cleared anomaly holds, direct admin takedowns, or refunded/disputed amounts
+  `risk_penalty_reversed` line), and the finding no longer sets a level or counts as a prior finding. The takedown it
+  caused is undone too (`undoTakedown`): refunds stop, its Game Jam prizes come back, and the creator can put the game
+  online again. A wrong finding never costs the creator anything. A booked penalty follows what is left of the sale after
+  later refunds and disputes (`penaltyAdjustStmts`). Never on cleared anomaly holds, direct admin takedowns, or refunded/disputed amounts
   (Creator Distribution Agreement §7).
 - A creator taking a game offline themselves only stops sales: buyers keep playing it.
 - Sexualised minors is always `illegal`.
@@ -124,6 +126,8 @@ Covers payout funding, refunds, webhooks, the ledger, balances and cron jobs.
 
 - Player- and creator-facing copy never names vendors (Stripe, Wise, etc.) and says only what the user needs to know.
 - The admin backend may name vendors.
+- Exception: the ad measurement question and the policies name the ad network (Reddit), because people must know who
+  receives their data to agree to it ([docs/ad-measurement.md](docs/ad-measurement.md)).
 
 ## Data and migrations
 

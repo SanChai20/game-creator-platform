@@ -62,6 +62,7 @@ import {
   twoFactorState,
 } from '../../two-factor';
 import { addSeen, clearSeen, seenList, setPrefs } from '../../account-prefs';
+import { adForSignup, adsOn, attachAdClick } from '../../ads';
 import { grantLicense } from '../../license';
 import { getSettings, SETTING_DEFS } from '../../settings';
 import { stripeReady } from '../../stripe';
@@ -123,6 +124,7 @@ api.get('/config', async (c) => {
   return c.json({
     settings: out,
     payments: stripeReady(c.env),
+    ads_choice: adsOn(c.env, s),   // whether a visitor from an ad is asked about ad measurement (web/src/ad-choice.tsx)
     mcp_url: `${c.get('origin')}/mcp`,
     origin: c.get('origin'),
     site,
@@ -190,7 +192,7 @@ api.post('/auth/signup', async (c) => {
   const sent = await sendAuthMail(c.env, email, lang, {
     kind: 'signup_link',
     name,
-    link: `${reqOrigin}/verify?token=${await newSignupLink(c.env, email, name, next, ageConfirmedAt, ageConfirmedAt)}`,
+    link: `${reqOrigin}/verify?token=${await newSignupLink(c.env, email, name, next, ageConfirmedAt, ageConfirmedAt, await adForSignup(c.env, c.req.raw))}`,
   });
   if (!sent) throw emailFailed();
   return c.json({ ok: true, sent: true });
@@ -250,7 +252,7 @@ api.post('/auth/signup/confirm', async (c) => {
       return c.json({ ok: true, two_factor: true, challenge: await startChallenge(c.env, u.id), next: l.next });
     }
   }
-  await signIn(c, u.id, 'link', false);
+  await signIn(c, u.id, 'link', false, l.ad);
   return c.json({ ok: true, created, next: l.next });
 });
 
@@ -331,9 +333,11 @@ api.post('/auth/login/verify', async (c) => {
   return c.json(await signIn(c, r.userId, 'email', false));
 });
 
-async function signIn(c: Ctx, userId: string, method: 'email' | 'link' | 'passkey', mfaUsed: boolean) {
+async function signIn(c: Ctx, userId: string, method: 'email' | 'link' | 'passkey', mfaUsed: boolean, linkAd: string | null = null) {
   const cookies = await signInSession(c.env, c.req.raw, c.get('site'), userId, method, mfaUsed);
   for (const sc of cookies) c.header('set-cookie', sc, { append: true });
+  const ad = c.get('site') === 'admin' ? null : await attachAdClick(c.env, c.req.raw, userId, linkAd);
+  if (ad) c.header('set-cookie', ad, { append: true });
   return { ok: true as const };
 }
 

@@ -191,9 +191,12 @@ export async function hasEarningsAccess(
   if (licenseOf({ ...user, creator: user.creator_licensed ?? user.creator }, at).active) return true;
   if (!(await getSettings(env)).creator_fee_required) return true;
   // A creator whose license ran out keeps their selling account and its records: the money in it is theirs, and the refunds
-  // and disputes of past sales still have to be looked after.
+  // and disputes of past sales still have to be looked after. A cash prize winner needs no license either (owner decision
+  // 2026-12-17), while the prize can still be, or has been, paid in cash: one revoked, expired, held or taken as the
+  // non-cash package gives no access of its own.
   return !!(await env.DB.prepare(
-    'SELECT 1 FROM users WHERE id = ?1 AND stripe_account IS NOT NULL UNION ALL SELECT 1 FROM purchases WHERE owner_id = ?1 AND price_cents > 0 UNION ALL SELECT 1 FROM skill_purchases WHERE owner_id = ?1 AND price_cents > 0 LIMIT 1',
+    `SELECT 1 FROM users WHERE id = ?1 AND stripe_account IS NOT NULL UNION ALL SELECT 1 FROM purchases WHERE owner_id = ?1 AND price_cents > 0 UNION ALL SELECT 1 FROM skill_purchases WHERE owner_id = ?1 AND price_cents > 0
+     UNION ALL SELECT 1 FROM jam_awards WHERE user_id = ?1 AND kind = 'cash' AND status IN ('awaiting_claim', 'checking', 'fulfilled') LIMIT 1`,
   ).bind(user.id).first());
 }
 

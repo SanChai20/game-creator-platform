@@ -6,6 +6,7 @@ import { AlertRow, markAlertsRead, queueLabel, queuePath, useAttention, type Adm
 import { CaseStatusBadge, ChatDialog, topicLabel } from '../purchase-help-ui';
 import { Sk, Skeleton, SkBars, SkLines, SkT, SkTable, SkText } from '../ui/skeleton';
 import { siteUrl } from '../site';
+import { AdminPrizes } from './AdminPrizes';
 import { AdminRisk } from './AdminRisk';
 import { VIOLATION_CATEGORIES, violationEffect } from './violations';
 import { awardStatusLabel, localizedLabel, PRIZE_KINDS, prizeKindLabel, rankRangeLabel, trackLabel } from '../jam-badges';
@@ -288,7 +289,51 @@ function SettingsPage() {
   return <Sections base="/settings" views={[
     { key: 'params', label: t('Parameters', '参数'), body: () => <Settings /> },
     { key: 'system', label: t('System', '系统状态'), body: () => <SystemView /> },
+    { key: 'ads', label: t('Ads', '广告'), body: () => <AdsView /> },
   ]} />;
+}
+
+// Reddit Ads (src/ads.ts, docs/ad-measurement.md): what is still missing, a test event, and what each campaign brought.
+function AdsView() {
+  const { data, error, loading, reload } = useData<any>('/admin/ads'), { busy, act } = useAct();
+  const [testId, setTestId] = useState(''), [result, setResult] = useState<{ ok: boolean; status: number; detail: string } | null>(null);
+  if (error && !data) return <Fail error={error} retry={reload} />;
+  if (loading && !data) return <section className="ap-panel"><SkText lines={5} /></section>;
+  const test = () => act('test', async () => setResult(await api('/admin/ads/test', { body: { test_id: testId.trim() } })));
+  return (
+    <>
+      <section className="ap-panel">
+        <header><h3>{t('Reddit Ads', 'Reddit 广告')}</h3><span className="hc-spacer" /><Badge tone={data.on ? 'good' : undefined}>{data.on ? t('On', '已开启') : t('Off', '未开启')}</Badge></header>
+        <div>
+          <CheckRow ok={data.pixel} title={t('Pixel ID', 'Pixel ID')} detail={data.pixel ? t('set', '已设置') : t('Copy it from Reddit Events Manager into Parameters, Ads', '从 Reddit Events Manager 复制，填到“参数设置”的“广告”分组')} />
+          <CheckRow ok={data.token} title={t('Conversion access token', '转化访问令牌')} detail={data.token ? t('set', '已设置') : t('Add it as the Worker secret REDDIT_CONVERSIONS_TOKEN', '以 Worker 密钥 REDDIT_CONVERSIONS_TOKEN 添加')} />
+          <CheckRow ok={data.policy} title={t('Cookie Policy and Privacy Policy', 'Cookie 政策与隐私政策')} detail={data.policy ? t('describe ad measurement', '已写明广告效果衡量') : t('The new text is not published yet, so nothing is asked or sent', '新文本尚未发布，因此不会询问访客，也不会发送任何数据')} />
+          <CheckRow ok={!data.events.dead} title={t('Events', '事件')} detail={t('{sent} sent, {waiting} waiting, {dead} refused', '已发送 {sent}，等待 {waiting}，被拒绝 {dead}', { sent: num(data.events.sent), waiting: num(data.events.waiting), dead: num(data.events.dead) })} />
+        </div>
+      </section>
+      {data.pixel && data.token && (
+        <section className="ap-panel">
+          <header><h3>{t('Send a test event', '发送测试事件')}</h3></header>
+          <p className="hc-small hc-mute">{t('Open Event Testing in Reddit Events Manager, copy the test ID and send one made-up sign-up. It should appear there within seconds.', '在 Reddit Events Manager 打开 Event Testing，复制 test ID，然后发送一条虚构的注册事件。几秒内应会显示在那里。')}</p>
+          <div className="hc-row">
+            <Input value={testId} onChange={(e) => setTestId(e.target.value)} aria-label={t('Test ID', '测试 ID')} placeholder={t('Test ID', '测试 ID')} />
+            <Button loading={busy === 'test'} disabled={!testId.trim()} onClick={() => void test()}>{t('Send', '发送')}</Button>
+          </div>
+          {result && <Notice tone={result.ok ? 'good' : 'bad'} role="status">{result.ok ? t('Reddit accepted the test event.', 'Reddit 已接受测试事件。') : t('Reddit refused it: {why}', 'Reddit 拒绝了该事件：{why}', { why: `${result.status || ''} ${result.detail}`.trim() })}</Notice>}
+        </section>
+      )}
+      <section className="ap-panel">
+        <header><h3>{t('Results by campaign, last 90 days', '各广告系列效果，近 90 天')}</h3></header>
+        {!data.campaigns.length ? <p className="hc-mute">{t('Nothing yet.', '暂无数据。')}</p> : (
+          <Table>
+            <thead><tr><th>{t('Campaign', '广告系列')}</th><th>{t('Sign-ups', '注册')}</th><th>{t('First plays', '首次游玩')}</th><th>{t('First games published', '首次发布游戏')}</th><th>{t('Purchases', '购买')}</th><th>{t('Revenue after refunds', '扣除退款后的收入')}</th></tr></thead>
+            <tbody>{data.campaigns.map((r: any) => <tr key={r.campaign}><td>{r.campaign || t('no campaign name', '未命名广告系列')}</td><td>{num(r.sign_ups)}</td><td>{num(r.first_plays)}</td><td>{num(r.first_publishes)}</td><td>{num(r.purchases)}</td><td>{gbp(r.revenue_pence)}</td></tr>)}</tbody>
+          </Table>
+        )}
+        <p className="hc-small hc-mute">{t('Only people who allowed ad measurement are counted. Reddit Ads Manager shows spend and cost per result.', '仅统计允许广告效果衡量的用户。花费和单次成效费用请在 Reddit Ads Manager 查看。')}</p>
+      </section>
+    </>
+  );
 }
 
 function SystemView() {
@@ -801,8 +846,9 @@ function GameList() {
   const patch = (id: string, body: Record<string, unknown>, msg: string) => act(id, async () => { await api(`/admin/games/${id}`, { method: 'PATCH', body }); await reload(); }, msg);
   const [down, setDown] = useState<{ g: any; category: string; reason: string } | null>(null);
   const remove = (g: any) => setDown({ g, category: 'minor', reason: '' });
-  // the takedown followed a confirmed risk finding that was wrong: the finding is withdrawn, so the held earnings are
-  // released in full and no penalty is taken (src/risk-penalty.ts); the note goes in the creator's risk case record
+  // the takedown followed a confirmed risk finding that was wrong: the finding is withdrawn and the takedown undone, so
+  // refunds stop, the held earnings are released in full, its Game Jam prizes come back and no penalty is taken
+  // (src/takedown.ts withdrawWrongFinding); the note goes in the creator's risk case record
   const restoreWrong = (g: any) => {
     const reason = prompt(t('Why was the risk finding on "{title}" wrong? This goes in the case record.', '《{title}》的风控认定为什么有误？这会记入案件记录。', { title: g.title }), '');
     if (reason === null || reason.trim().length < 3) return;
@@ -833,7 +879,9 @@ function GameList() {
                   g.status === 'live' && (g.shelf === 'new' ? { label: t('Move to the main store', '移到主商店'), onClick: () => patch(g.id, { shelf: 'main' }, t('Moved to the main store.', '已移到主商店。')) } : { label: t('Move to the New shelf', '移回新品架'), onClick: () => patch(g.id, { shelf: 'new' }, t('Moved to the New shelf.', '已移回新品架。')) }),
                   g.status === 'live' && { label: t('Take offline', '下线'), onClick: () => patch(g.id, { action: 'offline' }, t('Game taken offline.', '游戏已下线。')) },
                   g.status === 'removed' ? { label: g.takedown_finding_ref ? t('Restore (the risk finding stands: penalty window applies)', '恢复（风控认定成立：适用罚金申诉期）') : t('Restore', '恢复'), onClick: () => patch(g.id, { action: 'restore' }, t('Game restored.', '游戏已恢复。')) } : { label: t('Take down', '下架处理'), danger: true, onClick: () => remove(g) },
-                  g.status === 'removed' && !!g.takedown_finding_ref && { label: t('Restore: the risk finding was wrong (no penalty)', '恢复：风控认定有误（不扣罚金）'), onClick: () => restoreWrong(g) },
+                  // taken offline by a direct takedown that was a mistake: undone, with nothing left of it
+                  g.status === 'offline' && !!g.takedown_category && !g.takedown_finding_ref && { label: t('Undo the takedown (it was a mistake)', '撤销下架处理（误操作）'), onClick: () => patch(g.id, { action: 'restore' }, t('Takedown undone. The creator can put the game back online.', '已撤销下架处理，创作者可以重新上线游戏。')) },
+                  g.status !== 'live' && !!g.takedown_category && !!g.takedown_finding_ref && { label: t('Restore: the risk finding was wrong (no penalty)', '恢复：风控认定有误（不扣罚金）'), onClick: () => restoreWrong(g) },
                 ]} /></td>
               </tr>
             ))}</tbody>
@@ -1297,6 +1345,7 @@ function Money() {
     { key: 'cases', label: t('Disputes and help', '纠纷与求助'), queues: ['cases'], body: () => <MoneyCases bump={bump} /> },
     { key: 'refunds', label: t('Refunds', '退款'), queues: ['refunds'], body: () => <MoneyRefunds stamp={stamp} bump={bump} /> },
     { key: 'payouts', label: t('Payouts', '提现'), queues: ['failed_refunds', 'payouts', 'settlement', 'identity'], body: () => <MoneyPayouts stamp={stamp} /> },
+    { key: 'prizes', label: t('Prizes to pay', '待付奖金'), queues: ['prizes'], body: () => <AdminPrizes /> },
     { key: 'sanctions', label: t('Sanctions', '制裁筛查'), queues: ['sanctions'], body: () => <MoneySanctions stamp={stamp} /> },
     { key: 'sales', label: t('Sales', '销售记录'), body: () => <MoneySales stamp={stamp} bump={bump} /> },
     { key: 'payments', label: t('Payments and grants', '付款与赠送'), body: () => (
@@ -1769,14 +1818,18 @@ function AdminJamSettings() {
   const { data, error, reload } = useData<{ values: Record<string, any> }>('/admin/settings');
   const [promos, setPromos] = useState(false);
   const [cash, setCash] = useState(false);
-  const [purpose, setPurpose] = useState('');
+  const [days, setDays] = useState('');
+  const [min, setMin] = useState('');
+  const [tax, setTax] = useState('unset');
   const [dirty, setDirty] = useState(false);
 
   useEffect(() => {
     if (!data?.values) return;
     setPromos(!!data.values.jam_commercial_promos_enabled);
     setCash(!!data.values.jam_cash_prizes_enabled);
-    setPurpose(String(data.values.wise_prize_purpose || ''));
+    setDays(String(data.values.jam_prize_claim_days ?? ''));
+    setMin(((Number(data.values.jam_cash_prize_min_cents) || 0) / 100).toFixed(2));
+    setTax(String(data.values.jam_prize_withholding || 'unset'));
     setDirty(false);
   }, [data]);
 
@@ -1786,7 +1839,9 @@ function AdminJamSettings() {
       body: {
         jam_commercial_promos_enabled: promos,
         jam_cash_prizes_enabled: cash,
-        wise_prize_purpose: purpose.trim(),
+        jam_prize_claim_days: Number(days),
+        jam_cash_prize_min_cents: Math.round(Number(min) * 100),
+        jam_prize_withholding: tax,
       },
     });
     await reload();
@@ -1799,7 +1854,7 @@ function AdminJamSettings() {
   return (
     <section className="ap-panel hc-col" style={{ gap: 14 }}>
       <header>
-        <h3>{t('Official jam prize gates & Wise purpose', '官方活动奖品开关与 Wise 用途配置')}</h3>
+        <h3>{t('Official jam prizes', '官方活动奖品')}</h3>
         <span className="hc-spacer" />
         <Badge tone={cash ? 'good' : 'neutral'} dot={false}>{cash ? t('Phase 2 cash ON', 'Phase 2 现金已开启') : t('Phase 2 cash OFF', 'Phase 2 现金关闭')}</Badge>
         <Badge tone={promos ? 'good' : 'neutral'} dot={false}>{promos ? t('Phase 1B promos ON', 'Phase 1B 商业凭证已开启') : t('Phase 1B promos OFF', 'Phase 1B 商业凭证关闭')}</Badge>
@@ -1811,10 +1866,20 @@ function AdminJamSettings() {
         </label>
         <label className="hc-row hc-small" style={{ gap: 10 }}>
           <Switch checked={cash} onChange={(e) => { setCash(e.target.checked); setDirty(true); }} />
-          <span>{t('Enable official jam cash prizes (Phase 2; keep off until legal, tax, and Wise sign-offs complete)', '启用官方活动现金奖金（Phase 2；法务、税务与 Wise 书面确认前请保持关闭）')}</span>
+          <span>{t('Enable official jam cash prizes, paid by an admin from the business account (keep off until the legal and tax sign-offs are complete)', '启用官方活动现金奖金，由管理员从企业账户手动付款（法务与税务确认前请保持关闭）')}</span>
         </label>
-        <Field label={t('Wise transferPurpose for skill-contest cash prizes', 'Wise 纯技巧竞赛奖金 transferPurpose 枚举值')} hint={t('Leave empty until confirmed in writing by Wise Business. Never reuse royalties or services.', '在 Wise Business 书面确认前请留空，严禁借用 royalties 或 services。')}>
-          <Input value={purpose} maxLength={120} onChange={(e) => { setPurpose(e.target.value); setDirty(true); }} placeholder="e.g. PRIZE_CONTEST" />
+        <Field label={t('Days a winner has to claim', '获奖者领奖天数')} hint={t('Reminders go out 7 and 2 days before the end.', '截止前 7 天和 2 天自动提醒。')}>
+          <Input mono inputMode="numeric" value={days} onChange={(e) => { setDays(e.target.value); setDirty(true); }} />
+        </Field>
+        <Field label={t('Smallest cash prize', '单笔现金奖金下限')}>
+          <Input mono inputMode="decimal" value={min} onChange={(e) => { setMin(e.target.value); setDirty(true); }} />
+        </Field>
+        <Field label={t('Tax on prizes to winners outside the US', '付给美国以外获奖者的奖金预扣税')} hint={t('Ask your tax adviser. It depends on how the company itself is taxed. Until it is set, winners who gave a W-8BEN cannot be paid.', '请先问税务顾问，取决于公司本身的报税身份。选定之前，提交 W-8BEN 的获奖者无法付款。')}>
+          <Select value={tax} onChange={(e) => { setTax(e.target.value); setDirty(true); }}>
+            <option value="unset">{t('Not decided yet', '尚未确定')}</option>
+            <option value="us_source">{t('US income: keep back 30% or the treaty rate', '属美国来源：预扣 30% 或协定税率')}</option>
+            <option value="not_us_source">{t('Not US income: keep back nothing', '不属美国来源：不预扣')}</option>
+          </Select>
         </Field>
       </div>
       <div className="hc-row">
@@ -2231,7 +2296,7 @@ function AdminJamDetail({ jamId, onClose, onListChanged }: { jamId: string; onCl
             {(pf.kind === 'cash_gbp' || pf.kind === 'commission_promo' || pf.kind === 'subsidy_pool') && (
               <Field
                 label={pf.kind === 'cash_gbp' ? t('Cash amount in GBP (minimum £150)', '现金金额（GBP，最低 £150）') : t('Cap in GBP', '补贴/减免上限（GBP）')}
-                hint={pf.kind === 'cash_gbp' ? t('Cash prizes must be >= £150 (15000 pence) and require jury mode. Each cash winner needs complete scores from at least 2 judges, at least 1 of them independent.', '现金奖金必须 >= £150（15000 便士），且需官方评审团模式。每个现金奖获奖作品需至少 2 名评委评完全部标准，其中至少 1 名为独立外部评委。') : undefined}
+                hint={pf.kind === 'cash_gbp' ? t('Cash prizes need jury mode and at least the smallest prize set in Settings. Each cash winner needs complete scores from at least 2 judges, at least 1 of them independent.', '现金奖金需官方评审团模式，且不低于设置里的单笔下限。每个现金奖获奖作品需至少 2 名评委评完全部标准，其中至少 1 名为独立外部评委。') : undefined}
               >
                 <Input type="number" step="0.01" min={pf.kind === 'cash_gbp' ? 150 : 0} value={pf.amount_gbp} onChange={(e) => setPf({ ...pf, amount_gbp: e.target.value })} placeholder={pf.kind === 'cash_gbp' ? '250.00' : '500.00'} />
               </Field>

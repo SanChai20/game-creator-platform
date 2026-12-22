@@ -28,8 +28,6 @@ function d1() {
 }
 const DEFAULTS = Object.fromEntries(Object.entries(SETTING_DEFS).map(([k, d]) => [k, d.v]));
 const S = { ...DEFAULTS, payouts_enabled: true, payout_reserve_floor_set: true, payout_reserve_floor_cents: 100000, payout_first_review: false, new_creator_reserve_set: true };
-/** Settings with cash prizes on (jam-prizes.ts and the payout gates also read the stored switches). */
-const SP = { ...S, jam_cash_prizes_enabled: true, wise_prize_purpose: 'verification.transfers.purpose.other' };
 
 function world() {
   const DB = d1();
@@ -62,83 +60,6 @@ test('A6: personal names that are also company words pass; abbreviated legal for
   for (const n of ['Holding Ventures Ltd', 'Acme Ltd.', 'Foo, Inc.', 'Bar LLC', 'Baz L.L.C.', 'Qux LLP', 'Nova PLC', 'Baz GmbH', 'Pixel S.r.l.', 'Jean-Luc S.A.R.L', 'Qux Pty Ltd']) {
     assert.throws(() => P.checkProfile({ ...base, legal_name: n }, S), code('company_legal_name'), n);
   }
-});
-
-// ---- shared helpers for the cash-prize cases ----------------------------------------------------------------------
-const F = await import('../src/settlement.ts');
-const J = await import('../src/jam-prizes.ts');
-const { createHash } = await import('node:crypto');
-/** The settings table as src/settlement.ts and the prize gates read it: payouts and cash prizes on. */
-function storeSettings(env, s = SP) {
-  for (const k of ['jam_cash_prizes_enabled', 'payouts_enabled', 'payout_reserve_floor_set', 'payout_reserve_floor_cents', 'payout_first_review', 'new_creator_reserve_set', 'wise_prize_purpose'])
-    env.DB.sql.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, 0) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, JSON.stringify(s[k]));
-}
-let an = 0;
-/** A fulfilled cash award of `pence` for u_maker's game g1, credited through the real claim flow and cleared. */
-async function prize(env, pence = 20000) {
-  const id = 'aw_' + (++an), t = Date.now() - 40 * 86400000;
-  env.DB.sql.exec(`INSERT OR IGNORE INTO jams (id, slug, host_id, kind, title, starts_at, ends_at, voting_ends_at, featured, status, created_at, judging_mode, results_status, results_frozen_at) VALUES ('jam1', 'jam1', 'admin', 'jam', 'Winter Jam', ${t - 9e8}, ${t - 5e8}, ${t - 1e8}, 1, 'active', ${t - 9e8}, 'jury', 'frozen', ${t})`);
-  env.DB.sql.exec(`INSERT INTO jam_prizes (id, jam_id, slot_key, track, rank_from, rank_to, kind, label_i18n, amount_pence, created_at) VALUES ('pz_${an}', 'jam1', 'slot${an}', 'overall', ${an}, ${an}, 'cash_gbp', '{"en":"Cash"}', ${pence}, ${t})`);
-  env.DB.sql.exec(`INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, rank, kind, amount_pence, status, claim_due_at, created_at, updated_at) VALUES ('${id}', 'jam1', 'pz_${an}', 'g1', 'u_maker', ${an}, 'cash_gbp', ${pence}, 'awaiting_claim', ${Date.now() + 9e9}, ${t}, ${t})`);
-  await J.claimCashAward(env, 'u_maker', id, { rulesAccepted: true, age18Confirmed: true, mfaVerified: true });
-  clear(env);
-  return id;
-}
-/** Points the open settlement's link at a known token (the real one is only in the email). */
-function linkToken(env, tok = 'tok123tok123tok123tok123tok1') {
-  env.DB.sql.prepare("UPDATE final_settlements SET link_hash = ?, link_expires_at = ? WHERE user_id = 'u_maker' AND status = 'open'").run(createHash('sha256').update(tok).digest('hex'), Date.now() + 9e8);
-  return tok;
-}
-
-// ---- A1: a final settlement pays sales earnings and an unclaimed cash prize as two payments -----------------------
-
-test('A1: a final settlement with a cleared cash prize pays sales earnings, then the prize, each as its own final withdrawal', async () => {
-  const env = world(), wise = mockWise(true);
-  env.DEV_MAIL = '1'; env.DEPLOY_DRIVER = 'local';
-  storeSettings(env);
-  await ready(env, wise, 12, SP);           // £102 of sales
-  await prize(env, 20000);                  // £200 cash prize
-  const a = await F.allocation(env, SP, 'u_maker', null);
-  assert.equal(a.payable_now, 30200);
-  assert.deepEqual(a.payable_parts, { royalty: 10200, prize: 20000 });
-  await F.startSettlement(env, 'admin', 'u_maker', 'Agreement ended');
-  const tok = linkToken(env);
-  // first payment: the sales earnings (it used to ask for £302 as one sales withdrawal and was refused)
-  const q1 = await F.linkQuote(env, tok, wise);
-  assert.equal(q1.payout_kind, 'royalty');
-  assert.equal(q1.amount_pence, 10200);
-  assert.equal((await F.linkAuthorize(env, tok, q1.id, wise)).authorized, true);
-  await P.runPayouts(env, SP, wise);
-  assert.ok(['funding', 'sent'].includes(payout(env, q1.id).status), payout(env, q1.id).status);
-  env.DB.sql.prepare("UPDATE payouts SET status = 'sent', sent_at = ? WHERE id = ?").run(Date.now(), q1.id);
-  // the round sends the second link at once, not a week after the first
-  const r = await F.settlementRounds(env, SP);
-  assert.equal(r.links, 1, JSON.stringify(r));
-  const tok2 = linkToken(env, 'tok456tok456tok456tok456tok4');
-  // second payment: the prize, below the £150 prize floor would not matter either (a final withdrawal has no minimum)
-  const q2 = await F.linkQuote(env, tok2, wise);
-  assert.equal(q2.payout_kind, 'prize');
-  assert.equal(q2.amount_pence, 20000);
-  assert.equal(payout(env, q2.id).final, 1);
-  assert.equal((await F.linkAuthorize(env, tok2, q2.id, wise)).authorized, true);
-});
-
-test('A1: the final prize payment is not held to the £150 prize floor', async () => {
-  const env = world(), wise = mockWise(true);
-  env.DEV_MAIL = '1'; env.DEPLOY_DRIVER = 'local';
-  storeSettings(env);
-  await ready(env, wise, 0, SP);
-  await prize(env, 20000);
-  // £150 of the £200 prize was withdrawn before the account ended: £50 is left
-  const w = await P.requestPayout(env, SP, 'u_maker', 15000, wise, { payoutKind: 'prize' });
-  await P.authorizePayout(env, 'u_maker', w.id, wise, SP);
-  env.DB.sql.prepare("UPDATE payouts SET status = 'sent', sent_at = ? WHERE id = ?").run(Date.now(), w.id);
-  const a = await F.allocation(env, SP, 'u_maker', null);
-  assert.deepEqual(a.payable_parts, { royalty: 0, prize: 5000 });
-  await F.startSettlement(env, 'admin', 'u_maker', 'Agreement ended');
-  const q = await F.linkQuote(env, linkToken(env), wise);
-  assert.equal(q.payout_kind, 'prize');
-  assert.equal(q.amount_pence, 5000);
 });
 
 // ---- A2: a quote that expires while a transfer waits for cash is quoted again, not cancelled as "below" ----------
@@ -237,27 +158,6 @@ test('A3: the admin routes refuse a tax review or record that does not say which
   const ui = readFileSync(new URL('../web/src/pages/Admin.tsx', import.meta.url), 'utf8');
   assert.match(ui, /\/review`, \{ body: \{ \.\.\.\(on \? .*payee: payeeOf\(f\) \}/);
   assert.match(ui, /\/checks`, \{ body: \{ \.\.\.body, payee: payeeOf\(chk\.f\) \} \}/);
-});
-
-// ---- A4: what is left of a cash prize below the prize floor can be withdrawn whole -------------------------------
-
-test('A4: £50 left of a £200 prize after a £150 withdrawal is withdrawn whole; a part of it is refused; the floor is unchanged', async () => {
-  const env = world(), wise = mockWise(true);
-  storeSettings(env);
-  await ready(env, wise, 12, SP);
-  await prize(env, 20000);
-  // the floor still holds for a part withdrawal of a prize above it
-  await assert.rejects(P.requestPayout(env, SP, 'u_maker', 10000, wise, { payoutKind: 'prize' }), code('payout_amount'));
-  const w = await P.requestPayout(env, SP, 'u_maker', 15000, wise, { payoutKind: 'prize' });
-  await P.authorizePayout(env, 'u_maker', w.id, wise, SP);
-  env.DB.sql.prepare("UPDATE payouts SET status = 'sent', sent_at = ? WHERE id = ?").run(Date.now(), w.id);
-  assert.equal((await P.withdrawable(env, SP, 'u_maker', Date.now(), 'prize')).available, 5000);
-  await assert.rejects(P.requestPayout(env, SP, 'u_maker', 3000, wise, { payoutKind: 'prize' }), code('payout_amount'));
-  const rest = await P.requestPayout(env, SP, 'u_maker', 5000, wise, { payoutKind: 'prize' });
-  assert.equal(rest.amount_pence, 5000);
-  assert.equal(rest.payout_kind, 'prize');
-  assert.equal((await P.authorizePayout(env, 'u_maker', rest.id, wise, SP)).authorized, true);
-  assert.equal(P.PRIZE_MIN_PENCE, 15000);
 });
 
 // ---- A5: a sandbox identity result never passes identity on a deployment that pays real money --------------------

@@ -4,6 +4,7 @@
 // id stays, so purchase records still add up. A creator's sales money was never held here: it is in their own Stripe
 // account, which stays theirs.
 import type { Env } from './env';
+import { forgetAdStmts } from './ads';
 import { hmacHex, now } from './util';
 import { canonicalEmailKey } from './email-auth';
 import { revokeWorkbenchGrants } from './norulo';
@@ -96,7 +97,7 @@ export async function deleteBlocker(env: Env, u: { id: string; role: string }): 
   if (games?.n) return `You have ${games.n === 1 ? 'a game' : `${games.n} games`} on the platform. To delete a creator account, write to us, so the players of your games can be looked after.`;
   // Fail closed on DB errors: never swallow failures when checking money, disputes, refunds, or settlements.
   const t = now();
-  const [owed, moving, settlement, recentPayout, dispute, refReq] = await Promise.all([
+  const [owed, moving, settlement, recentPayout, dispute, refReq, prize] = await Promise.all([
     env.DB.prepare("SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE user_id = ? AND currency = 'gbp'").bind(u.id).first<{ n: number }>(),
     env.DB.prepare("SELECT 1 FROM payouts WHERE user_id = ? AND status NOT IN ('delivered', 'canceled', 'returned', 'failed') LIMIT 1").bind(u.id).first(),
     env.DB.prepare("SELECT 1 FROM final_settlements WHERE user_id = ? AND status = 'open' LIMIT 1").bind(u.id).first(),
@@ -110,9 +111,12 @@ export async function deleteBlocker(env: Env, u: { id: string; role: string }): 
        UNION ALL SELECT 1 FROM purchases WHERE (user_id = ?1 OR owner_id = ?1) AND status = 'refunding'
        UNION ALL SELECT 1 FROM skill_purchases WHERE (user_id = ?1 OR owner_id = ?1) AND status = 'refunding' LIMIT 1`
     ).bind(u.id).first(),
+    // a cash prize the person claimed and has not been sent yet, or one that is being sent
+    env.DB.prepare("SELECT 1 FROM jam_awards WHERE user_id = ?1 AND kind = 'cash_gbp' AND status = 'checking' UNION ALL SELECT 1 FROM jam_prize_payments WHERE user_id = ?1 AND status = 'paying' LIMIT 1").bind(u.id).first(),
   ]);
   // earnings the platform still owes (or a withdrawal on its way, or an open final settlement) are settled first
   if ((owed?.n || 0) !== 0 || moving || settlement) return 'You have earnings with us, or a withdrawal on its way. Write to us to close your account: we pay a final settlement once the checks are complete.';
+  if (prize) return 'You have claimed a prize that has not been sent yet. Wait until it has been sent before deleting your account.';
   if (recentPayout) return 'A payout was sent within the last 30 days. Wait until 30 days have passed before deleting your account.';
   if (dispute) return 'You have an open payment dispute. Wait until it is resolved before deleting your account.';
   if (refReq) return 'You have an open refund request. Wait until it is resolved before deleting your account.';
@@ -206,6 +210,7 @@ export async function deleteAccount(env: Env, userId: string): Promise<void> {
     db.prepare('DELETE FROM trial_launches WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM blocks WHERE user_id = ?1 OR blocked_id = ?1').bind(userId),
     db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(userId),
+    db.prepare('DELETE FROM workbench_logins WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM assistant_sessions WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM assistant_usage WHERE user_id IN (?, ?)').bind(userId, 'p:' + userId),
     // support requests and their messages (src/support.ts)
@@ -235,6 +240,7 @@ export async function deleteAccount(env: Env, userId: string): Promise<void> {
     db.prepare('DELETE FROM downloads WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM coupon_holds WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM friend_shares WHERE user_id = ?').bind(userId),
+    ...forgetAdStmts(db, userId),
     // gift requests to and from it (gifts already given stay: they are purchases)
     db.prepare('DELETE FROM gift_requests WHERE from_id = ?1 OR to_id = ?1').bind(userId),
     // the address is freed for a new account; the row stays so purchases keep their owner

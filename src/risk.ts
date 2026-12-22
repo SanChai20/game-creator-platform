@@ -476,7 +476,7 @@ export async function loadFacts(env: Env, creatorId: string, at = now()): Promis
   for (const c of linkedIds) earned[c] = 0;
   for (let i = 0; i < linkedIds.length; i += 90) {
     const part = linkedIds.slice(i, i + 90);
-    const r = await DB.prepare(`SELECT user_id, SUM(amount_cents) AS n FROM creator_ledger WHERE user_id IN (${part.map(() => '?').join(',')}) AND kind IN ('sale', 'skill_sale', 'adjustment', 'jam_prize') AND amount_cents > 0 AND COALESCE(currency, 'gbp') = 'gbp' GROUP BY user_id`)
+    const r = await DB.prepare(`SELECT user_id, SUM(amount_cents) AS n FROM creator_ledger WHERE user_id IN (${part.map(() => '?').join(',')}) AND kind IN ('sale', 'skill_sale', 'adjustment') AND amount_cents > 0 AND COALESCE(currency, 'gbp') = 'gbp' GROUP BY user_id`)
       .bind(...part).all<{ user_id: string; n: number }>();
     for (const x of r.results) earned[x.user_id] = x.n || 0;
   }
@@ -863,11 +863,15 @@ export async function recordSignin(env: Env, userId: string, place: { country: s
   await env.DB.prepare('INSERT INTO account_signins (user_id, at, country, region, ip_hash, ua_hash) VALUES (?, ?, ?, ?, ?, ?)').bind(userId, now(), place?.country || null, place?.region || null, ipHash, uaHash).run();
 }
 
-/** What the content check, re-verification or player reports found about a game, for the CONTENT signals. */
-export async function recordContentEvent(env: Env, projectId: string, version: number | null, kind: 'refused' | 'live_refused' | 'reports_hidden' | 'offplatform', category: string | null | undefined): Promise<void> {
+/** What the content check, re-verification or player reports found about a game, for the CONTENT signals. `live_refused` is
+ *  about content players can see (it holds the game's sales); content refused before it was saved is `refused`. The same
+ *  content (`contentKey`) refused again within 30 days is one attempt, not several (review 2026-12-22, finding 1). */
+export async function recordContentEvent(env: Env, projectId: string, version: number | null, kind: 'refused' | 'live_refused' | 'reports_hidden' | 'offplatform', category: string | null | undefined, contentKey: string | null = null): Promise<void> {
   if (!category) return;
   const p = await env.DB.prepare('SELECT owner_id FROM projects WHERE id = ?').bind(projectId).first<{ owner_id: string }>();
   if (!p) return;
-  await env.DB.prepare('INSERT INTO risk_content_events (creator_id, project_id, version, kind, category, at) VALUES (?, ?, ?, ?, ?, ?)').bind(p.owner_id, projectId, version, kind, category, now()).run();
+  const t = now(), r = await env.DB.prepare(`INSERT INTO risk_content_events (creator_id, project_id, version, kind, category, at, content_key) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+      WHERE ?7 IS NULL OR NOT EXISTS (SELECT 1 FROM risk_content_events WHERE project_id = ?2 AND kind = ?4 AND content_key = ?7 AND at > ?8)`).bind(p.owner_id, projectId, version, kind, category, t, contentKey, t - 30 * DAY).run();
+  if (!r.meta.changes) return;
   if (REDLINE_CATEGORIES.has(category) || kind === 'offplatform') await enqueueRisk(env, p.owner_id, `content ${kind}`);
 }

@@ -26,6 +26,10 @@ export const SETTING_DEFS = {
   tax_code_license: { v: 'txcd_10103000', type: 'text', group: 'Creator license', label: 'Stripe tax code for creator licenses (default: Software as a service - personal use)' },
   creator_fee_for_projects: { v: false, type: 'bool', group: 'Creator license', label: 'Require a valid creator license before creating projects at all', public: true },
 
+  // Ad conversion measurement (src/ads.ts, docs/ad-measurement.md): also needs the REDDIT_CONVERSIONS_TOKEN secret.
+  reddit_pixel_id: { v: '', type: 'text', group: 'Ads', label: 'Reddit pixel ID, from Reddit Events Manager (empty: no ad measurement)', public: false },
+  ads_min_age: { v: 18, type: 'int', group: 'Ads', label: 'Age a visitor from an ad must say they have reached before anything is measured (never below 13)', public: false },
+
   // The creator assistant on the Creator site (src/assistant.ts, assistant/): only for accounts with a valid license.
   assistant_enabled: { v: true, type: 'bool', group: 'Creator license', label: 'Show the creator assistant on the Creator site to accounts with a valid creator license', public: true },
   assistant_daily_messages: { v: 80, type: 'int', group: 'Creator license', label: 'Messages each account can send the creator assistant per day (0: paused)', public: false },
@@ -65,6 +69,15 @@ export const SETTING_DEFS = {
   seller_countries: { v: SELLER_COUNTRIES_DEFAULT, type: 'text', group: 'Selling accounts', label: 'Countries where creators can open a selling account, comma-separated ISO codes (each must also be on in the Stripe Dashboard, Settings, Connect, Onboarding options); empty: the built-in list', public: true },
   // Official jam commercial promos: a lower commission or a discount paid out of the platform's own commission.
   jam_commercial_promos_enabled: { v: false, type: 'bool', group: 'Official jams', label: 'Allow activating official jam commercial promos (commission discounts and platform-funded sales discounts; also requires USD prices confirmed)', public: true },
+  // Cash prizes of official jams, paid by an admin from the company's own account and recorded here (src/prize-payments.ts):
+  // off until the legal and tax sign-offs are complete.
+  jam_cash_prizes_enabled: { v: false, type: 'bool', group: 'Official jams', label: 'Enable official jam cash prizes, paid by an admin from the business account (keep off until the legal and tax sign-offs are complete)', public: true },
+  jam_cash_prize_min_cents: { v: 20000, type: 'cents', group: 'Official jams', label: 'Smallest cash prize an official jam can offer' },
+  jam_prize_claim_days: { v: 14, type: 'int', group: 'Official jams', label: 'Days a cash prize winner has to claim it and give us their tax form and account (reminders go out 7 and 2 days before the end)' },
+  // Where a prize's income is sourced follows from how the company itself is taxed (26 CFR 1.863-1(d)), so this is the
+  // tax adviser's answer. Until it is recorded, a winner who gave a W-8BEN is not paid. src/prize-payee.ts
+  jam_prize_withholding: { v: 'unset', type: 'select', options: ['unset', 'us_source', 'not_us_source'], group: 'Official jams', label: 'Tax on prizes to winners outside the US, as your tax adviser confirmed it: us_source keeps back 30% (or the treaty rate on file), not_us_source keeps back nothing, unset pays none of them yet' },
+  backup_withholding_percent: { v: 24, type: 'number', group: 'Official jams', label: 'US backup withholding kept back from a prize when the winner\'s W-9 name and taxpayer number do not match (percent; the IRS rate)' },
   // Sale risk checks (src/earnings.ts riskCheck, chargeRiskCheck, buyerCardCheck). The money is on the creator's own Stripe
   // account, so nothing is held: each check marks the sales that show an abnormal pattern, for the risk model and the admins.
   risk_buyer_cards_per_day: { v: 4, type: 'int', group: 'Sale risk checks', label: "Different cards one buyer pays or tries to pay with in 24 hours from which that buyer's sales in those 24 hours are flagged and an admin is told (card testing; 0: off)" },

@@ -9,6 +9,7 @@ import {
   requireConfirmed,
   stepUpByFactor,
 } from './api/auth';
+import { adRoutes } from './api/ads';
 import { earningsRoutes } from './api/earnings';
 import { REPORT_REASONS, gameRoutes, takeOffline, trialStats } from './api/games';
 import { openapiRoutes } from './api/openapi';
@@ -40,6 +41,7 @@ export {
 
 function mountDomainRouters(router: ReturnType<typeof createRouter>): void {
   router.route('/', authRoutes);
+  router.route('/', adRoutes);
   router.route('/', gameRoutes);
   router.route('/', versionRoutes);
   router.route('/', purchaseRoutes);
