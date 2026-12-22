@@ -176,7 +176,7 @@ test('#678b: the freeze retry clears checking and held leftovers, so the rescore
   assert.deepEqual(awards, [{ project_id: 'g_new', status: 'awaiting_claim' }], 'only the rescored winner holds the prize');
   const fresh = q1(db, "SELECT id FROM jam_awards WHERE project_id = 'g_new'").id;
   const r = await JP.claimCashAward(env, 'w_new', fresh, OK_OPTS);
-  assert.equal(r.status, 'fulfilled');
+  assert.equal(r.status, 'checking', 'claimed, waiting for an admin to pay it');
   assert.equal(q(db, "SELECT 1 FROM creator_ledger WHERE user_id = 'w_old'").length, 0, 'the leftover was never paid');
 
   const env2 = makeEnv(), db2 = env2.DB;

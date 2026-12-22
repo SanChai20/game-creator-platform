@@ -445,7 +445,7 @@ function PrizeShowcase({ jam, prizes }: { jam: Jam; prizes: JamPrize[] }) {
       {jam.featured && (
         <p className="hc-small hc-mute">
           {hasCash
-            ? t('Participation and claiming awards are completely free — no creator license is required to enter with a free event pass or to claim and withdraw cash prizes. Cash prizes are decided by an independent judging panel and require 18+ identity verification and a supported payout country (with an equivalent non-cash platform package available otherwise).', '参赛与领奖完全免费——无需购买创作者许可证即可使用免费参赛通行证参赛、领取并提现官方现金奖金。现金奖金由包含独立评委的官方评审团终审裁定，需完成年满 18 周岁身份核验及开放地区收款设置（未开放地区可一键免费兑换等值平台权益包）。')
+            ? t('Entering and claiming awards is free, and you never need a creator license for it. A judging panel with independent judges decides the cash prizes. We send them straight to the winner’s own account after an 18+ identity check, a tax form and a payout account in a country we can pay; elsewhere, an equivalent non-cash package is available.', '参赛与领奖完全免费，也不需要创作者许可证。现金奖金由包含独立评委的评审团裁定。获奖者完成年满 18 周岁的身份核验、税表和收款账户后，我们会把奖金直接汇到其本人账户；暂未开放收款的地区可换领等值的平台权益包。')
             : t('Participation and awards are free. Official awards are granted automatically once final results are verified and frozen.', '参赛与领奖完全免费。最终结果经核验并冻结后，官方奖项会自动发放。')}
         </p>
       )}

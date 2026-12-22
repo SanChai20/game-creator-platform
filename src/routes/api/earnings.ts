@@ -11,6 +11,7 @@ import { isLang } from '../../contracts/langs';
 import { pageLang } from '../../consent-text';
 import { checkView, creatorCheck, identityReady, startCheck } from '../../identity';
 import { activateProjectPromo, claimCashAward, switchAwardToFallback } from '../../jam-prizes';
+import { prizeRecordHtml } from '../../prize-payments';
 import { payoutRecordHtml } from '../../payout-record';
 import {
   authorizePayout,
@@ -116,6 +117,14 @@ api.post('/console/awards/:id/fallback', async (c) => {
     mfaVerified: true,
   });
   return c.json({ ok: true, ...res });
+});
+
+// A statement of a prize that was sent, to print: the winner's own, never a withdrawal's record.
+api.get('/console/awards/:id/record', async (c) => {
+  const u = requireUser(c);
+  c.header('cache-control', 'private, no-store');
+  c.header('content-security-policy', "default-src 'none'; style-src 'unsafe-inline'");
+  return c.html(await prizeRecordHtml(c.env, u.id, c.req.param('id')));
 });
 
 api.get('/console/earnings/ledger', async (c) => {
@@ -384,17 +393,12 @@ api.post('/console/payouts', async (c) => {
   await rateLimit(c.env, 'payoutreq:' + u.id, 10, 3600);
   await rateLimit(c.env, 'wisequotes', WISE_QUOTE_PER_MIN, 60);
   const b = await c.req
-    .json<{ amount_pence?: unknown; amount?: unknown; payout_kind?: unknown; award_id?: unknown }>()
-    .catch(() => ({} as { amount_pence?: unknown; amount?: unknown; payout_kind?: unknown; award_id?: unknown }));
-  const rawKind = b.payout_kind === undefined || b.payout_kind === null || b.payout_kind === '' ? 'royalty' : String(b.payout_kind);
-  if (rawKind !== 'royalty' && rawKind !== 'prize') {
-    throw new AppError(400, 'Withdrawals must be requested separately for sales earnings or contest prizes.', 'payout_kind_invalid');
-  }
-  const awardId = b.award_id != null && String(b.award_id).trim() ? String(b.award_id).trim() : null;
+    .json<{ amount_pence?: unknown; amount?: unknown }>()
+    .catch(() => ({} as { amount_pence?: unknown; amount?: unknown }));
   const amount = b.amount_pence != null ? Number(b.amount_pence) : parsePounds(b.amount);
   if (amount == null || !Number.isFinite(amount)) throw bad('Enter the amount to withdraw, in pounds.');
   const s = await getSettings(c.env);
-  const quote = await requestPayout(c.env, s, u.id, amount, undefined, { payoutKind: rawKind, awardId });
+  const quote = await requestPayout(c.env, s, u.id, amount);
   return c.json({ ok: true, quote, ...(await payoutView(c.env, u.id, s)) });
 });
 

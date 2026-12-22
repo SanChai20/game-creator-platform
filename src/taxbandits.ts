@@ -294,7 +294,8 @@ export interface TaxBucket {
 /** IRS reporting thresholds in USD cents:
  *  - 1099-MISC Box 2 (Royalties): $10
  *  - 1099-MISC Box 3 (Prizes & Awards): $2,000 starting tax year 2026 (P.L. 119-21 OBBBA; $600 for <= 2025)
- *  - Form 1042-S (Non-US U.S.-source prizes, 26 CFR § 1.863-1(d)): no minimum threshold (any amount >= $0.01) */
+ *  - Form 1042-S (Non-US U.S.-source prizes, 26 CFR § 1.863-1(d)): no minimum threshold (any amount >= $0.01); income
+ *    code 23, other income (Instructions for Form 1042-S, Appendix A; 54 is substitute payments of interest) */
 export const TAX_THRESHOLDS_USD_CENTS = {
   royalty_1099_misc_box2: 1000,
   prize_1099_misc_box3_2026: 200000,
@@ -319,7 +320,7 @@ export function taxBucketFor(a: {
       const threshold = year >= 2026 ? TAX_THRESHOLDS_USD_CENTS.prize_1099_misc_box3_2026 : TAX_THRESHOLDS_USD_CENTS.prize_1099_misc_box3_pre2026;
       return { bucket: '1099_misc_box3', form: 'Form1099MISC', box: 'Box 3', threshold_usd_cents: threshold, reportable: amt >= threshold || wh > 0 };
     }
-    return { bucket: '1042_s_prize', form: 'Form1042S', box: 'Income Code 54', threshold_usd_cents: TAX_THRESHOLDS_USD_CENTS.prize_1042_s, reportable: amt >= TAX_THRESHOLDS_USD_CENTS.prize_1042_s || wh > 0 };
+    return { bucket: '1042_s_prize', form: 'Form1042S', box: 'Income Code 23', threshold_usd_cents: TAX_THRESHOLDS_USD_CENTS.prize_1042_s, reportable: amt >= TAX_THRESHOLDS_USD_CENTS.prize_1042_s || wh > 0 };
   }
   if (us) {
     const threshold = TAX_THRESHOLDS_USD_CENTS.royalty_1099_misc_box2;
@@ -335,7 +336,8 @@ export interface TaxBucketSummary extends TaxBucket {
   withheld_usd_cents: number;
 }
 
-/** Summarizes a payee's sent/delivered payouts for a calendar tax year, strictly partitioned into royalty vs prize buckets. */
+/** Summarizes what a payee was sent in a calendar tax year, strictly partitioned into royalties (payouts) and prizes
+ *  (jam_prize_payments, never payouts). A row that is not marked a prize is a royalty. */
 export function summarizeTaxBuckets(
   taxForm: string,
   payouts: { payout_kind?: string | null; amount_pence: number; withholding_pence?: number | null; gbp_usd_rate?: string | number | null }[],

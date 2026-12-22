@@ -476,7 +476,7 @@ export async function loadFacts(env: Env, creatorId: string, at = now()): Promis
   for (const c of linkedIds) earned[c] = 0;
   for (let i = 0; i < linkedIds.length; i += 90) {
     const part = linkedIds.slice(i, i + 90);
-    const r = await DB.prepare(`SELECT user_id, SUM(amount_cents) AS n FROM creator_ledger WHERE user_id IN (${part.map(() => '?').join(',')}) AND kind IN ('sale', 'skill_sale', 'adjustment', 'jam_prize') AND amount_cents > 0 AND COALESCE(currency, 'gbp') = 'gbp' GROUP BY user_id`)
+    const r = await DB.prepare(`SELECT user_id, SUM(amount_cents) AS n FROM creator_ledger WHERE user_id IN (${part.map(() => '?').join(',')}) AND kind IN ('sale', 'skill_sale', 'adjustment') AND amount_cents > 0 AND COALESCE(currency, 'gbp') = 'gbp' GROUP BY user_id`)
       .bind(...part).all<{ user_id: string; n: number }>();
     for (const x of r.results) earned[x.user_id] = x.n || 0;
   }

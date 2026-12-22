@@ -79,10 +79,15 @@ export const SETTING_DEFS = {
   tax_code_license: { v: 'txcd_10103000', type: 'text', group: 'Paid games', label: 'Stripe tax code for creator licenses (default: Software as a service - personal use)' },
   payout_countries: { v: PAYOUT_COUNTRIES_DEFAULT, type: 'text', group: 'Payouts', label: 'Countries where creators can be paid, comma-separated ISO codes (local-currency routes Wise sends to); empty opens every country except sanctioned ones', public: true },
   payout_alipay_enabled: { v: false, type: 'bool', group: 'Payouts', label: 'Offer Alipay (mainland China, GBP to CNY) as a payout method; only after Wise has confirmed the purpose and recipient type', public: true },
-  // Official jam commercial promos (Phase 1B) and cash prizes (Phase 2): gated off until legal, tax and Wise sign-offs complete.
+  // Official jam commercial promos (Phase 1B) and cash prizes (Phase 2): gated off until legal and tax sign-offs complete.
+  // A cash prize is paid by an admin from the business account, never through a creator's balance (src/prize-payments.ts).
   jam_commercial_promos_enabled: { v: false, type: 'bool', group: 'Payouts', label: 'Allow activating official jam commercial promos (commission discounts and platform-funded sales subsidies; also requires GBP prices confirmed)', public: true },
-  jam_cash_prizes_enabled: { v: false, type: 'bool', group: 'Payouts', label: 'Enable official jam cash prizes (Phase 2; keep off until legal, tax and Wise sign-offs are complete)', public: true },
-  wise_prize_purpose: { v: '', type: 'text', group: 'Payouts', label: 'Wise transferPurpose value confirmed in writing by Wise for official skill-contest cash prizes (leave empty until confirmed; never reuse royalties or services)' },
+  jam_cash_prizes_enabled: { v: false, type: 'bool', group: 'Payouts', label: 'Enable official jam cash prizes, paid by an admin from the business account (keep off until the legal and tax sign-offs are complete)', public: true },
+  jam_cash_prize_min_cents: { v: 15000, type: 'cents', group: 'Payouts', label: 'Smallest cash prize an official jam can offer' },
+  jam_prize_claim_days: { v: 14, type: 'int', group: 'Payouts', label: 'Days a cash prize winner has to claim and complete the identity, tax and payout account steps (reminders go out 7 and 2 days before the end)' },
+  // Where a prize's income is sourced follows from how the company itself is taxed (26 CFR 1.863-1(d)), so this is the
+  // tax adviser's answer. Until it is recorded, a winner who gave a W-8BEN is not paid. src/prize-payments.ts
+  jam_prize_withholding: { v: 'unset', type: 'select', options: ['unset', 'us_source', 'not_us_source'], group: 'Payouts', label: 'Tax on prizes to winners outside the US, as your tax adviser confirmed it: us_source keeps back 30% (or the treaty rate on file), not_us_source keeps back nothing, unset pays none of them yet' },
   // Payments v7.5 §7.1, §3.1, §3.2 and §3. A value of 0 below means the owner has not set it yet ("Pending"): the feature it
   // guards stays off, or (where the spec says so) the payouts it protects stay closed.
   // Launch default (2026-12-12, from the live Wise docs): every payout currency except BRL (needs transferNature on the

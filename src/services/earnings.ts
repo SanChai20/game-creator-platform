@@ -20,7 +20,9 @@ import {
 } from '../contracts/commerce';
 import { freeSkillShared, sellerBlock, splitSale, splitSkillSale } from '../earnings';
 import { creatorCheck, checkView, identityReady } from '../identity';
-import { PRIZE_MIN_PENCE, payoutView } from '../payouts';
+import { money } from '../money';
+import { payoutView } from '../payouts';
+import { WINNER_STEPS } from '../prize-payee';
 import { ownerLedger, projectEntries, projectFigures } from '../project-ledger';
 import { creatorRiskStatus } from '../risk';
 import { creatorPenaltyView } from '../risk-penalty';
@@ -210,11 +212,13 @@ export async function listUserAwards(db: D1Database, userId: string, lang: strin
                 p.slug AS project_slug, p.title AS project_title,
                 a.recipient_role, a.rank, a.kind, a.amount_pence, a.config_json,
                 a.status, a.claim_due_at, a.claimed_at, a.fulfilled_at,
-                a.revoked_at, a.revoked_reason, a.created_at, a.updated_at
+                a.revoked_at, a.revoked_reason, a.created_at, a.updated_at, a.check_reason, a.pay_ready_at,
+                y.status AS pay_status, y.paid_at, y.currency AS pay_currency, y.withheld_amount, y.sent_currency, y.sent_amount, y.external_ref
          FROM jam_awards a
          JOIN jams j ON j.id = a.jam_id
          JOIN jam_prizes pr ON pr.id = a.prize_id
          LEFT JOIN projects p ON p.id = a.project_id
+         LEFT JOIN jam_prize_payments y ON y.award_id = a.id AND y.status IN ('paying', 'paid')
          WHERE a.user_id = ? AND (a.status NOT IN ('pending', 'awaiting_claim') OR j.results_status = 'frozen')
          ORDER BY a.created_at DESC
          LIMIT 100`,
@@ -245,6 +249,12 @@ export async function listUserAwards(db: D1Database, userId: string, lang: strin
       config: parseJson<Record<string, unknown>>(r.config_json, {}),
       status: r.status,
       claim_due_at: r.claim_due_at ?? null,
+      // a cash prize is paid outside the site: what is still missing, and what was sent (src/prize-payments.ts)
+      check_reason: r.check_reason ?? null,
+      winner_step: !!r.check_reason && WINNER_STEPS.includes(r.check_reason),
+      ready: !!r.pay_ready_at,
+      payment: r.pay_status === 'paid' ? { sent_at: r.paid_at, withheld: r.withheld_amount ? money(r.withheld_amount, r.pay_currency) : null, sent: money(r.sent_amount || 0, r.sent_currency || r.pay_currency), ref: r.external_ref } : null,
+      being_paid: r.pay_status === 'paying',
       claimed_at: r.claimed_at ?? null,
       fulfilled_at: r.fulfilled_at ?? null,
       revoked_at: r.revoked_at ?? null,
@@ -312,12 +322,10 @@ export async function getEarningsSummary(env: Env, u: User, summaryOnly: boolean
 
   return {
     gate: pv.gate,
-    prize_gate: pv.prize_gate,
     recipients: pv.recipients,
     mfa_ready: !!u.totp_enabled_at || !!(await db.prepare('SELECT 1 FROM passkeys WHERE user_id = ? LIMIT 1').bind(u.id).first()),
     seller: { has_account: !!pv.profile, ready: !sb, verified: pv.eligibility.ok, priced_items: priced?.n || 0 },
     balance: pv.balance,
-    pools: pv.pools,
     profile: pv.profile,
     eligibility: pv.eligibility,
     payouts: pv.payouts,
@@ -328,7 +336,6 @@ export async function getEarningsSummary(env: Env, u: User, summaryOnly: boolean
       ? { on: s.commission_change_on, cut: s.platform_fee_percent_next, open: s.platform_fee_open_percent_next, skill: s.skill_fee_percent_next }
       : null,
     payout_min_cents: s.payout_min_cents,
-    prize_min_cents: Math.max(PRIZE_MIN_PENCE, s.payout_min_cents || 0),
     hold_days: s.earnings_hold_days,
     jam_cash_prizes_enabled: !!s.jam_cash_prizes_enabled,
     jam_commercial_promos_enabled: !!(s.jam_commercial_promos_enabled && s.gbp_prices_confirmed),
