@@ -253,6 +253,7 @@ export const JOBS: JobDefinition[] = [
   { job: 'mature', every: 10, lane: 'analytics', cron: CRON_ANALYTICS, timeoutMs: 30_000, what: 'Age rating backfill' },
   { job: 'debug sessions', every: 10, lane: 'analytics', cron: CRON_ANALYTICS, timeoutMs: 20_000, what: 'Expired debug browser cleanup' },
   { job: 'identity index', every: 10, lane: 'analytics', cron: CRON_ANALYTICS, timeoutMs: 30_000, what: 'Originality identity index backfill' },
+  { job: 'ad conversions', every: 10, lane: 'analytics', cron: CRON_ANALYTICS, timeoutMs: 45_000, what: 'Ad conversions recorded and sent to the ad network (nothing while ads are not set up)' },
 
   // Daily Lane (17 3 * * *)
   { job: 'admin alerts', every: 1440, lane: 'daily', cron: CRON_DAILY, timeoutMs: 20_000, what: 'Admin console notifications older than 90 days removed' },

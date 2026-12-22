@@ -23,6 +23,10 @@ export const SETTING_DEFS = {
   creator_fee_required: { v: true, type: 'bool', group: 'Creator license', label: 'Require a valid creator license to sell paid games or build skills, use earnings and payouts, or invite team members (free games stay free)', public: true },
   creator_fee_for_projects: { v: false, type: 'bool', group: 'Creator license', label: 'Require a valid creator license before creating projects at all', public: true },
 
+  // Ad conversion measurement (src/ads.ts, docs/ad-measurement.md): also needs the REDDIT_CONVERSIONS_TOKEN secret.
+  reddit_pixel_id: { v: '', type: 'text', group: 'Ads', label: 'Reddit pixel ID, from Reddit Events Manager (empty: no ad measurement)', public: false },
+  ads_min_age: { v: 18, type: 'int', group: 'Ads', label: 'Age a visitor from an ad must say they have reached before anything is measured (never below 13)', public: false },
+
   // The creator assistant on the Creator site (src/assistant.ts, assistant/): only for accounts with a valid license.
   assistant_enabled: { v: true, type: 'bool', group: 'Creator license', label: 'Show the creator assistant on the Creator site to accounts with a valid creator license', public: true },
   assistant_daily_messages: { v: 80, type: 'int', group: 'Creator license', label: 'Messages each account can send the creator assistant per day (0: paused)', public: false },

@@ -718,6 +718,8 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "payouts.unreachable": (p) => t("The payout service could not be reached. Try again.", "无法连接收款服务，请重试。", p),
   "api.checkout_unpaid": (p) => t("Your earlier payment is still being processed. Wait for it to finish before trying again.", "你之前的付款仍在处理中，请等待其完成后再试。", p),
   "gifts.undeliverable": (p) => t("This gift could not be delivered.", "这份礼物未能送达。", p),
+  "ads.confirm_age": (p) => t("Confirm your age before allowing ad measurement.", "请先确认你的年龄，再允许广告效果衡量。", p),
+  "ads.test_id": (p) => t("Enter the test ID from the Event Testing page.", "请输入 Event Testing 页面上的 test ID。", p),
   "api.age_confirmed_required": (p) => t("Confirm you are at least 13 years old and agree to the Terms and Privacy Policy.", "请确认你已年满 13 周岁，并同意《服务条款》和《隐私政策》。", p),
   "api.reviews_purchase_required": (p) => t("Buy this game before reviewing it.", "购买这款游戏后即可评价。", p),
   "gifts.own_game": (p) => t("You cannot ask the creator of a game to gift it to you.", "你不能请游戏的创作者把游戏送给你。", p),

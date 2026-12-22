@@ -124,6 +124,8 @@ Covers payout funding, refunds, webhooks, the ledger, balances and cron jobs.
 
 - Player- and creator-facing copy never names vendors (Stripe, Wise, etc.) and says only what the user needs to know.
 - The admin backend may name vendors.
+- Exception: the ad measurement question and the policies name the ad network (Reddit), because people must know who
+  receives their data to agree to it ([docs/ad-measurement.md](docs/ad-measurement.md)).
 
 ## Data and migrations
 

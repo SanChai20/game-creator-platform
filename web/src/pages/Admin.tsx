@@ -289,7 +289,51 @@ function SettingsPage() {
   return <Sections base="/settings" views={[
     { key: 'params', label: t('Parameters', '参数'), body: () => <Settings /> },
     { key: 'system', label: t('System', '系统状态'), body: () => <SystemView /> },
+    { key: 'ads', label: t('Ads', '广告'), body: () => <AdsView /> },
   ]} />;
+}
+
+// Reddit Ads (src/ads.ts, docs/ad-measurement.md): what is still missing, a test event, and what each campaign brought.
+function AdsView() {
+  const { data, error, loading, reload } = useData<any>('/admin/ads'), { busy, act } = useAct();
+  const [testId, setTestId] = useState(''), [result, setResult] = useState<{ ok: boolean; status: number; detail: string } | null>(null);
+  if (error && !data) return <Fail error={error} retry={reload} />;
+  if (loading && !data) return <section className="ap-panel"><SkText lines={5} /></section>;
+  const test = () => act('test', async () => setResult(await api('/admin/ads/test', { body: { test_id: testId.trim() } })));
+  return (
+    <>
+      <section className="ap-panel">
+        <header><h3>{t('Reddit Ads', 'Reddit 广告')}</h3><span className="hc-spacer" /><Badge tone={data.on ? 'good' : undefined}>{data.on ? t('On', '已开启') : t('Off', '未开启')}</Badge></header>
+        <div>
+          <CheckRow ok={data.pixel} title={t('Pixel ID', 'Pixel ID')} detail={data.pixel ? t('set', '已设置') : t('Copy it from Reddit Events Manager into Parameters, Ads', '从 Reddit Events Manager 复制，填到“参数设置”的“广告”分组')} />
+          <CheckRow ok={data.token} title={t('Conversion access token', '转化访问令牌')} detail={data.token ? t('set', '已设置') : t('Add it as the Worker secret REDDIT_CONVERSIONS_TOKEN', '以 Worker 密钥 REDDIT_CONVERSIONS_TOKEN 添加')} />
+          <CheckRow ok={data.policy} title={t('Cookie Policy and Privacy Policy', 'Cookie 政策与隐私政策')} detail={data.policy ? t('describe ad measurement', '已写明广告效果衡量') : t('The new text is not published yet, so nothing is asked or sent', '新文本尚未发布，因此不会询问访客，也不会发送任何数据')} />
+          <CheckRow ok={!data.events.dead} title={t('Events', '事件')} detail={t('{sent} sent, {waiting} waiting, {dead} refused', '已发送 {sent}，等待 {waiting}，被拒绝 {dead}', { sent: num(data.events.sent), waiting: num(data.events.waiting), dead: num(data.events.dead) })} />
+        </div>
+      </section>
+      {data.pixel && data.token && (
+        <section className="ap-panel">
+          <header><h3>{t('Send a test event', '发送测试事件')}</h3></header>
+          <p className="hc-small hc-mute">{t('Open Event Testing in Reddit Events Manager, copy the test ID and send one made-up sign-up. It should appear there within seconds.', '在 Reddit Events Manager 打开 Event Testing，复制 test ID，然后发送一条虚构的注册事件。几秒内应会显示在那里。')}</p>
+          <div className="hc-row">
+            <Input value={testId} onChange={(e) => setTestId(e.target.value)} aria-label={t('Test ID', '测试 ID')} placeholder={t('Test ID', '测试 ID')} />
+            <Button loading={busy === 'test'} disabled={!testId.trim()} onClick={() => void test()}>{t('Send', '发送')}</Button>
+          </div>
+          {result && <Notice tone={result.ok ? 'good' : 'bad'} role="status">{result.ok ? t('Reddit accepted the test event.', 'Reddit 已接受测试事件。') : t('Reddit refused it: {why}', 'Reddit 拒绝了该事件：{why}', { why: `${result.status || ''} ${result.detail}`.trim() })}</Notice>}
+        </section>
+      )}
+      <section className="ap-panel">
+        <header><h3>{t('Results by campaign, last 90 days', '各广告系列效果，近 90 天')}</h3></header>
+        {!data.campaigns.length ? <p className="hc-mute">{t('Nothing yet.', '暂无数据。')}</p> : (
+          <Table>
+            <thead><tr><th>{t('Campaign', '广告系列')}</th><th>{t('Sign-ups', '注册')}</th><th>{t('First plays', '首次游玩')}</th><th>{t('First games published', '首次发布游戏')}</th><th>{t('Purchases', '购买')}</th><th>{t('Revenue after refunds', '扣除退款后的收入')}</th></tr></thead>
+            <tbody>{data.campaigns.map((r: any) => <tr key={r.campaign}><td>{r.campaign || t('no campaign name', '未命名广告系列')}</td><td>{num(r.sign_ups)}</td><td>{num(r.first_plays)}</td><td>{num(r.first_publishes)}</td><td>{num(r.purchases)}</td><td>{gbp(r.revenue_pence)}</td></tr>)}</tbody>
+          </Table>
+        )}
+        <p className="hc-small hc-mute">{t('Only people who allowed ad measurement are counted. Reddit Ads Manager shows spend and cost per result.', '仅统计允许广告效果衡量的用户。花费和单次成效费用请在 Reddit Ads Manager 查看。')}</p>
+      </section>
+    </>
+  );
 }
 
 function SystemView() {

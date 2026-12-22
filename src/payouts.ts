@@ -98,7 +98,7 @@ export const HOLD_FREE = ['purchases', 'skill_purchases'].map((t) => `(SELECT CO
 
 /** What the platform owes a creator in GBP: their earnings (royalties) and nothing else. Contest prizes are paid straight
  *  to the winner from the business account (src/prize-payments.ts) and never enter the ledger, this balance or a
- *  withdrawal (owner decision, sanchai, 2026-12-22; the triggers in migrations/0164_prize_payments.sql enforce it).
+ *  withdrawal (owner decision, sanchai, 2026-12-22).
  *  Never a negative available amount: a debit larger than what is there (a refund of earnings already paid out) is an
  *  offset that comes off future earnings. */
 /** Royalties only: a Game Jam prize never counts, even if a line of that old kind were ever in the ledger (sanchai,

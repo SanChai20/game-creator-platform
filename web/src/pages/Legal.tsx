@@ -9,6 +9,7 @@ import { SkT, SkText } from '../ui/skeleton';
 import { LEGAL_DOCS, legalText, type Block, type LegalDoc } from '../legal-text';
 import { hasLegalText, loadLegalText, type LegalTextFn } from '../legal';
 import { CopyrightForms } from '../copyright-forms';
+import { AdChoiceSetting } from '../ad-choice';
 import { legalTitle } from '../legal-title';
 export { LEGAL_DOCS, legalTitle, type LegalDoc };
 
@@ -93,6 +94,7 @@ export function Legal({ doc }: { doc: LegalDoc }) {
         </div>
       ) : <LegalSections />}
       {doc === 'copyright' && <CopyrightForms />}
+      {doc === 'cookies' && <AdChoiceSetting />}
     </LegalFrame>
   );
 }

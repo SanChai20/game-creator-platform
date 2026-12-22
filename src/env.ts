@@ -46,6 +46,7 @@ export interface Env {
   ADMIN_CLAIM_TOKEN?: string;
   STRIPE_SECRET_KEY?: string;
   STRIPE_WEBHOOK_SECRET?: string;
+  REDDIT_CONVERSIONS_TOKEN?: string;   // secret, optional: Reddit Ads conversion access token (src/ads.ts). Unset: nothing is measured or sent
   // Creator withdrawals through Wise (src/wise.ts): the API base (live, sandbox, or "mock"), a token for Horylo's business
   // profile, its profile id, and Wise's public key (PEM) for webhook signatures. Unset: withdrawals are unavailable.
   WISE_API_BASE?: string;
