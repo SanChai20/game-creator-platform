@@ -1,0 +1,32 @@
+# The question to visitors who arrive from an ad (web/src/ad-choice.tsx), checked in Chromium against the built site: who
+# is asked, what is stored, and that it fits phone and desktop windows by day and night. The pictures are kept as an artifact.
+name: ad-prompt
+on:
+  pull_request:
+    paths: ['web/src/ad-choice.tsx', 'src/ads.ts', 'src/routes/api/ads.ts', 'tests/ad-prompt-browser.mjs', '.github/workflows/ad-prompt.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ad-prompt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm install --no-save playwright@1.63.0
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:ad-prompt
+        env:
+          SHOTS: shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ad-prompt
+          path: shots
+          retention-days: 14
