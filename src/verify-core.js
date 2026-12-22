@@ -402,6 +402,31 @@ export async function nameHelper(page) {
   if (page.addInitScript) await page.addInitScript({ content: code }); else if (page.evaluateOnNewDocument) await page.evaluateOnNewDocument(code);
 }
 
+/**
+ * Page side, installed before the game's code: notes each time the page hands data to another address (a beacon, or a
+ * request with a body), as host and way only, never what was in it. A request the game's security policy stops shows in
+ * the console without saying whether it carried anything; this tells a page that sends from one that only loads.
+ */
+export function sendWatch() {
+  if (window.__gcpSends) return;
+  const list = window.__gcpSends = [];
+  const note = (u, how) => { try { const h = new URL(u, document.baseURI).host; if (h && h !== location.host && list.length < 40 && !list.some((x) => x.host === h && x.how === how)) list.push({ host: h, how }); } catch { /* not an address */ } };
+  const beacon = navigator.sendBeacon;
+  if (beacon) navigator.sendBeacon = function (u) { note(u, 'beacon'); return beacon.apply(navigator, arguments); };
+  const get = window.fetch;
+  if (get) window.fetch = function (u, o) {
+    const req = u && typeof u === 'object' && 'url' in u ? u : null, method = String((o && o.method) || (req && req.method) || 'GET').toUpperCase();
+    if ((o && o.body != null) || (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS')) note(req ? req.url : u, 'request');
+    return get.apply(window, arguments);
+  };
+  const X = window.XMLHttpRequest && XMLHttpRequest.prototype;
+  if (X) {
+    const open = X.open, send = X.send, where = new WeakMap();
+    X.open = function (m, u) { where.set(this, u); return open.apply(this, arguments); };
+    X.send = function (body) { if (body != null && where.has(this)) note(where.get(this), 'request'); return send.apply(this, arguments); };
+  }
+}
+
 /** Page side, installed before the game's code: the verifier's clock and random numbers. */
 export function twinClock(seed) {
   if (window.__gcpTwin) return;
@@ -775,12 +800,15 @@ async function verifyPageRun(page, url, opts, seen) {
   // review: the attempt itself is the finding, whatever it carried.
   conduct.blocked = [];
   const blockedTry = (u, how) => { const h = hostOf(u); if (!h || own.has(h) || conduct.blocked.length >= 20 || conduct.blocked.some((x) => x.host === h && x.how === how)) return; conduct.blocked.push({ host: h, how, url: String(u).slice(0, 160) }); };
+  // which of the stopped tries carried data (sendWatch), read when one is stopped, as a reload would lose the page's list
+  const readSends = async () => { const l = await page.evaluate(() => window.__gcpSends || []).catch(() => null); for (const x of l || []) for (const b of conduct.blocked) if (b.host === x.host && b.how === 'connect') b.sent = x.how; };
   page.on('console', (m) => { try {
     const t = typeof m.text === 'function' ? m.text() : String(m.text || '');
     // Chrome words it "Refused to connect to '<url>' because it violates …" or "Connecting to '<url>' violates …"
     if (!/Content Security Policy/i.test(t)) return;
     const u = /((?:https?|wss?):\/\/[^'"\s]+)/i.exec(t);
     if (u) blockedTry(u[1].replace(/[.,]$/, ''), /connect|fetch|beacon|socket/i.test(t) ? 'connect' : 'load');
+    if (u && conduct.blocked.some((b) => !b.sent)) readSends().catch(() => {});
   } catch { /* gone */ } });
   page.on('request', (r) => { try {
     outside(r.url(), r.resourceType(), r.method());
@@ -832,6 +860,7 @@ async function verifyPageRun(page, url, opts, seen) {
   ])).catch(() => {});
   let status = 0, navError = '', retried = [];
   await nameHelper(page);
+  if (page.addInitScript) await page.addInitScript(sendWatch); else if (page.evaluateOnNewDocument) await page.evaluateOnNewDocument(sendWatch);
   const ATTEMPTS = 6;
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
     if (attempt) await sleep([0, 3000, 5000, 8000, 10000, 12000][attempt]);
@@ -1322,6 +1351,7 @@ async function verifyPageRun(page, url, opts, seen) {
   report.page = { text: (ui2 && ui2.text) || (ui1 && ui1.text) || '', controls: Math.max(ui1 ? ui1.controls : 0, ui2 ? ui2.controls : 0), domGame };
   // 5c. conduct: the page stays on its own address and does not open windows, start downloads or bury the player in dialogs
   closeWatch();
+  if (conduct.blocked.some((b) => !b.sent)) await Promise.race([readSends(), sleep(3000)]).catch(() => {});
   if (pic1) {
     conduct.passwordFields = Math.max(ui1 ? ui1.passwords : 0, ui2 ? ui2.passwords : 0);
     const bad = [];

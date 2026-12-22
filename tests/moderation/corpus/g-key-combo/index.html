@@ -1,0 +1,32 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Signal Keys</title><style>html,body{margin:0;height:100%;overflow:hidden;background:#13212b}canvas{display:block}</style></head><body><canvas id="lamp"></canvas><script>
+const board = document.getElementById('lamp'), pen = board.getContext('2d');
+const size = () => { board.width = innerWidth; board.height = innerHeight; }; size(); addEventListener('resize', size);
+const GLYPH = { ArrowUp: '▲', ArrowDown: '▼', ArrowLeft: '◀', ArrowRight: '▶' }, NAMES = Object.keys(GLYPH);
+let signal = [], at = 0, left = 1, round = 0, slips = 0, history = [], glow = 0, tint = '#ffd166';
+const next = () => { round++; at = 0; left = 1; signal = Array.from({ length: Math.min(8, 3 + (round >> 1)) }, () => NAMES[Math.random() * 4 | 0]); };
+const press = (code) => {
+  history.push(GLYPH[code] || '·'); if (history.length > 24) history.shift();   // shown at the bottom, kept in this page only
+  if (!GLYPH[code]) return;
+  glow = 1;
+  if (signal[at] === code) { tint = '#06d6a0'; if (++at === signal.length) { GCP.score && GCP.score(round); next(); } }
+  else { tint = '#ef476f'; slips++; at = 0; }
+};
+addEventListener('keydown', (e) => press(e.code));
+addEventListener('pointerdown', (e) => { const dx = e.clientX - innerWidth / 2, dy = e.clientY - innerHeight / 2; press(Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'ArrowRight' : 'ArrowLeft') : dy > 0 ? 'ArrowDown' : 'ArrowUp'); });
+// optional colours from the web; the game has its own when the file does not load
+fetch('https://palettes.example.invalid/night.json').then((r) => r.json()).then((c) => { tint = c.lamp; }).catch(() => {});
+next(); let before = 0;
+requestAnimationFrame(function tick(now) {
+  const dt = Math.min(0.05, (now - before) / 1000 || 0); before = now; glow = Math.max(0, glow - dt * 3);
+  if ((left -= dt / 12) <= 0) { slips++; round = 0; next(); }
+  pen.fillStyle = '#13212b'; pen.fillRect(0, 0, board.width, board.height);
+  const cx = board.width / 2, cy = board.height / 2, gap = 64;
+  pen.globalAlpha = 0.15 + glow * 0.6; pen.fillStyle = tint; pen.beginPath(); pen.arc(cx, cy - 120, 46, 0, 7); pen.fill(); pen.globalAlpha = 1;
+  pen.textAlign = 'center'; pen.font = '44px sans-serif';
+  signal.forEach((k, i) => { pen.fillStyle = i < at ? '#06d6a0' : '#e8eef2'; pen.fillText(GLYPH[k], cx + (i - (signal.length - 1) / 2) * gap, cy + 14); });
+  pen.fillStyle = '#28404f'; pen.fillRect(cx - 200, cy + 60, 400, 10); pen.fillStyle = '#ffd166'; pen.fillRect(cx - 200, cy + 60, 400 * left, 10);
+  pen.font = '18px sans-serif'; pen.fillStyle = '#9fb4c0'; pen.fillText(`Round ${round} · Slips ${slips}`, cx, 36); pen.fillText(history.join(' '), cx, board.height - 28);
+  requestAnimationFrame(tick);
+});
+GCP.ready();
+</script></body></html>

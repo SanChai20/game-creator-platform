@@ -44,3 +44,16 @@ test('a handler set as a property (div.onclick) counts as listening; the platfor
   assert.deepEqual([...run([el({}), el({ onclick: f }), el({ onclick: f, onpointerdown: f })])], ['click', 'pointerdown']);
   assert.deepEqual([...run([el({ onclick: f, closest: () => ({}) })])], []);
 });
+
+test('the verifier notes which other sites a page hands data to, not what it only loads, and calls go through', async () => {
+  const calls = [], ctx = vm.createContext({ URL, location: { host: 'game.example' }, document: { baseURI: 'https://game.example/' }, __name: (x) => x,
+    navigator: { sendBeacon: (u) => { calls.push(u); return true; } }, fetch: async (u) => { calls.push(u); return 'ok'; },
+    XMLHttpRequest: class { open() {} send() { calls.push('xhr'); } } });
+  vm.runInContext('globalThis.window = globalThis;', ctx); vm.runInContext(`(${V.sendWatch})()`, ctx);
+  const out = await vm.runInContext(`(async () => {
+    fetch('https://load.example/a.json'); fetch('/api/x', { method: 'POST', body: '1' }); const r = await fetch('https://a.example/p', { method: 'POST', body: '1' });
+    navigator.sendBeacon('https://b.example/k', 'x'); const x = new XMLHttpRequest(); x.open('POST', 'https://c.example/'); x.send('1'); const y = new XMLHttpRequest(); y.open('GET', 'https://d.example/'); y.send();
+    return [r, JSON.stringify(window.__gcpSends)]; })()`, ctx);
+  assert.equal(out[0], 'ok'); assert.equal(calls.length, 6);
+  assert.deepEqual(JSON.parse(out[1]).map((x) => x.host + ' ' + x.how), ['a.example request', 'b.example beacon', 'c.example request']);
+});
