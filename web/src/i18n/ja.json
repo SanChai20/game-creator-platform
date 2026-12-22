@@ -7919,5 +7919,6 @@
   "Amount that came back": "戻ってきた金額",
   "Enter the fee as an amount, such as 1.20.": "手数料を金額で入力してください（例：1.20）。",
   "Enter the rate to US dollars, such as 1.27.": "米ドルへのレートを入力してください（例：1.27）。",
-  "Enter what came back (at most {amount}).": "戻ってきた金額を入力してください（最大{amount}）。"
+  "Enter what came back (at most {amount}).": "戻ってきた金額を入力してください（最大{amount}）。",
+  "Your sign-in methods changed recently, so please answer from your email. We sent a link to the address your account had before the changes.": "サインイン方法が最近変更されたため、メールから回答してください。変更前のアカウントのメールアドレスにリンクを送りました。"
 }

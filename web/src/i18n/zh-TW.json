@@ -7940,5 +7940,6 @@
   "Amount that came back": "退回金額",
   "Enter the fee as an amount, such as 1.20.": "請填寫手續費金額，例如 1.20。",
   "Enter the rate to US dollars, such as 1.27.": "請填寫兌美元匯率，例如 1.27。",
-  "Enter what came back (at most {amount}).": "請填寫退回金額（最多 {amount}）。"
+  "Enter what came back (at most {amount}).": "請填寫退回金額（最多 {amount}）。",
+  "Your sign-in methods changed recently, so please answer from your email. We sent a link to the address your account had before the changes.": "你的登入方式最近有變動，請從郵件裡回答。我們已把連結寄到變動之前的帳戶信箱。"
 }

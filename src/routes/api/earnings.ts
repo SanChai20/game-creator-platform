@@ -33,7 +33,7 @@ import {
 } from '../../payout-delegation';
 import { fileAppeal } from '../../risk';
 import { fileFindingAppeal } from '../../risk-penalty';
-import { answerSafety, emergencyStopSafety, verifySafetyEmergency } from '../../safety';
+import { answerSafety, emergencyOpen, emergencyStopSafety, factorsPredate, resendSafetyMail, verifySafetyEmergency, verifySafetyYes } from '../../safety';
 import { linkAuthorize, linkQuote, linkView } from '../../settlement';
 import { pageMeta, parsePage } from '../../paging';
 import { esc } from '../../util';
@@ -157,6 +157,11 @@ api.post('/console/safety/:id', async (c) => {
   if (yes) {
     await requireConfirmed(c);
     await requireMfa(c);
+    if (!(await factorsPredate(c.env, u.id, c.req.param('id')))) {
+      await rateLimit(c.env, 'safetymail:' + u.id, 5, 3600);
+      await resendSafetyMail(c.env, u.id, c.req.param('id'));
+      throw new AppError(403, 'Your sign-in methods changed recently, so please answer from your email. We sent a link to the address your account had before the changes.', 'answer_by_email');
+    }
   }
   if (!(await answerSafety(c.env, u.id, c.req.param('id'), yes))) {
     throw new AppError(409, 'This check was already answered.', 'answered');
@@ -168,34 +173,40 @@ api.post('/console/safety/:id', async (c) => {
   return c.json({ ok: true });
 });
 
+/** The small page behind the links in safetyCheckMail: a message, or a question with one button. */
+const safetyPage = (title: string, body: string) => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><main style="font:16px/1.5 system-ui;max-width:32em;margin:3em auto;padding:0 1em">${body}</main>`;
+const safetyNote = (text: string, title = 'Account safety') => safetyPage(title, `<p>${esc(text)}</p>`);
+const safetyAsk = (kind: 'emergency' | 'yes', id: string, sig: string, title: string, text: string, button: string, color: string) => safetyPage(title, `<h1 style="font-size:20px;margin:0 0 12px">${esc(title)}</h1><p>${esc(text)}</p><form method="post" action="/api/safety/${kind}"><input type="hidden" name="id" value="${esc(id)}"><input type="hidden" name="sig" value="${esc(sig)}"><button type="submit" style="font:inherit;padding:10px 18px;border-radius:6px;border:0;background:${color};color:#fff;cursor:pointer">${esc(button)}</button></form>`);
+
+// "Yes, it was me" from safetyCheckMail: the link only the account's earlier address was sent
+api.get('/safety/yes', async (c) => {
+  const id = c.req.query('id') || '', sig = c.req.query('sig') || '';
+  const row = await verifySafetyYes(c.env, id, sig);
+  c.header('cache-control', 'no-store');
+  if (!row) return c.html(safetyNote('This link is not valid.'), 400);
+  if (row.status !== 'pending') return c.html(safetyNote('This safety check was already answered.'), 409);
+  return c.html(safetyAsk('yes', row.id, sig, 'Did you make these changes?', 'Confirm only if you changed how your account signs in and where your earnings are paid. Withdrawals then continue.', 'Yes, it was me', '#166534'));
+});
+
+api.post('/safety/yes', async (c) => {
+  const f = await c.req.parseBody().catch(() => ({} as Record<string, any>));
+  const row = await verifySafetyYes(c.env, String(f.id || ''), String(f.sig || ''));
+  c.header('cache-control', 'no-store');
+  if (!row) return c.html(safetyNote('This link is not valid.'), 400);
+  if (!(await answerSafety(c.env, row.user_id, row.id, true))) return c.html(safetyNote('This safety check was already answered.'), 409);
+  return c.html(safetyNote('Thank you. Your withdrawals continue.'));
+});
+
 // 1-click emergency stop from safetyCheckMail
 api.get('/safety/emergency', async (c) => {
   const id = c.req.query('id') || '';
   const sig = c.req.query('sig') || '';
   const row = await verifySafetyEmergency(c.env, id, sig);
   c.header('cache-control', 'no-store');
-  if (!row) {
-    return c.html(
-      '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Account safety</title><p style="font:16px system-ui;max-width:32em;margin:3em auto;padding:0 1em">This link is not valid.</p>',
-      400,
-    );
-  }
-  if (row.status === 'no') {
-    return c.html(
-      '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Account safety</title><p style="font:16px system-ui;max-width:32em;margin:3em auto;padding:0 1em">Your payout details are already locked and all sessions were signed out. Contact support when you are ready to unlock them.</p>',
-      200,
-    );
-  }
-  if (row.status !== 'pending') {
-    return c.html(
-      '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Account safety</title><p style="font:16px system-ui;max-width:32em;margin:3em auto;padding:0 1em">This safety check was already answered.</p>',
-      409,
-    );
-  }
-  return c.html(
-    `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Emergency stop</title><main style="font:16px/1.5 system-ui;max-width:32em;margin:3em auto;padding:0 1em"><h1 style="font-size:20px;margin:0 0 12px">Lock your payout details?</h1><p>Confirm to lock your payout details, cancel withdrawals not yet sent, and sign out every device on your HearthCade account.</p><form method="post" action="/api/safety/emergency"><input type="hidden" name="id" value="${esc(row.id)}"><input type="hidden" name="sig" value="${esc(sig)}"><button type="submit" style="font:inherit;padding:10px 18px;border-radius:6px;border:0;background:#b91c1c;color:#fff;cursor:pointer">No, it wasn't me — lock payouts now</button></form></main>`,
-    200,
-  );
+  if (!row) return c.html(safetyNote('This link is not valid.'), 400);
+  if (row.status === 'no') return c.html(safetyNote('Your payout details are already locked and all sessions were signed out. Contact support when you are ready to unlock them.'));
+  if (!emergencyOpen(row)) return c.html(safetyNote('This safety check was already answered.'), 409);
+  return c.html(safetyAsk('emergency', row.id, sig, 'Lock your payout details?', 'Confirm to lock your payout details, cancel withdrawals not yet sent, undo the recent changes to your email and sign-in methods, disconnect every agent and sign out every device on your HearthCade account.', "No, it wasn't me: lock payouts now", '#b91c1c'));
 });
 
 api.post('/safety/emergency', async (c) => {
@@ -218,10 +229,7 @@ api.post('/safety/emergency', async (c) => {
     const status = res.reason === 'answered' ? 409 : 400;
     const msg = res.reason === 'answered' ? 'This check was already answered.' : 'This link is not valid.';
     if (wantsJson) return c.json({ ok: false, error: msg, code: res.reason }, status);
-    return c.html(
-      `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Account safety</title><p style="font:16px system-ui;max-width:32em;margin:3em auto;padding:0 1em">${esc(msg)}</p>`,
-      status,
-    );
+    return c.html(safetyNote(msg), status);
   }
   if (!res.already) {
     await cancelUnfunded(c.env, res.userId, 'Cancelled: you told us recent changes to your account were not you').catch((e) =>
@@ -230,10 +238,7 @@ api.post('/safety/emergency', async (c) => {
   }
   for (const sc of sessionCookies(c.env, c.req.raw, '', 0, c.get('site'))) c.header('set-cookie', sc, { append: true });
   if (wantsJson) return c.json({ ok: true, already: res.already });
-  return c.html(
-    '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Payout details locked</title><p style="font:16px system-ui;max-width:32em;margin:3em auto;padding:0 1em">Done. Your payout details are locked, all sessions were signed out, and withdrawals not yet sent were cancelled. Contact support when you are ready to unlock them.</p>',
-    200,
-  );
+  return c.html(safetyNote('Done. Your payout details are locked, recent changes to your email and sign-in methods were undone, all sessions were signed out, and withdrawals not yet sent were cancelled. Contact support when you are ready to unlock them.', 'Payout details locked'));
 });
 
 // Final settlement opened from emailed link (src/settlement.ts)

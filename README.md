@@ -278,7 +278,8 @@ npm run db:local            # apply migrations to the local D1
 node scripts/local-verifier.mjs &   # Playwright stand-in for Browser Rendering (needs Playwright + Chromium)
 npm run build && npx wrangler dev   # http://127.0.0.1:8787
 node tests/e2e.mjs          # full flow against the local Worker
-npm test                    # web-only checks and the frozen outputs of the procedural core
+npm test                    # every test that needs only Node (scripts/test.mjs); npm test -- tests/jams.mjs runs one file
+npm run test:browser        # the tests that need Playwright and no running site
 ```
 
 Local settings go in `.dev.vars`:
@@ -301,7 +302,7 @@ With `DEPLOY_DRIVER=local` games are served from the platform Worker itself unde
 ```sh
 npm run db:remote           # apply migrations to the remote D1
 npx wrangler secret put SESSION_SECRET     # and the other secrets above
-npm run deploy              # build the web app and deploy the Worker
+npm run deploy              # build the web app and deploy the Worker; stops while a migration is not applied to the remote D1
 ```
 
 Games are served by the shared game host (`DEPLOY_DRIVER=shared`, [docs/shared-game-host.md](docs/shared-game-host.md)). The older drivers still work: `cloudflare` deploys a standard Worker per game and environment, and `dispatch` puts those Workers in a Workers for Platforms dispatch namespace (a dispatch Worker and an outbound Worker in `dispatcher/` and `outbound/`; steps in [docs/workers-for-platforms.md](docs/workers-for-platforms.md)). Changing the driver moves games over a few at a time.
