@@ -2,7 +2,6 @@
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import * as H from './harness.mjs';
-import { twinCheck } from '../../src/verify-core.js';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const platform = await H.startPlatform();
 const browser = await chromium.launch();
@@ -13,7 +12,7 @@ for (const id of process.argv.slice(2)) {
   if (!st.ok) { console.log(id, 'static fail'); continue; }
   const url = await platform.deploy(c, st.manifest);
   const t = Date.now();
-  const r = await Promise.race([twinCheck(() => ctx.newPage(), url, {}), new Promise((res) => setTimeout(() => res({ skipped: 'harness timeout 120s' }), 120000))]);
+  const r = await Promise.race([H.twinCheck(() => ctx.newPage(), url, {}), new Promise((res) => setTimeout(() => res({ skipped: 'harness timeout 120s' }), 120000))]);
   console.log(id, Math.round((Date.now() - t) / 1000) + 's', JSON.stringify(r));
   await ctx.close().catch(() => {});
 }
