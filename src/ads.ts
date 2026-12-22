@@ -13,11 +13,10 @@ import { resolveSiteOrigins } from './sites';
 import { b64u, now, sha256, unb64 } from './util';
 
 /**
- * Whether the published Cookie Policy and Privacy Policy describe ad measurement. The Cookie Policy promises to update
- * the page before any optional cookie is used, so until this is true the feature stays off even with every key set.
- * Turn it on in the same change that publishes the new legal text (drafts: docs/ad-measurement-policy-draft.md).
+ * Whether the published Cookie Policy and Privacy Policy describe ad measurement (they do since 2026-12-22). While this is
+ * false the feature stays off even with every key set. Change it only together with the legal text (tests/ads.mjs checks).
  */
-export const AD_POLICY = { published: false };
+export const AD_POLICY = { published: true };
 
 const DAY = 86400_000;
 /** How long an ad click counts: Reddit's longest click window is 28 days, so nothing is kept longer than it is useful. */

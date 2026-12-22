@@ -857,13 +857,13 @@ test('jam promos: subsidy_extraction counts discounted sales only when the buyer
   assert.ok(codes(facts({ sales: many(4, { subsidy: 500, playS: 35, flags: ['same_domain'], at: T - 2 * DAY }) })).includes('subsidy_extraction'), 'linked low-play buyers fire');
 });
 
-test('jam prizes: linked_creators_threshold includes jam_prize credits in loadFacts', async () => {
+test('linked_creators_threshold adds up sale credits of linked creators in loadFacts', async () => {
   const env = await world(1);
   env.DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('maker2', 'm2@x.test', 'Maker2', '', 'user', 'active', 0)");
   // Shared payout recipient between maker and maker2
   env.DB.sql.exec("INSERT INTO payout_recipients (id, user_id, currency, type, country, holder, last4, verification_status, recipient_hash, created_at) VALUES ('rc_1', 'maker', 'GBP', 'sort_code', 'GB', 'M', '1111', 'passed', 'hash_shared', 0), ('rc_2', 'maker2', 'GBP', 'sort_code', 'GB', 'M', '1111', 'passed', 'hash_shared', 0)");
-  // Each creator is below £2,000 alone, but combined jam_prize credits (£1,500 + £1,500 = £3,000) exceed tier2_threshold_cents (£2,000)
-  env.DB.sql.exec("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('maker', 'jam_prize', 150000, 'aw_l1', 'Prize', 0, 0, 'gbp', 'jam_prize:aw_l1'), ('maker2', 'jam_prize', 150000, 'aw_l2', 'Prize', 0, 0, 'gbp', 'jam_prize:aw_l2')");
+  // Each creator is below £2,000 alone, but combined sale credits (£1,500 + £1,500 = £3,000) exceed tier2_threshold_cents (£2,000)
+  env.DB.sql.exec("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('maker', 'sale', 150000, 'pur_l1', 'Sale', 0, 0, 'gbp', 'sale:pur_l1'), ('maker2', 'sale', 150000, 'pur_l2', 'Sale', 0, 0, 'gbp', 'sale:pur_l2')");
   const f = await R.loadFacts(env, 'maker', T);
   assert.equal(f.earned.maker, 150000);
   assert.equal(f.earned.maker2, 150000);

@@ -633,7 +633,7 @@ test('Phase 1B commercial promos: voucher activation, promo_holds budget/reuse/e
   assert.equal(h.DB.sql.prepare('SELECT COUNT(*) AS n FROM promo_holds WHERE order_id = ?').get(pc.metadata.order_id).n, 0);
 });
 
-test('Phase 2 console earnings, zero vendor names, license-free cash claim/fallback, and dual-pool payout rejection of mixed', async () => {
+test('Phase 2 console earnings, zero vendor names, license-free cash claim/fallback, and a prize that never becomes withdrawable', async () => {
   const h = await createHarness();
   const nowMs = Date.now();
   await h.setSettings({
@@ -645,7 +645,6 @@ test('Phase 2 console earnings, zero vendor names, license-free cash claim/fallb
     new_creator_reserve_set: true,
     jam_cash_prizes_enabled: true,
     jam_commercial_promos_enabled: true,
-    wise_prize_purpose: 'CONTEST_PRIZE',
   });
 
   // Unlicensed winner (creator = 0!) with MFA enabled
@@ -665,11 +664,10 @@ test('Phase 2 console earnings, zero vendor names, license-free cash claim/fallb
   h.q("INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_pence, status, claim_due_at, created_at, updated_at) VALUES ('aw_open', 'j_cash', 'pr_grand', 'g_w1', 'u_winner', 'creator', 1, 'cash_gbp', 25000, 'awaiting_claim', ?, ?, ?)", nowMs + 30 * 86400_000, nowMs - 10 * 86400_000, nowMs - 10 * 86400_000);
   h.q("INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_pence, status, claim_due_at, created_at, updated_at) VALUES ('aw_closed', 'j_cash', 'pr_grand', 'g_w2', 'u_closed', 'creator', 2, 'cash_gbp', 25000, 'awaiting_claim', ?, ?, ?)", nowMs + 30 * 86400_000, nowMs - 10 * 86400_000, nowMs - 10 * 86400_000);
 
-  // Earnings view exposes pools, prize_min_cents, jam_awards, promos, and ZERO vendor names in string values
+  // Earnings view shows jam_awards and promos apart from the balance, and ZERO vendor names in string values
   const earnRes = await h.call('GET', '/console/earnings', { user: 'u_winner' });
   assert.equal(earnRes.status, 200);
-  assert.ok(earnRes.body.pools?.royalty && earnRes.body.pools?.prize);
-  assert.ok(earnRes.body.prize_min_cents >= 15000);
+  for (const k of ['pools', 'prize_gate', 'prize_min_cents']) assert.ok(!(k in earnRes.body), k);
   assert.equal(earnRes.body.jam_cash_prizes_enabled, true);
   assert.equal(earnRes.body.jam_commercial_promos_enabled, true);
   assert.equal(earnRes.body.jam_awards.length, 1);
@@ -701,31 +699,17 @@ test('Phase 2 console earnings, zero vendor names, license-free cash claim/fallb
     body: { rules_accepted: true, age_18_confirmed: true },
   });
   assert.equal(claimOk.status, 200);
-  assert.equal(claimOk.body.status, 'fulfilled');
+  assert.equal(claimOk.body.status, 'checking');
   assert.equal(claimOk.body.award_id, 'aw_open');
 
-  // Make ledger entry cleared so prize pool withdrawal can be requested
-  h.q("UPDATE creator_ledger SET available_at = 0 WHERE user_id = 'u_winner'");
-
-  // POST /console/payouts rejects 'mixed' with 400 payout_kind_invalid
-  const mixedRes = await h.call('POST', '/console/payouts', {
-    user: 'u_winner',
-    cookie: freshCookie,
-    body: { amount_pence: 25000, payout_kind: 'mixed' },
-  });
-  assert.equal(mixedRes.status, 400);
-  assert.equal(mixedRes.body.code, 'payout_kind_invalid');
-
-  // POST /console/payouts with payout_kind: 'prize' succeeds!
-  const prizePayout = await h.call('POST', '/console/payouts', {
-    user: 'u_winner',
-    cookie: freshCookie,
-    body: { amount_pence: 25000, payout_kind: 'prize', award_id: 'aw_open' },
-  });
-  assert.equal(prizePayout.status, 200);
-  assert.equal(prizePayout.body.ok, true);
-  const poRow = h.DB.sql.prepare("SELECT payout_kind, award_id, amount_pence FROM payouts WHERE user_id = 'u_winner'").get();
-  assert.deepEqual({ ...poRow }, { payout_kind: 'prize', award_id: 'aw_open', amount_pence: 25000 });
+  // The prize is nowhere near the balance: nothing in the ledger, and asking to withdraw it is refused
+  assert.equal(h.DB.sql.prepare("SELECT COUNT(*) AS n FROM creator_ledger WHERE user_id = 'u_winner'").get().n, 0);
+  const after = await h.call('GET', '/console/earnings', { user: 'u_winner' });
+  assert.equal(after.body.balance.total, 0);
+  assert.equal(after.body.balance.available, 0);
+  const prizePayout = await h.call('POST', '/console/payouts', { user: 'u_winner', cookie: freshCookie, body: { amount_pence: 25000, payout_kind: 'prize', award_id: 'aw_open' } });
+  assert.ok(prizePayout.status >= 400, 'no withdrawal without royalties');
+  assert.equal(h.DB.sql.prepare("SELECT COUNT(*) AS n FROM payouts WHERE user_id = 'u_winner'").get().n, 0);
 
   // Closed-country winner converts cash award to fallback non-cash package without license. Since review 2026-12-19
   // C1 the switch takes the country from the payout details, needs fresh two-step verification and the rules + 18+ ticks.
@@ -759,15 +743,17 @@ test('Admin official jam CRUD, prizes, judges, jury scores/rankings, disqualify,
   const adminCookie = h.addSession('u_admin', 'adm_tok', { site: 'admin', mfaAt: nowMs, confirmedAt: nowMs });
   const aCall = (method, path, body) => h.call(method, path, { user: 'u_admin', site: 'admin', cookie: adminCookie, body });
 
-  // 1) Admin settings supports jam_commercial_promos_enabled, jam_cash_prizes_enabled, wise_prize_purpose
+  // 1) Admin settings supports jam_commercial_promos_enabled, jam_cash_prizes_enabled and the prize settings
   const putSet = await aCall('PUT', '/admin/settings', {
     jam_commercial_promos_enabled: true,
     jam_cash_prizes_enabled: true,
-    wise_prize_purpose: 'OFFICIAL_SKILL_CONTEST',
+    jam_prize_withholding: 'not_us_source',
+    jam_prize_claim_days: 10,
   });
   assert.equal(putSet.status, 200);
   assert.equal(putSet.body.values.jam_cash_prizes_enabled, true);
-  assert.equal(putSet.body.values.wise_prize_purpose, 'OFFICIAL_SKILL_CONTEST');
+  assert.equal(putSet.body.values.jam_prize_withholding, 'not_us_source');
+  assert.equal((await aCall('PUT', '/admin/settings', { jam_prize_withholding: 'maybe' })).status, 400);
 
   // 2) Create official jury jam via POST /admin/jams
   const created = await aCall('POST', '/admin/jams', {

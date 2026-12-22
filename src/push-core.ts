@@ -106,6 +106,8 @@ const TEXT: Record<string, Record<Lang, string>> = {
   jamAwardWon: { en: 'You won an award in {jam}', zh: '你在「{jam}」中获得了奖励', 'zh-TW': '你在「{jam}」中獲得了獎勵', ja: '「{jam}」で賞を獲得しました', ko: '「{jam}」에서 상을 받았습니다', es: 'Has ganado un premio en {jam}' },
   jamPrizeClaimReady: { en: 'Your prize from {jam} is ready to claim', zh: '你在「{jam}」的奖品已可领取', 'zh-TW': '你在「{jam}」的獎品已可領取', ja: '「{jam}」の賞品を受け取る準備ができました', ko: '「{jam}」 상금을 수령할 준비가 되었습니다', es: 'Tu premio de {jam} está listo para reclamar' },
   jamPrizeClaimBody: { en: 'Open Earnings to confirm your details and claim your prize at no cost.', zh: '前往「收益与结算」免费确认信息并领取奖品。', 'zh-TW': '前往「收益與結算」免費確認資訊並領取獎品。', ja: '収益ページで詳細を確認し、無料で賞品を受け取ってください。', ko: '수익 페이지에서 정보를 확인하고 무료로 상금을 수령하세요.', es: 'Abre Ingresos para confirmar tus datos y reclamar tu premio sin coste.' },
+  jamPrizePaid: { en: 'Your prize from {jam} is on its way', zh: '你在「{jam}」的奖金已汇出', 'zh-TW': '你在「{jam}」的獎金已匯出', ja: '「{jam}」の賞金を送金しました', ko: '「{jam}」 상금을 보냈습니다', es: 'Hemos enviado tu premio de {jam}' },
+  jamPrizePaidBody: { en: 'Open Earnings to see the details.', zh: '前往「收益与结算」查看详情。', 'zh-TW': '前往「收益與結算」查看詳情。', ja: '詳細は収益ページで確認できます。', ko: '수익 페이지에서 자세한 내용을 확인하세요.', es: 'Abre Ingresos para ver los detalles.' },
   test: { en: 'Notifications are on', zh: '通知已开启', 'zh-TW': '通知已開啟', ja: '通知がオンになりました', ko: '알림이 켜졌습니다', es: 'Las notificaciones están activadas' },
   testBody: { en: 'HearthCade will tell you here when friends write or invite you.', zh: '好友给你发消息或邀请你时，HearthCade 会在这里通知你。', 'zh-TW': '好友傳訊息或邀請你時，HearthCade 會在這裡通知你。', ja: 'フレンドからのメッセージや招待をここでお知らせします。', ko: '친구가 메시지를 보내거나 초대하면 여기에서 알려 드립니다.', es: 'HearthCade te avisará aquí cuando tus amigos te escriban o te inviten.' },
 };
@@ -185,6 +187,11 @@ export function noteFor(ev: Record<string, any>, lang: Lang): Note | null {
         url: '/console/earnings',
         tag: 'jam_prize_claim_ready:' + (ev.award?.id || ev.award_id || slug || title),
       };
+    }
+    case 'jam_prize_paid': {
+      const { title } = jamRef(ev, lang);
+      if (!title) return null;
+      return { kind: 'creators', title: fill(TEXT.jamPrizePaid[lang], { jam: title }), body: TEXT.jamPrizePaidBody[lang], url: '/console/earnings', tag: 'jam_prize_paid:' + (ev.award?.id || ev.award_id || title) };
     }
     case 'message': {
       if (!ev.from || !ev.msg) return null;

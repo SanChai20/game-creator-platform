@@ -28,7 +28,7 @@ import { addDays, dayOf, now, parseJson, rid } from '../util';
 import { currentPicks, JOBS } from '../rankings';
 import { requireConfirmed } from './api';
 import { alertsFor, attention, markRead } from '../admin-inbox';
-import { isCategory, markRemoved, takedownGame, takeOffline, VIOLATIONS } from '../takedown';
+import { isCategory, markRemoved, takedownGame, takeOffline, undoTakedown, VIOLATIONS, withdrawWrongFinding } from '../takedown';
 import { grantLicense, isPlan, revokeLicense } from '../license';
 import { revokeWorkbenchGrants } from '../norulo';
 import { RULES, RULESET, gameKindReview, contentReviewWhy, gateView, recordGate, releaseGate, unwaive, waive } from '../release-gate';
@@ -47,12 +47,12 @@ import { CollectionError, moderate as moderateList } from '../collections.js';
 import { adminList as copyrightList, decide as copyrightDecide, receiveNotice, type NoticeAction } from '../copyright';
 import { holdGameEarnings, riskAction, riskCase, riskMetrics, riskQueue } from '../risk-admin';
 import { evaluateCreator, hideOwnerGamesStmt, logRisk, unhideOwnerGamesStmt } from '../risk';
-import { withdrawFinding } from '../risk-penalty';
 import { recordSecurity, unlockPayouts } from '../safety';
 import { adminSensitive } from '../admin-confirm';
 import { JamError, frozenSnapshotOf, hostJam, jamReportsOf, prizesOf, publicView, updateJam } from '../jams.js';
 import { queueTranslations as jamQueue, translateJam } from '../jam-i18n.js';
-import { createJamPrize, freezeJamResults, holdSingleJamAward, reinstateJamAward, revokePassOnWithdraw, revokeSingleJamAward, type CreateJamPrizeInput } from '../jam-prizes';
+import { createJamPrize, endCashClaim, extendCashClaim, freezeJamResults, holdSingleJamAward, passPrizeOn, runnersUp, reinstateJamAward, revokePassOnWithdraw, revokeSingleJamAward, type CreateJamPrizeInput } from '../jam-prizes';
+import { markPrizePaid, prizeCsv, prizeQueue, releasePrizePayment, returnPrizePayment, startPrizePayment } from '../prize-payments';
 
 export const admin = new Hono<{ Bindings: Env; Variables: AppVariables }>();
 // Every admin change is on record (audit M7): who, what, the request and how it ended, in admin_log (GET /admin/log).
@@ -333,7 +333,7 @@ admin.get('/games', async (c) => {
   const q = (c.req.query('q') || '').trim(), like = '%' + q.replace(/[\\%_]/g, '\\$&') + '%', since = addDays(dayOf(now()), -6);
   const pg = parsePage((k) => c.req.query(k), ADMIN_PAGE, ADMIN_PAGE);
   const rows = await c.env.DB.prepare(
-    `SELECT p.id, p.slug, p.title, p.status, p.shelf, p.hidden_at, p.hidden_reason, p.featured, p.price_cents, p.sales, p.plays, p.seconds, p.rating_sum, p.rating_count, p.live_version, p.preview_version, p.created_at, p.published_at, p.removed_reason, p.cover_key, p.storage_bytes, p.takedown_finding, p.takedown_finding_ref,
+    `SELECT p.id, p.slug, p.title, p.status, p.shelf, p.hidden_at, p.hidden_reason, p.featured, p.price_cents, p.sales, p.plays, p.seconds, p.rating_sum, p.rating_count, p.live_version, p.preview_version, p.created_at, p.published_at, p.removed_reason, p.cover_key, p.storage_bytes, p.takedown_category, p.takedown_finding, p.takedown_finding_ref,
        (SELECT COALESCE(SUM(size), 0) FROM files f WHERE f.project_id = p.id) AS used_bytes,
        u.name AS author, u.email AS author_email,
        (SELECT COALESCE(SUM(plays), 0) FROM game_daily d WHERE d.project_id = p.id AND d.day >= ?3) AS plays7,
@@ -376,26 +376,34 @@ admin.patch('/games/:id', async (c) => {
   }
   // storage: a number of MB for this game, or null for the platform default
   if (b.storage_mb !== undefined) await setGameStorage(c.env, p, b.storage_mb === null || b.storage_mb === '' ? null : Math.round(Number(b.storage_mb) * MB), 'admin');
-  if (b.action === 'restore' && p.status === 'removed') {
-    // "The risk finding was wrong" (owner decision, sanchai 2026-12-21): the finding behind the takedown is withdrawn
-    // first, so the held earnings are released in full with no penalty part (src/risk-penalty.ts). A normal restore
-    // releases them less the penalty part, held for its 30-day appeal window.
+  if (b.action === 'restore') {
+    // "The risk finding was wrong" (owner decision, sanchai 2026-12-21): the finding behind the takedown is withdrawn and
+    // the takedown undone, so the held earnings are released in full with no penalty part (src/takedown.ts
+    // withdrawWrongFinding). A normal restore releases them less the penalty part, held for its 30-day appeal window.
     const wrong = b.finding_wrong === true, me = requireAdmin(c as any);
-    if (wrong) {
-      const ref = (await c.env.DB.prepare('SELECT takedown_finding_ref FROM projects WHERE id = ?').bind(p.id).first<{ takedown_finding_ref: string | null }>())?.takedown_finding_ref;
-      const note = String(b.reason || '').trim();
-      if (!ref) throw bad('This game was not taken down after a risk finding.');
-      if (note.length < 3) throw bad('Write a note: why this decision (it goes in the case record).');
-      const out = await withdrawFinding(c.env, me.id, p.owner_id, ref, `game restored: ${note}`);
-      await logRisk(c.env, p.owner_id, me.id, 'withdraw_finding', { note, ...out, finding_ref: ref, game: p.id });
+    const down = (await c.env.DB.prepare('SELECT takedown_category, takedown_finding_ref FROM projects WHERE id = ?').bind(p.id).first<{ takedown_category: string | null; takedown_finding_ref: string | null }>()) ?? { takedown_category: null, takedown_finding_ref: null };
+    const ref = down.takedown_finding_ref, note = String(b.reason || '').trim();
+    if (wrong && !ref) throw bad('This game was not taken down after a risk finding.');
+    if (wrong && note.length < 3) throw bad('Write a note: why this decision (it goes in the case record).');
+    // a state a restore does nothing for says so (review 2026-12-22: it answered ok and changed nothing)
+    if (p.status !== 'removed' && !wrong) {
+      if (p.status !== 'offline' || !down.takedown_category) throw new AppError(409, 'This game is not removed or taken down, so there is nothing to restore.', 'conflict');
+      if (ref) throw new AppError(409, 'The risk finding stands, so this game comes back when its creator publishes a fixed, newer version. If the finding was wrong, restore it as wrong.', 'conflict');
     }
-    await c.env.DB.prepare("UPDATE projects SET status = ?, removed_reason = NULL, deleted_at = NULL, removal_refunds = 0, removal_refund_since = NULL, owners_only = 0 WHERE id = ?").bind(p.live_version ? 'offline' : 'draft', p.id).run();
-    // a restore withdraws a violation takedown too: its window and its holds on the game's earnings go with it (review
-    // 2026-12-19 B1: they stayed, and every earlier sale was frozen for good)
-    await liftTakedown(c.env, p.id);
-    if (wrong) await evaluateCreator(c.env, await getSettings(c.env), p.owner_id, 'admin withdraw_finding');
+    if (wrong) {
+      const { game, ...out } = await withdrawWrongFinding(c.env, me.id, p.owner_id, ref!, `game restored: ${note}`, now(), false);
+      await logRisk(c.env, p.owner_id, me.id, 'withdraw_finding', { note, ...out, undone: game, finding_ref: ref, game: p.id });
+      await evaluateCreator(c.env, await getSettings(c.env), p.owner_id, 'admin withdraw_finding');
+    } else if (!ref) await undoTakedown(c.env, p.id);   // a direct takedown the admin takes back
+    // a game removed for another reason, or restored although its risk finding stands
+    if (p.status === 'removed') {
+      await c.env.DB.prepare("UPDATE projects SET status = ?, removed_reason = NULL, deleted_at = NULL, removal_refunds = 0, removal_refund_since = NULL, owners_only = 0 WHERE id = ? AND status = 'removed'").bind(p.live_version ? 'offline' : 'draft', p.id).run();
+      // a restore withdraws a violation takedown too: its window and its holds on the game's earnings go with it (review
+      // 2026-12-19 B1: they stayed, and every earlier sale was frozen for good)
+      await liftTakedown(c.env, p.id);
+    }
     // lifting a removal undoes a platform decision: it stays on record with who did it (review 2026-12-20)
-    await logEvent(c.env, p.id, 'restored', `Removal lifted by a platform admin${wrong ? ' (the risk finding was wrong)' : ''}${b.reason ? `: ${String(b.reason).slice(0, 280)}` : ''}${p.removed_reason ? ` (was removed: ${p.removed_reason})` : ''}`.slice(0, 300), null, 'admin:' + me.id);
+    await logEvent(c.env, p.id, 'restored', `${p.status === 'removed' ? 'Removal' : 'Takedown'} lifted by a platform admin${wrong ? ' (the risk finding was wrong)' : ''}${b.reason ? `: ${String(b.reason).slice(0, 280)}` : ''}${p.removed_reason ? ` (was removed: ${p.removed_reason})` : ''}`.slice(0, 300), null, 'admin:' + me.id);
   }
   return c.json({ ok: true });
 });
@@ -1320,6 +1328,29 @@ admin.post('/jam-awards/:id/action', async (c) => {
     return c.json({ ok: true, result: await holdSingleJamAward(c.env, awardId, String(b.reason || ''), t) });
   }
   return c.json({ ok: true, result: await revokeSingleJamAward(c.env, awardId, String(b.reason || 'admin_revoked'), t) });
+});
+
+// Cash prizes (src/prize-payments.ts): an admin sends the money from the business account, outside the site, and records
+// it here. Nothing below moves money or touches a creator's balance.
+admin.get('/prizes', async (c) => c.json({ prizes: await prizeQueue(c.env, { open: c.req.query('open') === '1' }) }));
+admin.get('/prizes/export', async (c) => {
+  const year = Number(c.req.query('year')), csv = await prizeCsv(c.env, year);
+  return new Response('\ufeff' + csv, { headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="prizes-${year}.csv"`, 'cache-control': 'private, no-store' } });
+});
+admin.get('/prizes/:id/runners-up', async (c) => c.json({ entries: await runnersUp(c.env, c.req.param('id')) }));
+admin.post('/prizes/:id/:step{pay|extend|end|pass}', async (c) => {
+  const me = requireAdmin(c as any), id = c.req.param('id'), b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+  switch (c.req.param('step')) {
+    case 'pay': return c.json({ ok: true, payment: await startPrizePayment(c.env, me.id, id, b) });
+    case 'extend': return c.json({ ok: true, ...(await extendCashClaim(c.env, id, Number(b.days))) });
+    case 'end': return c.json({ ok: true, ...(await endCashClaim(c.env, id)) });
+    default: return c.json({ ok: true, ...(await passPrizeOn(c.env, id, b.project_id ? String(b.project_id) : null)) });
+  }
+});
+admin.post('/prize-payments/:id/:step{paid|release|returned}', async (c) => {
+  const me = requireAdmin(c as any), id = c.req.param('id'), b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+  const act = { paid: markPrizePaid, release: releasePrizePayment, returned: returnPrizePayment }[c.req.param('step') as 'paid' | 'release' | 'returned'];
+  return c.json({ ok: true, payment: await act(c.env, me.id, id, b) });
 });
 
 admin.get('/jams/:id/reports', async (c) => {

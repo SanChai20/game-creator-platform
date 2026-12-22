@@ -16,6 +16,9 @@
 //   action, or restoring the game as "the risk finding was wrong"), releases every held part in full and gives back a
 //   part already booked (a 'risk_penalty_reversed' line and its journal entry). The finding no longer sets a finding
 //   level or counts as a prior finding.
+// - A booked part follows what is left of the sale (review 2026-12-22, finding 3): every later refund, failed refund,
+//   dispute and dispute outcome recomputes it in its own batch (penaltyAdjustStmts, src/earnings.ts), and the difference
+//   is a ledger line and journal entry of its own. No penalty stands on a refunded or charged-back amount.
 import { AppError, type Env } from './env';
 import { journal, normalizeCountry } from './earnings';
 import { logRisk, businessHours, type RiskSettings } from './risk';
@@ -42,6 +45,36 @@ export const PENALTY_HELD = (owner: string) => `(SELECT COALESCE(SUM(ph.held_pen
 export const PENALTY_HELD_BY_PROJECT = (one: boolean) => `SELECT ph.project_id AS pid, COALESCE(SUM(ph.held_pence), 0) AS n FROM risk_penalty_holds ph
   WHERE ph.owner_id = ?1 AND ph.status = 'held'${one ? ' AND ph.project_id = ?2' : ''} GROUP BY ph.project_id`;
 
+/** The ledger kinds of a penalty. A sale's share is every other line on it (src/earnings.ts takes back only that). */
+export const PENALTY_KINDS = "'risk_penalty', 'risk_penalty_reversed'";
+
+/**
+ * Statements that bring a sale's booked penalty in line with what is left of its share, for the end of any batch that
+ * changes that share: booked, floor(share left beyond what was withdrawn × rate / 100), never more than the part that was
+ * held; withdrawn, nothing. The difference is worked out by the database from the lines on the sale at that moment and
+ * written as one ledger line and its journal entry, so a batch that changed nothing, or one run twice, writes nothing.
+ * `kind` names the event (penaltyAdjusted, or risk_penalty_reversed once per sale).
+ */
+export function penaltyAdjustStmts(env: Env, saleId: string, kind: string, at: number, note = 'Risk penalty adjusted to what is left of the sale'): D1PreparedStatement[] {
+  const key = `${kind}:${saleId}`;
+  const lines = (what: string) => `(SELECT COALESCE(SUM(l.amount_cents), 0) FROM creator_ledger l WHERE l.ref = h.purchase_id AND l.user_id = h.owner_id AND l.currency = ?4 AND l.kind ${what} (${PENALTY_KINDS}))`;
+  return [
+    env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key, buyer_country)
+        SELECT owner_id, CASE WHEN d > 0 THEN 'risk_penalty_reversed' ELSE 'risk_penalty' END, d, purchase_id, ?3, ?2, ?2, ?4, ?5, (SELECT MIN(c.buyer_country) FROM creator_ledger c WHERE c.ref = ?1 AND c.kind IN (${PENALTY_KINDS}))
+        FROM (SELECT h.owner_id, h.purchase_id, -${lines('IN')} - CASE WHEN h.status = 'booked' THEN MIN(h.held_pence, MAX(0, ${lines('NOT IN')} - h.free_pence) * h.pct / 100) ELSE 0 END AS d
+          FROM risk_penalty_holds h WHERE h.purchase_id = ?1 AND h.status IN ('booked', 'reversed')) WHERE d != 0`)
+      .bind(saleId, at, note, CURRENCY, key),
+    ...([['creator_payable', -1], ['platform_penalty', 1]] as const).map(([account, sign]) => env.DB.prepare(`INSERT OR IGNORE INTO finance_journal (entry, ref, kind, account, amount, currency, evidence, created_at)
+        SELECT ?2, ?1, ?3, ?4, ?5 * amount_cents, currency, note, created_at FROM creator_ledger WHERE event_key = ?6`).bind(saleId, `${saleId}:${kind}`, kind, account, sign, key)),
+    env.DB.prepare(`UPDATE risk_penalty_holds SET booked_pence = -(SELECT COALESCE(SUM(l.amount_cents), 0) FROM creator_ledger l WHERE l.ref = ?1 AND l.kind IN (${PENALTY_KINDS})) WHERE purchase_id = ?1 AND status = 'booked' AND EXISTS (SELECT 1 FROM creator_ledger WHERE event_key = ?2)`).bind(saleId, key),
+  ];
+}
+
+/** The event name of an adjustment that follows the change `tok` of a sale. */
+export const penaltyAdjusted = (tok: string) => `risk_penalty_adjusted:${tok}`;
+/** How many statements penaltyAdjustStmts returns. */
+const PENALTY_ADJUSTS = 4;
+
 /** SQL (hold alias h): no open appeal about its finding, and the finding was not withdrawn. */
 const BOOKABLE = `NOT EXISTS (SELECT 1 FROM risk_appeals a WHERE a.finding_ref = h.finding_ref AND a.status = 'open')
   AND NOT EXISTS (SELECT 1 FROM risk_findings f WHERE f.id = h.finding_ref AND f.withdrawn_at IS NOT NULL)`;
@@ -51,7 +84,7 @@ type Hold = { purchase_id: string; owner_id: string; project_id: string | null; 
 /** Books one held penalty part, once. Only what is left of the released share is charged: a sale refunded or charged
  *  back since its release carries no penalty for that part (the rest of the held part is released). */
 async function bookOne(env: Env, h: Hold, why: string, at: number): Promise<boolean> {
-  const p = await env.DB.prepare(`SELECT x.buyer_country, (SELECT COALESCE(SUM(l.amount_cents), 0) FROM creator_ledger l WHERE l.ref = x.id AND l.user_id = ?2 AND l.currency = '${CURRENCY}' AND l.kind NOT IN ('risk_penalty', 'risk_penalty_reversed')) AS share
+  const p = await env.DB.prepare(`SELECT x.buyer_country, (SELECT COALESCE(SUM(l.amount_cents), 0) FROM creator_ledger l WHERE l.ref = x.id AND l.user_id = ?2 AND l.currency = '${CURRENCY}' AND l.kind NOT IN (${PENALTY_KINDS})) AS share
       FROM purchases x WHERE x.id = ?1`).bind(h.purchase_id, h.owner_id).first<{ buyer_country: string | null; share: number }>();
   const amount = Math.min(h.held_pence, penaltyOf(Math.max(0, (p?.share ?? 0) - h.free_pence), h.pct));
   // written only while the part is still held, no appeal about its finding is open, and the finding stands (the same
@@ -66,8 +99,10 @@ async function bookOne(env: Env, h: Hold, why: string, at: number): Promise<bool
     ] : []),
     env.DB.prepare(`UPDATE risk_penalty_holds SET status = ?, booked_pence = ?, decided_at = ?, note = ? WHERE purchase_id = ? AND status = 'held' AND ${BOOKABLE.replace(/h\.finding_ref/g, 'risk_penalty_holds.finding_ref')}`)
       .bind(amount > 0 ? 'booked' : 'released', amount, at, (amount > 0 ? why : `${why}; nothing left to charge (refunded or charged back)`).slice(0, 300), h.purchase_id),
+    // a refund or dispute that landed between the read and this batch: the part just booked follows it
+    ...penaltyAdjustStmts(env, h.purchase_id, penaltyAdjusted(crypto.randomUUID()), at),
   ]);
-  return !!res[res.length - 1].meta.changes;
+  return !!res[res.length - PENALTY_ADJUSTS - 1].meta.changes;
 }
 
 /**
@@ -93,18 +128,12 @@ async function releaseFindingPenalties(env: Env, ref: string, why: string, at: n
   let n = (await env.DB.prepare("UPDATE risk_penalty_holds SET status = 'released', decided_at = ?, note = ? WHERE finding_ref = ? AND status = 'held'").bind(at, why.slice(0, 300), ref).run()).meta.changes || 0;
   const booked = (await env.DB.prepare("SELECT * FROM risk_penalty_holds WHERE finding_ref = ? AND status = 'booked'").bind(ref).all<Hold>()).results;
   for (const h of booked) {
-    const amount = Math.max(0, h.booked_pence || 0);
-    const sql = "EXISTS (SELECT 1 FROM risk_penalty_holds WHERE purchase_id = ? AND status = 'booked')", guard = { sql, args: [h.purchase_id] };
-    const c = await env.DB.prepare('SELECT buyer_country FROM purchases WHERE id = ?').bind(h.purchase_id).first<{ buyer_country: string | null }>();
+    // what is still charged goes back, not what was first booked: a refund since then already gave part of it back
     const res = await env.DB.batch([
-      ...(amount > 0 ? [
-        env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key, buyer_country) SELECT ?, 'risk_penalty_reversed', ?, ?, ?, ?, ?, ?, ?, ? WHERE ${sql}`)
-          .bind(h.owner_id, amount, h.purchase_id, 'Risk penalty given back: the risk finding was withdrawn', at, at, CURRENCY, `risk_penalty_reversed:${h.purchase_id}`, normalizeCountry(c?.buyer_country), h.purchase_id),
-        ...journal(env, h.purchase_id, 'risk_penalty_reversed', [['platform_penalty', amount], ['creator_payable', -amount]], { guard, at, evidence: `finding ${ref} withdrawn: ${why}`.slice(0, 400) }),
-      ] : []),
       env.DB.prepare("UPDATE risk_penalty_holds SET status = 'reversed', decided_at = ?, note = ? WHERE purchase_id = ? AND status = 'booked'").bind(at, why.slice(0, 300), h.purchase_id),
+      ...penaltyAdjustStmts(env, h.purchase_id, 'risk_penalty_reversed', at, 'Risk penalty given back: the risk finding was withdrawn'),
     ]);
-    if (res[res.length - 1].meta.changes) n++;
+    if (res[0].meta.changes) n++;
   }
   return n;
 }
@@ -114,6 +143,7 @@ async function releaseFindingPenalties(env: Env, ref: string, why: string, at: n
  * restored because the finding was wrong): no penalty is taken for it, its held parts are paid, a part already booked is
  * given back, sales its takedown still holds will be released in full, and it no longer sets a finding level or counts
  * as a prior finding (src/risk-admin.ts confirmFinding). A suspension or ban the finding caused is not undone here.
+ * Called through src/takedown.ts withdrawWrongFinding, which also undoes the takedown the finding caused.
  * Sent again, it finishes what an earlier call left. Returns what changed.
  */
 export async function withdrawFinding(env: Env, by: string, creatorId: string, ref: string, note: string, at = now()): Promise<{ finding: string; released: number; level: number | null }> {

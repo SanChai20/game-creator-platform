@@ -300,7 +300,7 @@ function Decisions({ data, busy, noNote, run }: { data: any; busy: string; noNot
       {findings.length > 0 && (
         <div className="surface ap-panel hc-col" style={{ gap: 10 }}>
           <b>{t('Confirmed findings', '已确认的认定')}</b>
-          <p className="hc-small hc-mute">{t('Withdraw a finding that was wrong: no penalty is taken for it, its held part is paid, a booked one is given back, and it no longer counts against the creator.', '撤销错误的认定：不因其扣罚金，暂扣部分全额支付，已扣的罚金退回，且不再对创作者产生不利影响。')}</p>
+          <p className="hc-small hc-mute">{t('Withdraw a finding that was wrong: no penalty is taken for it, its held part is paid, a booked one is given back, and it no longer counts against the creator. The takedown it caused is undone too: refunds stop, its Game Jam prizes come back, and the creator can put the game back online. Buyers already refunded stay refunded.', '撤销错误的认定：不因其扣罚金，暂扣部分全额支付，已扣的罚金退回，且不再对创作者产生不利影响。由它引起的下架也一并撤销：停止退款，恢复 Game Jam 奖项，创作者可以重新上线游戏。已退款的买家不受影响。')}</p>
           <Table dense>
             <thead><tr><th>{t('When', '时间')}</th><th>{t('Finding', '认定类型')}</th><th>{t('Game', '游戏')}</th><th className="n">{t('Penalty rate', '罚金比例')}</th><th className="n">{t('Held', '暂扣')}</th><th className="n">{t('Booked', '已扣')}</th><th /></tr></thead>
             <tbody>{findings.map((f) => (

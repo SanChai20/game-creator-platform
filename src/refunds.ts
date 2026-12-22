@@ -917,6 +917,9 @@ async function removalRefundsRun(env: Env, pay: RefundPay, max: number, origin?:
     const rows = (await env.DB.prepare(`SELECT p.id, p.refund_job_attempts AS attempts FROM purchases p WHERE p.project_id = ?3 AND ${due} AND (p.refund_job_retry_at IS NULL OR p.refund_job_retry_at <= ?1) ORDER BY p.refund_job_retry_at IS NOT NULL, p.refund_job_retry_at LIMIT ?4`)
       .bind(t, REFUND_JOB_TRIES, g.id, max - n).all<{ id: string; attempts: number }>()).results;
     for (const r of rows) {
+      // the takedown can be undone while this run works through its sales (review 2026-12-22): asked again before each
+      const still = await env.DB.prepare(`SELECT 1 FROM purchases p JOIN projects g ON g.id = p.project_id AND g.removal_refunds = 1 WHERE p.id = ?1 AND ${due}`).bind(r.id, REFUND_JOB_TRIES).first();
+      if (!still) continue;
       try {
         await adminRefund(env, s, 'removal', r.id, pay, origin, { deferCreatorNotice: true });
         n++;

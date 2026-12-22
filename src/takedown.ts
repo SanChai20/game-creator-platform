@@ -9,8 +9,9 @@
 import { type Env, type Project } from './env';
 import { undeployGame } from './deploy';
 import { logEvent } from './projects';
-import { journal } from './earnings';
-import { clawbackProjectJamAwards, holdProjectJamAwards } from './jam-prizes';
+import { journal, liftTakedown } from './earnings';
+import { clawbackProjectJamAwards, holdProjectJamAwards, reinstateTakedownAwards } from './jam-prizes';
+import { withdrawFinding } from './risk-penalty';
 import { CURRENCY } from './money';
 import { now } from './util';
 import { bumpDisposition, endGameSessions } from './disposition';
@@ -47,6 +48,10 @@ const DAY = 86400000;
  *  takedown months later refunded every sale since 60 days before the first). */
 const SINCE = 'CASE WHEN removal_refunds = 1 THEN MIN(COALESCE(removal_refund_since, ?3), ?3) ELSE ?3 END';
 
+/** SQL (projects): this takedown replaces one that stands on the same version (its category was corrected), so the
+ *  version blocked before either of them is kept. */
+const SAME_VERSION = "(status = 'offline' AND takedown_category IS NOT NULL AND violation_version = live_version)";
+
 /**
  * Takes a game offline: off the store and no longer sold. A game that players have bought stays playable by them
  * (a creator may stop selling a game, but buyers keep what they paid for), so its live Worker stays and only owners can
@@ -82,9 +87,16 @@ export async function takedownGame(env: Env, p: Project, category: Category, rea
   if (v.severity === 'minor') {
     // An earlier refunding takedown keeps its category and time: they bound its refund window, and moving takedown_at to
     // now let the old refund job refund the buyers of the fixed version (retest 2026-12-14).
+    // Its finding is kept as that of a refunding takedown is, so it can be withdrawn as wrong; undoing the earlier
+    // takedown leaves this one's version blocked (takedown_prev_violation).
+    const running = "removal_refunds = 1 AND takedown_category IS NOT NULL AND takedown_category != 'minor'";
     await env.DB.prepare(`UPDATE projects SET violation_version = MAX(COALESCE(violation_version, 0), COALESCE(live_version, 0)),
-        takedown_category = CASE WHEN removal_refunds = 1 AND takedown_category IS NOT NULL AND takedown_category != 'minor' THEN takedown_category ELSE ? END,
-        takedown_at = CASE WHEN removal_refunds = 1 AND takedown_category IS NOT NULL AND takedown_category != 'minor' THEN takedown_at ELSE ? END WHERE id = ?`).bind(category, at, p.id).run();
+        takedown_prev_violation = CASE WHEN ${running} THEN MAX(COALESCE(violation_version, 0), COALESCE(live_version, 0)) WHEN ${SAME_VERSION} THEN takedown_prev_violation ELSE violation_version END,
+        takedown_finding = CASE WHEN ${running} THEN takedown_finding ELSE ?4 END,
+        takedown_finding_ref = CASE WHEN ${running} THEN takedown_finding_ref ELSE ?5 END,
+        takedown_penalty_pct = CASE WHEN ${running} THEN takedown_penalty_pct ELSE ?6 END,
+        takedown_category = CASE WHEN ${running} THEN takedown_category ELSE ?1 END,
+        takedown_at = CASE WHEN ${running} THEN takedown_at ELSE ?2 END WHERE id = ?3`).bind(category, at, p.id, fName, fRef, fPct).run();
     if (p.status === 'live') await takeOffline(env, p, actor, `Taken offline until fixed (${why})`.slice(0, 300));
     else await logEvent(env, p.id, 'offline', `Held offline until fixed (${why})`.slice(0, 300), p.live_version, actor);
     return { category, severity: v.severity, refunded_from: null as number | null, held: 0, removed: false };
@@ -100,13 +112,13 @@ export async function takedownGame(env: Env, p: Project, category: Category, rea
   } else {
     // buyer_harm: the version that harmed buyers goes; a fixed, newer version may come back. Buyers older than the
     // window keep playing meanwhile.
-    await env.DB.prepare(`UPDATE projects SET violation_version = MAX(COALESCE(violation_version, 0), COALESCE(live_version, 0)), removal_refunds = ?2, removal_refund_since = ${SINCE}, takedown_category = ?4, takedown_at = ?5, takedown_held_at = NULL, takedown_finding = ?7, takedown_finding_ref = ?8, takedown_penalty_pct = ?9 WHERE id = ?6`)
+    await env.DB.prepare(`UPDATE projects SET violation_version = MAX(COALESCE(violation_version, 0), COALESCE(live_version, 0)), takedown_prev_violation = CASE WHEN ${SAME_VERSION} THEN takedown_prev_violation ELSE violation_version END, removal_refunds = ?2, removal_refund_since = ${SINCE}, takedown_category = ?4, takedown_at = ?5, takedown_held_at = NULL, takedown_finding = ?7, takedown_finding_ref = ?8, takedown_penalty_pct = ?9 WHERE id = ?6`)
       .bind(null, refund, since, category, at, p.id, fName, fRef, fPct).run();
     if (p.status === 'live') await takeOffline(env, p, actor, `Taken offline until fixed (${why})`.slice(0, 300));
   }
   const effectiveSince = (await env.DB.prepare('SELECT removal_refund_since FROM projects WHERE id = ?').bind(p.id).first<{ removal_refund_since: number | null }>())?.removal_refund_since ?? since;
-  // Until the hold has run, the game's sales and jam prizes count towards no withdrawal (takedown_held_at is NULL,
-  // src/payouts.ts CLEARED / PRIZE_HELD); a hold or clawback that fails here is run again by finishTakedownHolds.
+  // Until the hold has run, the game's sales count towards no withdrawal (takedown_held_at is NULL,
+  // src/payouts.ts CLEARED); a hold or clawback that fails here is run again by finishTakedownHolds.
   const held = await hold(p.owner_id, p.id, `takedown: ${category}`);
   const jamAwards = v.severity === 'serious'
     ? await clawbackProjectJamAwards(env, p.id, why, at)
@@ -114,6 +126,48 @@ export async function takedownGame(env: Env, p: Project, category: Category, rea
   await env.DB.prepare('UPDATE projects SET takedown_held_at = ? WHERE id = ? AND takedown_at = ?').bind(now(), p.id, at).run();
   await logEvent(env, p.id, v.severity === 'serious' ? 'removed' : 'offline', `${why}; purchases since ${new Date(effectiveSince).toISOString().slice(0, 10)} refunded`.slice(0, 300), null, actor);
   return { category, severity: v.severity, refunded_from: effectiveSince, held, removed: v.severity === 'serious', jam_awards: jamAwards };
+}
+
+/** What undoing a takedown changed; null when the game is not under one, or stays removed for another reason. */
+export type Undone = { status: string; released: number; awards: number };
+
+/**
+ * Undoes a takedown that was wrong (review 2026-12-22, finding 2: a withdrawn finding left the refund job running, so
+ * buyers of a game that broke no rule were still refunded from its creator's earnings, and its Game Jam prizes stayed
+ * revoked). The refunds stop first, then the prizes this takedown revoked or held come back, and last its record and
+ * its holds on the game's earnings go (src/earnings.ts liftTakedown). A removed game goes back offline and one taken
+ * offline stays offline: the creator, not this, puts it live again, and the version it blocked may go live. Refunds
+ * already made stay made. A game an admin removed for another reason since stays removed. Run again, it finishes what
+ * an earlier call left.
+ */
+export async function undoTakedown(env: Env, gameId: string, at = now()): Promise<Undone | null> {
+  const g = await env.DB.prepare('SELECT status, live_version, takedown_category, takedown_at, removed_reason FROM projects WHERE id = ?').bind(gameId)
+    .first<{ status: string; live_version: number | null; takedown_category: string | null; takedown_at: number | null; removed_reason: string | null }>();
+  if (!g || !isCategory(g.takedown_category)) return null;
+  const v = VIOLATIONS[g.takedown_category], serious = v.severity === 'serious', removed = g.status === 'removed';
+  if (removed && !(serious && String(g.removed_reason || '').startsWith(`${v.label}: `))) return null;
+  const status = removed ? (g.live_version ? 'offline' : 'draft') : g.status;
+  // guarded on the takedown read above, so a new one decided meanwhile stands
+  const r = await env.DB.prepare(`UPDATE projects SET removal_refunds = 0, status = ?3${removed ? ', removed_reason = NULL, deleted_at = NULL, owners_only = 0' : ''}${serious ? '' : ', violation_version = takedown_prev_violation, takedown_prev_violation = NULL'}
+      WHERE id = ?1 AND takedown_at IS ?2 AND status = ?4`).bind(gameId, g.takedown_at, status, g.status).run();
+  if (!r.meta.changes) return null;
+  const awards = await reinstateTakedownAwards(env, gameId, g.takedown_at ?? 0, at);
+  const released = await liftTakedown(env, gameId);
+  // prizes the awards job took back between the two steps, while the takedown still stood
+  return { status, released, awards: awards + await reinstateTakedownAwards(env, gameId, g.takedown_at ?? 0, at) };
+}
+
+/**
+ * A confirmed risk finding was wrong (an admin withdraws it, an appeal is overturned, or a game is restored as wrongly
+ * taken down): the finding and its penalty go (src/risk-penalty.ts withdrawFinding), and so does the takedown it caused,
+ * unless another decision took the game down since. `game` is null when no takedown was undone.
+ */
+export async function withdrawWrongFinding(env: Env, by: string, creatorId: string, ref: string, note: string, at = now(), log = true) {
+  const out = await withdrawFinding(env, by, creatorId, ref, note, at);
+  const g = await env.DB.prepare('SELECT id FROM projects WHERE takedown_finding_ref = ? AND owner_id = ?').bind(ref, creatorId).first<{ id: string }>();
+  const game = g ? await undoTakedown(env, g.id, at) : null;
+  if (g && game && log) await logEvent(env, g.id, 'restored', `Takedown withdrawn: the finding behind it was wrong (${note})`.slice(0, 300), null, 'admin:' + by);
+  return { ...out, game };
 }
 
 /**

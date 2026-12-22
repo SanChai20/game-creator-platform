@@ -7,6 +7,8 @@ export const CONFIRM = [/^\/purchases\/[^/]+\/refund$/, /^\/cases\//, /^\/refund
   /^\/hosting\/rollout$/, /^\/storage-requests\/[^/]+$/, /^\/social-reports\/[^/]+$/,
   // jam prizes: who wins the platform's money and how much (review 2026-12-19 E11)
   /^\/jams\/[^/]+\/prizes(\/[^/]+)?$/, /^\/jams\/[^/]+\/judges(\/[^/]+)?$/, /^\/jams\/[^/]+\/jury-(scores|rankings)$/,
-  /^\/jams\/[^/]+\/entries\/[^/]+\/disqualify$/, /^\/jams\/[^/]+\/freeze$/, /^\/jam-awards\/[^/]+\/action$/];
+  /^\/jams\/[^/]+\/entries\/[^/]+\/disqualify$/, /^\/jams\/[^/]+\/freeze$/, /^\/jam-awards\/[^/]+\/action$/,
+  // paying a prize from the business account, and what is recorded about it (sanchai, 2026-12-22)
+  /^\/prizes\/[^/]+\/(pay|extend|end|pass)$/, /^\/prize-payments\/[^/]+\/(paid|release|returned)$/];
 
 export const adminSensitive = (path: string) => CONFIRM.some((re) => re.test(path));
