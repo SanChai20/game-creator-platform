@@ -35,7 +35,7 @@ note(S, `${N} buyers and one creator (${ACCT}) with 3 games ($1.99, $2.99, $4.99
 
 const t0 = Date.now();
 const results = await Promise.all(buyers.map(async (b, i) => {
-  const g = games[i % 3], r = { i, game: g.slug, price: g.price_cents ?? [199, 299, 499][i % 3] };
+  const g = games[i % 3], r = { i, game: g.slug, price: g.price ?? [199, 299, 499][i % 3] };
   const a = Date.now();
   await take(2);
   const by = await t('POST', `as/${b.id}/api/games/${g.slug}/buy`, { consent: true });

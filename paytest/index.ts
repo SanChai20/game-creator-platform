@@ -345,7 +345,7 @@ async function envReport(env: Env) {
     variables_set: Object.fromEntries(names.map((n) => [n, !!e[n]])),
     origins: { play: env.PUBLIC_ORIGIN, creator: env.CREATOR_ORIGIN, admin: env.ADMIN_ORIGIN },
     settings: { paid_games_enabled: s.paid_games_enabled, paid_skills_enabled: s.paid_skills_enabled, usd_prices_confirmed: s.usd_prices_confirmed, platform_fee_percent: s.platform_fee_percent, platform_fee_open_percent: s.platform_fee_open_percent, skill_fee_percent: s.skill_fee_percent },
-    crons: ['* * * * *', '*/10 * * * *', '7,17,27,37,47,57 * * * *', '17 3 * * *'], background_ai_guarded: true, jobs_on_demand: Object.keys(JOBS),
+    crons: ['* * * * *', '*/10 * * * *', '4,14,24,34,44,54 * * * *', '7,17,27,37,47,57 * * * *', '17 3 * * *'], background_ai_guarded: true, jobs_on_demand: Object.keys(JOBS),
   };
 }
 
