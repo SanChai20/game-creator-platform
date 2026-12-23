@@ -133,6 +133,16 @@ Covers payout funding, refunds, webhooks, the ledger, balances and cron jobs.
 
 - There are no real users yet, so no backward-compatibility migrations are needed.
 
+## MCP Registry
+
+- HearthCade's remote MCP server is registered in the official MCP Registry as `com.hearthcade/mcp` (`server.json` at
+  the repo root; permanent namespace, never rename).
+- Routine MCP tool/handler changes do **not** require a Registry update (`tools/list` is dynamic). Whenever
+  `serverInfo.version` in `src/mcp/server.ts`, the remote MCP URL/auth, `websiteUrl`, `icons`, or Registry copy changes,
+  deploy production first, bump `server.json` `version` to match, and follow
+  [.agents/skills/mcp-registry-release/SKILL.md](.agents/skills/mcp-registry-release/SKILL.md) to validate, publish via
+  DNS TXT auth (`hearthcade.com`), verify `isLatest: true`, and commit `server.json`.
+
 ## Shipping
 
 - Standing approval: when work is ready and its checks pass, merge PRs, deploy to production and publish game
