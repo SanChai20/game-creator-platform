@@ -137,7 +137,7 @@ async function served(files, env = {}) {
   const store = { ...files };
   const e = {
     PREFIX: 'v/', GAME_ID: GAME, ENV: 'live', PLAY_KEY: KEY, PLATFORM: 'https://hearthcade.com', ...env,
-    FILES: { get: async (k, o) => { reads.push({ k, o }); const b = store[k.slice(2)]; if (b == null) return null; const body = typeof b === 'string' ? new TextEncoder().encode(b) : b; return { body, size: body.byteLength, httpEtag: '"e"', httpMetadata: {}, text: async () => new TextDecoder().decode(body), range: o?.range?.get?.('range') ? { offset: 0, length: 2 } : undefined }; } },
+    FILES: { get: async (k, o) => { reads.push({ k, o }); const b = store[k.slice(2)]; if (b == null) return null; const body = typeof b === 'string' ? new TextEncoder().encode(b) : b; return { body, size: body.byteLength, httpEtag: '"e"', httpMetadata: {}, text: async () => new TextDecoder().decode(body), range: (o?.range instanceof Headers ? o.range.get('range') : o?.range) ? { offset: 0, length: 2 } : undefined }; } },
   };
   const tok = await signPlayToken({ u: 'u_1', n: 'A', s: 's1', k: 'verify', g: GAME, e: e.ENV, x: Math.floor(Date.now() / 1000) + 3600 }, KEY);
   const get = (path, headers = {}) => handle(new Request(`https://gcp-${GAME}-${e.ENV}.hearthcade.app/~t/${tok}/${path}`, { headers }), e, { waitUntil() {} });
@@ -154,12 +154,13 @@ test('a precompressed file is sent as stored, with its Content-Encoding and the 
   assert.equal(w.headers.get('accept-ranges'), null);
   assert.match(w.headers.get('vary'), /accept-encoding/);
   assert.deepEqual(new Uint8Array(await w.arrayBuffer()), br);   // the bytes as stored (encodeBody: manual on Workers)
-  assert.equal(reads[0].o.range.get('range'), null);   // the range was not passed on
+  assert.equal(reads[0].o?.range, undefined);   // the range was not passed on
   const j = await get('Build/Web.framework.js.gz');
   assert.equal(j.headers.get('content-type'), 'text/javascript; charset=utf-8');
   assert.equal(j.headers.get('content-encoding'), 'gzip');
   const d = await get('Build/Web.data', { range: 'bytes=0-1' });
   assert.equal(d.status, 206);   // an uncompressed file still streams in ranges
+  assert.deepEqual(reads[2].o?.range, { offset: 0, length: 2 });
   assert.equal(d.headers.get('content-encoding'), null);
   assert.equal((await get('archive/game.arcd0')).headers.get('content-type'), 'application/octet-stream');
 });

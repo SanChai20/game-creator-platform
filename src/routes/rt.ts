@@ -1,7 +1,7 @@
 // Runtime API called from inside games (cross-origin, authenticated by the signed play token):
 // the game's heartbeat (started, errors), cloud saves, leaderboards, realtime rooms, and the store used by game server code.
 import { LevelError, get as getLevel, levelsOpen, list as listLevels, publish as publishLevel, rate as rateLevel, recordPlay as recordLevelPlay, remove as removeLevel, supportsLevels } from '../levels.js';
-import { readOptions } from '../file-read';
+import { conditionalStatus, preconditionStatus, readOptions } from '../file-read';
 import { Hono, type Context } from 'hono';
 import { AppError, bad, type Env } from '../env';
 import { dailyFor, recordScore as recordDailyScore } from '../challenges.js';
@@ -496,8 +496,14 @@ rt.get('/file/:n/*', async (c) => {
   // the game Worker knows the encoding from the path (assetOf) and sends it to the browser with it.
   const headers = new Headers({ etag: obj.httpEtag, 'x-gcp-size': String(obj.size), 'cache-control': 'no-store' });
   if (obj.httpMetadata?.contentType) headers.set('x-gcp-type', obj.httpMetadata.contentType);
-  if (!('body' in obj) || !(obj as R2ObjectBody).body) return new Response(null, { status: 304, headers });
-  const body = (obj as R2ObjectBody).body, range = obj.range as { offset?: number; length?: number } | undefined;
+  if (!('body' in obj) || !(obj as R2ObjectBody).body) return new Response(null, { status: preconditionStatus(c.req.raw.headers, obj), headers });
+  const body = (obj as R2ObjectBody).body;
+  const cond = conditionalStatus(c.req.raw.headers, obj);
+  if (cond !== null) {
+    if (typeof (body as ReadableStream | undefined)?.cancel === 'function') Promise.resolve(body.cancel()).catch(() => {});
+    return new Response(null, { status: cond, headers });
+  }
+  const range = obj.range as { offset?: number; length?: number } | undefined;
   if (range && c.req.header('range')) {
     const off = range.offset ?? 0, len = range.length ?? obj.size - off;
     headers.set('content-range', `bytes ${off}-${off + len - 1}/${obj.size}`);
