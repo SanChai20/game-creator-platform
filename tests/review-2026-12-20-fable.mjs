@@ -123,8 +123,10 @@ test('F1: a closed trial session ends in rooms and matches too (the shared sessi
   // the room, the matchmaker and a running match charge it for being still in use when they find it
   await chargeTrialUse(w.DB, 'ps_1', 'game01', Date.now());
   assert.ok(w.used() >= 590, `charged ${w.used()} s`);
-  // a session that is not a trial is untouched by both
+  // a non-trial session is never charged as a trial (closed live sessions still return session_closed, open ones pass)
   w.DB.sql.prepare("UPDATE plays SET trial = 0 WHERE id = 'ps_1'").run();
+  assert.equal((await bindingProblem(w.DB, { ...tok, tr: 0 }, Date.now()))?.reason, 'session_closed');
+  w.DB.sql.prepare("UPDATE plays SET closed = 0 WHERE id = 'ps_1'").run();
   assert.equal(await bindingProblem(w.DB, { ...tok, tr: 0 }, Date.now()), null);
   for (const f of ['../src/room.ts', '../src/matchmaker.ts', '../src/routes/rt.ts']) {
     assert.match(readFileSync(new URL(f, import.meta.url), 'utf8'), /reason === 'trial_closed'\) await chargeTrialUse/, f);

@@ -93,7 +93,7 @@ test('codes last two minutes and a browser already signed in just uses the code 
 
 test('the routes: issuing needs a sign-in, redeeming keeps an existing sign-in, and links pick the code up from the fragment', () => {
   const api = readApiSources();
-  assert.match(api, /api\.post\('\/auth\/handoff', async \(c\) => \{\n\s+const u = requireUser\(c\)/);
+  assert.match(api, /api\.post\('\/auth\/handoff', async \(c\) => \{\r?\n\s+const u = requireUser\(c\)/);
   assert.match(api, /if \(c\.get\('user'\)\) \{ if \(code\) await dropHandoff/);
   const web = readFileSync(new URL('../web/src/handoff.ts', import.meta.url), 'utf8');
   // the code travels in the fragment, which no server and no Referer ever sees, and is wiped from the address at once

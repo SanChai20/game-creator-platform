@@ -55,7 +55,7 @@ test('the numbers match the code that draws each surface', () => {
 });
 
 test('the guide on disk is what the registry renders', () => {
-  assert.equal(read('web/public/guides/standards.md'), renderStandards(''), 'run node scripts/standards-guide.mjs');
+  assert.equal(read('web/public/guides/standards.md').replace(/\r\n/g, '\n'), renderStandards('').replace(/\r\n/g, '\n'), 'run node scripts/standards-guide.mjs');
   const md = renderStandards('https://x.test');
   for (const s of STANDARDS) assert.ok(md.includes(`<a id="${s.id}"></a>`), s.id);
   assert.match(md, /https:\/\/x\.test\/guides\/safe-area-template\.png/);

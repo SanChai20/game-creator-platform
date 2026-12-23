@@ -5,10 +5,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { register } from 'node:module';
+import { load } from './audit-harness.mjs';
 import { readApiSources } from './helpers/read-api-sources.mjs';
-
-register('./ts-hook.mjs', import.meta.url);
 const E = await import('../src/earnings.ts');
 const R = await import('../src/refunds.ts');
 const P = await import('../src/payouts.ts');
@@ -1028,7 +1026,12 @@ test('A-21: a sale under the lowest paid price is refused; a closed session is n
   s.closed = 1;
   CC.markFlushed(book, CC.dirtySessions(book), t);
   assert.deepEqual(CC.dirtySessions(book), []);
-  assert.match(src('index.ts'), /(?:api\\\/wise\\\/webhook\$|api\\\/\(\?:[^)]*wise[^)]*\)\\\/webhook\$)/);
+  assert.match(src('index.ts'), /(?:api\\\/(?:\(\?:v1\\\/\)\?)?wise\\\/webhook\$|api\\\/(?:\(\?:v1\\\/\)\?)?\(\?:[^)]*wise[^)]*\)\\\/webhook\$)/);
+  const { canonicalRedirect } = await load('src/index.ts');
+  const canonEnv = { PUBLIC_ORIGIN: 'https://hearthcade.com', CREATOR_ORIGIN: 'https://creator.hearthcade.com', ADMIN_ORIGIN: 'https://admin.hearthcade.com' };
+  for (const p of ['/api/wise/webhook', '/api/v1/wise/webhook']) {
+    assert.equal(canonicalRedirect(canonEnv, new URL(`https://other.workers.dev${p}`), 'POST'), null, p);
+  }
 });
 
 // ----- daily payment check, list 3 -----
