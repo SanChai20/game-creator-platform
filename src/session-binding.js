@@ -51,6 +51,12 @@ export async function bindingProblem(db, tok, t = Date.now()) {
   // everywhere: services, rooms, matches and the game's files (review 2026-12-20 F1). Its time was charged up to the close;
   // a trial session that went on after it would play for free.
   if (r.trial && r.closed) return { code: SESSION_ENDED, reason: 'trial_closed', message: 'This free-trial session ended. Start the game again from its page.' };
+  // A closed live player session (the page sent final: true) is over everywhere too: services, rooms, matches and file
+  // checks (/check, /renew, /beat), so closing the check-in page early cannot leave a 30-minute token active while
+  // staying under the self-service refund play-time limit.
+  if (r.closed && r.env === 'live' && (r.kind === 'player' || r.kind === 'guest_extra')) {
+    return { code: SESSION_ENDED, reason: 'session_closed', message: 'This play session ended. Reopen the game from its page.' };
+  }
   if (guest) return null;
   if (r.login_id === 'revoked') return { code: SESSION_ENDED, reason: 'not_owned', message: 'This game was refunded, so this session ended. Buy it again to keep playing.' };
   if (r.login_id == null) return null;    // sessions started before binding existed run out with their token (long gone: tokens of that time lasted six hours)

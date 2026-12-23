@@ -632,6 +632,10 @@ test('WEBHOOK_PATHS bypass CSRF/auth and enforce signatures; cross-origin mutati
     '/api/wise/webhook',
     '/api/didit/webhook',
     '/api/taxbandits/webhook',
+    '/api/v1/stripe/webhook',
+    '/api/v1/wise/webhook',
+    '/api/v1/didit/webhook',
+    '/api/v1/taxbandits/webhook',
   ];
   for (const path of webhookPaths) {
     const res = await worker.fetch(
