@@ -546,3 +546,35 @@ test('PR-0C Gate 2: POST /api/rt/renew allows owner and buyer on owners_only=1 o
   assert.equal((await renew('u_cre', 'owner', 'ps_cre')).status, 409);
   assert.equal((await renew('u_buy', 'player', 'ps_buy')).status, 409);
 });
+
+test('#668: closed live player session (final: true) ends /api/rt/* access and flags late attempts for refund review', async () => {
+  const db = d1();
+  const baseMs = Date.now();
+  const exp = Math.floor(baseMs / 1000) + 1800;
+  db.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_cre2', 'cre2@t.io', 'C', 'h', 'user', 'active', 0), ('u_buy2', 'buy2@t.io', 'B', 'h', 'user', 'active', 0)").run();
+  db.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, live_version, created_at, updated_at) VALUES ('gcls001', 'u_cre2', 'cls-game', 'Cls', 'live', 500, 1, 0, 0)").run();
+  db.sql.prepare('INSERT INTO sessions (id, user_id, created_at, expires_at) VALUES (?, ?, ?, ?), (?, ?, ?, ?)').run('l_cre2', 'u_cre2', baseMs, baseMs + DAY, 'l_buy2', 'u_buy2', baseMs, baseMs + DAY);
+  db.sql.prepare("INSERT INTO plays (id, project_id, version, env, user_id, kind, trial, started_at, seen_at, last_beat_at, closed, login_id) VALUES ('ps_cre2', 'gcls001', 1, 'live', 'u_cre2', 'owner', 0, ?, ?, ?, 1, 'l_cre2'), ('ps_buy2', 'gcls001', 1, 'live', 'u_buy2', 'player', 0, ?, ?, ?, 1, 'l_buy2')")
+    .run(baseMs - 10 * 60_000, baseMs - 9 * 60_000, baseMs - 9 * 60_000, baseMs - 10 * 60_000, baseMs - 9 * 60_000, baseMs - 9 * 60_000);
+  db.sql.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, status, created_at) VALUES ('pur_c2', 'u_buy2', 'gcls001', 'u_cre2', 500, 50, 450, 'stripe', 'cs_c2', 'paid', 0)").run();
+
+  assert.equal((await bindingProblem(db, { g: 'gcls001', e: 'live', u: 'u_buy2', k: 'player', s: 'ps_buy2' }, baseMs))?.reason, 'session_closed');
+  assert.equal(await bindingProblem(db, { g: 'gcls001', e: 'live', u: 'u_cre2', k: 'owner', s: 'ps_cre2' }, baseMs), null);
+
+  const rtEnv = { DB: db, SESSION_SECRET: 'test-secret' };
+  const app = new Hono().route('/api/rt', rt);
+  app.onError((e) => Response.json({ error: e.message, code: e.code, hint: e.hint }, { status: e.status || 500 }));
+  const pk = await playKey(rtEnv, 'gcls001', 'live');
+  const tok = await signPlayToken({ g: 'gcls001', e: 'live', u: 'u_buy2', n: 'B', k: 'player', s: 'ps_buy2', x: exp }, pk);
+
+  for (const path of ['/api/rt/check', '/api/rt/renew', '/api/rt/beat']) {
+    const r = await app.request(`https://platform.example${path}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ t: tok }),
+    }, rtEnv);
+    assert.equal(r.status, 401, `${path} must refuse closed live player session`);
+    const body = await r.json();
+    assert.equal(body.code, 'session_ended');
+  }
+  const row = db.sql.prepare("SELECT renewed_at FROM plays WHERE id = 'ps_buy2'").get();
+  assert.ok(row.renewed_at && row.renewed_at > baseMs - 9 * 60_000, 'late post-close call records renewed_at for refund review');
+});

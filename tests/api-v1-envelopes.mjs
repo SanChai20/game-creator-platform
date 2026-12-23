@@ -616,7 +616,7 @@ test('createSessionCookies honours explicit mfaUsed and 2FA disable revokes othe
 test('WEBHOOK_PATHS bypass CSRF/auth and enforce signatures; cross-origin mutations return 403; /api/v1/admin/* 404s off admin origin', async () => {
   const env = makeEnv({ STRIPE_WEBHOOK_SECRET: 'whsec_test', STRIPE_CONNECT_WEBHOOK_SECRET: 'whsec_test_connect', STRIPE_ACCOUNTS_WEBHOOK_SECRET: 'whsec_test_accounts' });
 
-  const webhookPaths = ['/webhooks/stripe', '/api/stripe/webhook'];
+  const webhookPaths = ['/webhooks/stripe', '/api/stripe/webhook', '/api/v1/stripe/webhook'];
   for (const path of webhookPaths) {
     const res = await worker.fetch(
       new Request(`https://hearthcade.test${path}`, {

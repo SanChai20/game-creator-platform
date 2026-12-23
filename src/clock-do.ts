@@ -90,9 +90,13 @@ export class PlayClock extends DurableObject<Env> {
     const book = await this.load();
     const s = await this.session(book, sid, player, t);
     if (!s) return { ok: false, reason: 'unknown' };
+    if (s.closed && s.env === 'live' && (s.kind === 'player' || s.kind === 'guest_extra')) {
+      return { ok: false, reason: 'ended', code: 'session_ended', message: 'This play session ended. Reopen the game from its page.' };
+    }
     const refused = await this.bound(s, t);
     if (refused) return refused;
     const r = checkInBook(book, sid, player, visibleMs, t, minSeconds, final);
+    if (final && r.ok) await this.writeOut(book, t, true);
     await this.after(book, t, r.ok);
     return r;
   }
@@ -101,6 +105,9 @@ export class PlayClock extends DurableObject<Env> {
     const book = await this.load();
     const s = await this.session(book, b.sid, b.player, b.t);
     if (!s || s.project_id !== b.tok.g) return { ok: false, reason: 'unknown' };
+    if (s.closed && s.env === 'live' && (s.kind === 'player' || s.kind === 'guest_extra')) {
+      return { ok: false, reason: 'ended', code: 'session_ended', message: 'This play session ended. Reopen the game from its page.' };
+    }
     const refused = await this.bound(s, b.t);
     if (refused) return refused;
     const errs = b.errors.slice(0, 5).map((e) => String(e).slice(0, 500));

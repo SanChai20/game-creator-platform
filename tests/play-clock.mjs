@@ -304,6 +304,9 @@ test('R17: the page\'s last check-in (final) marks the session closed, on the da
   assert.equal(play(env).closed, 0);
   await checkIn(env, S, 'ps1', 'u_p', 10_000, T0 + 40_000, true);
   assert.equal(play(env).closed, 1);
+  const afterClose = await checkIn(env, S, 'ps1', 'u_p', 30_000, T0 + 70_000);
+  assert.equal(afterClose.ok, false);
+  assert.equal(afterClose.reason, 'ended');
   const r = { ...play(env), closed: 0, seen_at: null }, book = core.emptyBook();
   book.scopes.g1 = { clock_at: 0, last_counted_at: 0, clock_saved: 0 };
   const s = core.openInBook(book, r, T0);

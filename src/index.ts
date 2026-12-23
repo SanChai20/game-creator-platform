@@ -104,12 +104,12 @@ type App = { Bindings: Env; Variables: AppVariables };
 const app = new Hono<App>();
 const originOf = (env: Env, req: Request) => resolveSiteOrigins(env, new URL(req.url)).play;
 
-const WEBHOOK_PATHS = new Set(['/webhooks/stripe', '/api/stripe/webhook']);
+const WEBHOOK_PATHS = new Set(['/webhooks/stripe', '/api/stripe/webhook', '/api/v1/stripe/webhook']);
 
 // Machine endpoints that keep answering on the Worker's other hosts (workers.dev, www): game Workers deployed before a
 // domain move call back to the address they were deployed with, and agents keep their configured MCP URL. None of them
 // sets a cookie. Everything else (pages, cookie-session API) moves to its canonical site origin.
-const MACHINE_PATHS = /^\/(webhooks\/|api\/(?:v1\/)?(?:rt|upload|download)\/|api\/stripe\/webhook$|mcp(\/|$)|oauth\/(token|register|norulo|device(\/token)?)$|\.well-known\/|sdk\/|kits\/|vendor\/|guides\/|templates\/|cli\/|__game\/)/;
+const MACHINE_PATHS = /^\/(webhooks\/|api\/(?:v1\/)?(?:rt|upload|download)\/|api\/(?:v1\/)?stripe\/webhook$|mcp(\/|$)|oauth\/(token|register|norulo|device(\/token)?)$|\.well-known\/|sdk\/|kits\/|vendor\/|guides\/|templates\/|cli\/|__game\/)/;
 const NON_PAGE_PATHS = /^\/(?:api\/|webhooks\/|assets\/|fonts\/|icons\/|download\/|embed\/|oembed$|authorize$|favicon\.(?:svg|ico)$|manifest\.webmanifest$|sw\.js$|offline\.html$|robots\.txt$|sitemap\.xml$|llms(?:-full)?\.txt$)/;
 export function canonicalRedirect(env: Pick<Env, 'PUBLIC_ORIGIN' | 'CREATOR_ORIGIN' | 'ADMIN_ORIGIN' | 'DEPLOY_DRIVER'>, url: URL, method = 'GET'): Response | null {
   if (MACHINE_PATHS.test(url.pathname)) return null;

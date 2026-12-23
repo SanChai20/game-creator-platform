@@ -159,6 +159,20 @@ test('deleteAccount invokes PlayClock.purge(), cleans security/safety/trials/blo
   );
 });
 
+test('#668: deleteAccount writes deleted_abuse_hashes in the same atomic db.batch as anonymization', async () => {
+  const env = world();
+  let batches = 0;
+  const origBatch = env.DB.batch.bind(env.DB);
+  env.DB.batch = async (stmts) => {
+    batches++;
+    return origBatch(stmts);
+  };
+  await deleteAccount(env, 'u1');
+  assert.equal(batches, 1, 'anonymization and deleted_abuse_hashes must run in a single atomic batch');
+  assert.equal(env.DB.sql.prepare("SELECT status FROM users WHERE id = 'u1'").get().status, 'deleted');
+  assert.ok(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM deleted_abuse_hashes').get().n >= 1);
+});
+
 test('GET/POST /api/safety/emergency verifies HMAC, keeps GET read-only, and locks the selling account + alerts admins on POST', async () => {
   const env = world();
   env.DB.sql.exec("UPDATE users SET stripe_account = 'acct_ann', stripe_country = 'GB', stripe_charges_enabled = 1 WHERE id = 'u1'");

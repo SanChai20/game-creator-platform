@@ -257,8 +257,9 @@ export function signalsFor(f: Facts, st: RiskSettings, a: Allow = emptyAllow()):
   if (f.ownPaymentFraud.length) out.push(sig('own_payment_fraud', [], { payments: f.ownPaymentFraud.length }, [...f.ownPaymentFraud].sort()));
   if (f.closedRelinkSoft.length) out.push(sig('closed_relink_soft', [], { closed: f.closedRelinkSoft }, [...f.closedRelinkSoft].sort()));
 
-  // MOVE (red line): value moved through high-value sales (games and build skills) to a few payers who never play
-  const transferPool = m30.filter((s) => !s.refunded), value = transferPool.reduce((n, s) => n + s.price, 0);
+  // MOVE (red line): value moved through high-value game sales to a few payers who never play. Build skills have no
+  // game play time, so excluding them avoids falsely flagging legitimate skill sellers.
+  const transferPool = m30.filter((s) => !s.refunded && s.item === 'game'), value = transferPool.reduce((n, s) => n + s.price, 0);
   if (value >= st.risk_value_transfer_cents) {
     const per = new Map<string, SaleFact[]>();
     for (const s of transferPool) if (!a.payer.has(s.payer)) per.set(s.payer, [...(per.get(s.payer) || []), s]);
