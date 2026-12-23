@@ -1,8 +1,10 @@
 // Runs before every production deploy (npm run deploy): code that needs a table or column the live database does not have
 // yet breaks the jobs that use it (2026-12-05, 2026-12-21). Stops when a migration is waiting, or when that can't be read.
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
-const r = spawnSync('npx', ['wrangler', 'd1', 'migrations', 'list', 'gcp-db', '--remote'], { encoding: 'utf8' });
+const wrangler = fileURLToPath(new URL('../node_modules/wrangler/bin/wrangler.js', import.meta.url));
+const r = spawnSync(process.execPath, [wrangler, 'd1', 'migrations', 'list', 'gcp-db', '--remote'], { encoding: 'utf8' });
 const out = `${r.stdout || ''}${r.stderr || ''}`;
 if (r.status === 0 && /No migrations to apply/i.test(out)) { console.log('Migrations: all applied.'); process.exit(0); }
 console.error(out.trim());
