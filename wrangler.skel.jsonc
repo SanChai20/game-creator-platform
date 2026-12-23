@@ -6,6 +6,7 @@
   "compatibility_date": "2026-10-01",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "workers_dev": false,   // the platform answers only on hearthcade.com (and www, which redirects)
+  "preview_urls": false,  // block *.workers.dev preview URLs from being crawled or bypassing WAF
   // The platform's own address. Games live on GAME_HOST (hearthcade.app), a different site, so a game page can never set
   // or read the platform's cookies. www redirects pages to PUBLIC_ORIGIN (src/index.ts).
   
@@ -84,4 +85,5 @@
   //   ADMIN_CLAIM_TOKEN       one-time token for claiming the first admin account
   //   STRIPE_SECRET_KEY       Stripe restricted key (rk_…; docs/stripe.md lists its permissions): payments on the platform's own account (no Connect)
   //   STRIPE_WEBHOOK_SECRET   signing secret of the payments webhook endpoint (snapshot events)
+  //   GOOGLE_SITE_VERIFICATION  optional: comma-separated google<16-hex>.html file token and/or <meta> verification token (docs/gsc-setup.md)
 }

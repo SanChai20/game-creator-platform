@@ -297,12 +297,12 @@ function gate(env) {
   // starts it at once for whoever is signed in there (or asks them to sign in first). Inside the platform's player, the page around the
   // game is told instead, so it can start a fresh session for the right account.
   const go = `try{if(window.top===window)location.replace(${JSON.stringify(link).replace(/</g, '\\u003c')});else parent.postMessage({gcp:'session_ended',reason:'expired'},'*')}catch(e){}`;
-  return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(env.TITLE)}</title>
+  return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex, nofollow"><title>${esc(env.TITLE)}</title>
 <style>html,body{height:100%;margin:0;background:#0b0d0f;color:#e8e4da;font:15px/1.5 system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif}
 main{height:100%;display:grid;place-items:center;text-align:center;padding:24px}h1{font-size:28px;margin:0 0 8px}p{color:rgba(232,228,218,.64);margin:0 0 20px}
 a{display:inline-block;background:#ffb347;color:#1b1203;font-weight:700;text-decoration:none;padding:11px 20px;border-radius:10px}</style>
 <main><div><h1>${esc(env.TITLE)}</h1><p>This game is played from its page on the platform.</p><a href="${esc(link)}" target="_top">Play on the game page</a></div></main><script>${go}</script>`,
-    { status: 401, headers: { 'content-type': TYPES.html, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', ...isolationHeaders(env, true) } });
+    { status: 401, headers: { 'content-type': TYPES.html, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-robots-tag': 'noindex, nofollow', ...isolationHeaders(env, true) } });
 }
 
 /**
@@ -524,6 +524,12 @@ export async function handle(request, env, ctx, base = '') {
   try { path = (decodeURIComponent(url.pathname.slice(base.length)) || '/').normalize('NFC'); } catch { return new Response('Bad path', { status: 400 }); }
   if (path.includes('..') || path.includes('\0')) return new Response('Bad path', { status: 400 });
   if (path === '/__gcp/health' || path === '/__gcp/match/health') return Response.json({ ok: true, game: env.GAME_ID, version: Number(env.VERSION), env: env.ENV });
+  if (path === '/robots.txt' && (request.method === 'GET' || request.method === 'HEAD')) {
+    return new Response(request.method === 'HEAD' ? null : 'User-agent: *\nDisallow: /\n', {
+      status: 200,
+      headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=3600', 'x-robots-tag': 'noindex, nofollow' },
+    });
+  }
 
   // The play token also travels in the path: /~t/<token>/index.html, and so in every relative address the page, its
   // scripts, workers and stylesheets resolve from there. The game is framed by the platform's page on another site, and
@@ -635,6 +641,7 @@ export async function handle(request, env, ctx, base = '') {
     if (!obj || typeof obj.text !== 'function') return new Response('Not found', { status: 404 });
     const headers = new Headers({
       'content-type': TYPES.html, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+      'x-robots-tag': 'noindex, nofollow',
       // Its own agent cluster, so Chrome gives the game a process of its own even though the platform page that frames it
       // is on the same site (both on <account>.workers.dev): a game busy loading no longer freezes the page around it.
       'origin-agent-cluster': '?1',

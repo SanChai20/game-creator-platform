@@ -68,7 +68,7 @@ import { collab } from './routes/collab';
 import { download, upload } from './routes/upload';
 import { getSettings, applyCommissionChange } from './settings';
 import { dayOf, esc, now, parseJson } from './util';
-import { GUIDES, adminRobotsTxt, creatorHomePage, creatorPage, creatorRobotsTxt, gamePage, homePage, injectMeta, isPrivatePath, llmsTxt, robotsTxt, siteJsonLd, staticPage, type PageMeta, type SitemapEntry } from './seo';
+import { GUIDES, adminRobotsTxt, bundlePage, categoryPage, collectionPage, creatorHomePage, creatorPage, creatorRobotsTxt, gamePage, guidePage, homePage, injectMeta, isNoindexPath, isPrivatePath, jamPage, llmsTxt, parseSiteVerification, robotsTxt, siteJsonLd, skillPage, staticPage, type PageMeta, type SitemapEntry } from './seo';
 import { assistantApi } from './assistant';
 import { supportApi } from './support';
 import { resolveSiteOrigins, siteOfUrl, siteRedirectUrl, type Site, type SiteOrigins } from './sites';
@@ -126,7 +126,7 @@ const WEBHOOK_PATHS = new Set([
 // domain move call back to the address they were deployed with, and agents keep their configured MCP URL. None of them
 // sets a cookie. Everything else (pages, cookie-session API) moves to its canonical site origin.
 const MACHINE_PATHS = /^\/(webhooks\/|api\/(?:v1\/)?(?:rt|upload|download)\/|api\/(?:stripe|wise|didit|taxbandits)\/webhook$|mcp(\/|$)|oauth\/(token|register|norulo|device(\/token)?)$|\.well-known\/|sdk\/|kits\/|vendor\/|guides\/|templates\/|cli\/|__game\/)/;
-const NON_PAGE_PATHS = /^\/(?:api\/|webhooks\/|assets\/|fonts\/|icons\/|download\/|embed\/|oembed$|authorize$|favicon\.(?:svg|ico)$|manifest\.webmanifest$|sw\.js$|offline\.html$|robots\.txt$|sitemap\.xml$|llms(?:-full)?\.txt$)/;
+const NON_PAGE_PATHS = /^\/(?:api\/|webhooks\/|assets\/|fonts\/|icons\/|download\/|embed\/|oembed$|authorize$|favicon\.(?:svg|ico)$|manifest\.webmanifest$|sw\.js$|offline\.html$|robots\.txt$|sitemap\.xml$|llms(?:-full)?\.txt$|google[0-9a-f]{16}\.html$)/;
 export function canonicalRedirect(env: Pick<Env, 'PUBLIC_ORIGIN' | 'CREATOR_ORIGIN' | 'ADMIN_ORIGIN' | 'DEPLOY_DRIVER'>, url: URL, method = 'GET'): Response | null {
   if (MACHINE_PATHS.test(url.pathname)) return null;
   const origins = resolveSiteOrigins(env, url);
@@ -652,8 +652,37 @@ ${hasPasskey ? `<div class="row"><button type="button" id="pk-go"${user!.totp_en
 const PUBLIC_TXT = { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=3600', 'access-control-allow-origin': '*' };
 type SeoGame = { slug: string; title: string; tagline: string | null; tags: string | null; price_cents: number; plays: number; updated_at: number | null; published_at: number | null; author: string; age: number | null; open_implementation: number };
 const liveGames = (env: Env, limit: number) => env.DB.prepare(`SELECT p.slug, p.title, p.tagline, p.tags, p.price_cents, p.plays, p.updated_at, p.published_at, p.age, p.open_implementation, u.name AS author
-  FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.status = 'live' ORDER BY p.plays DESC LIMIT ?`).bind(limit).all<SeoGame>().then((r) => r.results);
+  FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.status = 'live' AND p.hidden_at IS NULL ORDER BY p.plays DESC LIMIT ?`).bind(limit).all<SeoGame>().then((r) => r.results);
 const genreOf = (tags: string | null) => normalizeStoredTags(parseJson<string[]>(tags, []))[0] || null;
+
+// Google Search Console HTML file ownership verification (direct 200 OK, zero redirects).
+app.on(['GET', 'HEAD'], '/:file{google[0-9a-f]{16}\\.html}', async (c) => {
+  if (c.get('site') === 'admin') {
+    return new Response(c.req.method === 'HEAD' ? null : 'Not found', {
+      status: 404,
+      headers: { 'content-type': 'text/plain; charset=utf-8', 'x-robots-tag': 'noindex, nofollow', 'cache-control': 'no-store' },
+    });
+  }
+  const filename = c.req.param('file');
+  const expected = `google-site-verification: ${filename}`;
+  const { files } = parseSiteVerification(c.env.GOOGLE_SITE_VERIFICATION);
+  const headers = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=300' };
+  if (files.includes(filename)) {
+    return new Response(c.req.method === 'HEAD' ? null : expected, { status: 200, headers });
+  }
+  if (c.env.ASSETS) {
+    // Fetch extensionless path to bypass Workers Assets html_handling auto-trailing-slash 307 redirect.
+    const assetUrl = new URL(`/${filename.replace(/\.html$/, '')}`, c.req.url);
+    const r = await c.env.ASSETS.fetch(new Request(assetUrl, { method: 'GET' })).catch(() => null);
+    if (r && r.status === 200 && (await r.text()).trim() === expected) {
+      return new Response(c.req.method === 'HEAD' ? null : expected, { status: 200, headers });
+    }
+  }
+  return new Response(c.req.method === 'HEAD' ? null : 'Not found', {
+    status: 404,
+    headers: { 'content-type': 'text/plain; charset=utf-8', 'x-robots-tag': 'noindex, nofollow', 'cache-control': 'no-store' },
+  });
+});
 
 const creatorPaths = (env: Env) => env.DB.prepare("SELECT DISTINCT owner_id AS id FROM projects WHERE status = 'live' AND hidden_at IS NULL LIMIT 20000").all<{ id: string }>().then((r) => r.results.map((x) => x.id)).catch(() => [] as string[]);
 // A response from the asset store has fixed headers; the admin site adds its own after the route (above), so copy it.
@@ -687,12 +716,11 @@ app.get('/sitemap.xml', async (c) => {
   if (hit) return hit;
 
   const baseOrigin = site === 'creator' ? sites.creator : sites.play;
-  const t = now();
   const enc = new TextEncoder();
   const seen = new Set<string>();
   const xmlText = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const formatEntry = (e: SitemapEntry): string => {
-    if (isPrivatePath(e.path) || seen.has(e.path)) return '';
+    if (isNoindexPath(e.path) || seen.has(e.path)) return '';
     seen.add(e.path);
     const mod = e.lastmod ? `<lastmod>${new Date(e.lastmod).toISOString().slice(0, 10)}</lastmod>` : '';
     const freq = e.changefreq ? `<changefreq>${e.changefreq}</changefreq>` : '';
@@ -711,10 +739,11 @@ app.get('/sitemap.xml', async (c) => {
             { path: '/create', changefreq: 'weekly', priority: 0.9 },
             { path: '/creator-store', changefreq: 'daily', priority: 0.9 },
             { path: '/docs', changefreq: 'weekly', priority: 0.9 },
-            ...GUIDES.map(([f]) => ({ path: `/guides/${f}`, changefreq: 'monthly' as const, priority: 0.6 })),
+            ...GUIDES.map(([f]) => ({ path: `/docs/guide/${encodeURIComponent(f.replace(/\.md$/, ''))}`, changefreq: 'monthly' as const, priority: 0.6 })),
+            { path: '/docs/guide/github-action', changefreq: 'monthly', priority: 0.6 },
           ])));
           for (let offset = 0; offset < 20_000; offset += 1000) {
-            const batch = await c.env.DB.prepare("SELECT slug, updated_at FROM projects WHERE status = 'live' AND open_implementation = 1 ORDER BY plays DESC, id ASC LIMIT 1000 OFFSET ?")
+            const batch = await c.env.DB.prepare("SELECT slug, updated_at FROM projects WHERE status = 'live' AND open_implementation = 1 AND hidden_at IS NULL ORDER BY plays DESC, id ASC LIMIT 1000 OFFSET ?")
               .bind(offset)
               .all<{ slug: string; updated_at: number | null }>();
             if (!batch.results.length) break;
@@ -731,16 +760,20 @@ app.get('/sitemap.xml', async (c) => {
             { path: '/', changefreq: 'daily', priority: 1 },
             { path: '/browse', changefreq: 'daily', priority: 0.8 },
             { path: '/categories', changefreq: 'weekly', priority: 0.7 },
+            { path: '/jams', changefreq: 'daily', priority: 0.7 },
+            { path: '/collections', changefreq: 'daily', priority: 0.7 },
             { path: '/download', changefreq: 'monthly', priority: 0.6 },
             ...(sites.split ? [] : [
               { path: '/create', changefreq: 'weekly' as const, priority: 0.9 },
               { path: '/docs', changefreq: 'weekly' as const, priority: 0.9 },
               { path: '/creator-store', changefreq: 'daily' as const, priority: 0.7 },
+              ...GUIDES.map(([f]) => ({ path: `/docs/guide/${encodeURIComponent(f.replace(/\.md$/, ''))}`, changefreq: 'monthly' as const, priority: 0.5 })),
+              { path: '/docs/guide/github-action', changefreq: 'monthly' as const, priority: 0.5 },
             ]),
             ...[...GENRES, ...TAGS].map((tag) => ({ path: `/c/${encodeURIComponent(tag)}`, changefreq: 'weekly' as const, priority: 0.5 })),
             ...GUIDES.map(([f]) => ({ path: `/guides/${f}`, changefreq: 'monthly' as const, priority: 0.6 })),
-            { path: '/llms.txt', lastmod: t, priority: 0.6 },
-            { path: '/llms-full.txt', lastmod: t, priority: 0.4 },
+            { path: '/llms.txt', priority: 0.6 },
+            { path: '/llms-full.txt', priority: 0.4 },
             { path: '/support', changefreq: 'monthly' as const, priority: 0.3 },
             ...['terms', 'purchases', 'refunds', 'content', 'creators', 'payouts', 'privacy', 'cookies', 'copyright'].map((d) => ({
               path: `/legal/${d}`,
@@ -749,7 +782,7 @@ app.get('/sitemap.xml', async (c) => {
             })),
           ])));
           for (let offset = 0; offset < 20_000; offset += 1000) {
-            const batch = await c.env.DB.prepare("SELECT slug, updated_at, published_at, open_implementation FROM projects WHERE status = 'live' ORDER BY plays DESC, id ASC LIMIT 1000 OFFSET ?")
+            const batch = await c.env.DB.prepare("SELECT slug, updated_at, published_at, open_implementation FROM projects WHERE status = 'live' AND hidden_at IS NULL ORDER BY plays DESC, id ASC LIMIT 1000 OFFSET ?")
               .bind(offset)
               .all<{ slug: string; updated_at: number | null; published_at: number | null; open_implementation: number }>();
             if (!batch.results.length) break;
@@ -775,6 +808,51 @@ app.get('/sitemap.xml', async (c) => {
               priority: 0.5,
             })))));
             if (creators.results.length < 1000) break;
+          }
+          for (let offset = 0; offset < 20_000; offset += 1000) {
+            const jams = await c.env.DB.prepare("SELECT slug, COALESCE(results_frozen_at, created_at) AS mod FROM jams WHERE status = 'active' AND (region IS NULL OR region = '') ORDER BY created_at DESC LIMIT 1000 OFFSET ?")
+              .bind(offset)
+              .all<{ slug: string; mod: number | null }>()
+              .catch(() => ({ results: [] as { slug: string; mod: number | null }[] }));
+            if (!jams.results.length) break;
+            controller.enqueue(enc.encode(formatBatch(jams.results.map((j) => ({
+              path: `/jams/${encodeURIComponent(j.slug)}`,
+              lastmod: j.mod,
+              changefreq: 'weekly' as const,
+              priority: 0.6,
+            })))));
+            if (jams.results.length < 1000) break;
+          }
+          for (let offset = 0; offset < 20_000; offset += 1000) {
+            const cols = await c.env.DB.prepare(
+              `SELECT c.slug, c.updated_at FROM collections c
+               WHERE c.public = 1 AND c.hidden_at IS NULL
+                 AND EXISTS (SELECT 1 FROM collection_games g JOIN projects p ON p.id = g.project_id WHERE g.collection_id = c.id AND p.status = 'live' AND p.hidden_at IS NULL)
+               ORDER BY c.followers DESC, c.updated_at DESC LIMIT 1000 OFFSET ?`,
+            ).bind(offset).all<{ slug: string; updated_at: number | null }>().catch(() => ({ results: [] as { slug: string; updated_at: number | null }[] }));
+            if (!cols.results.length) break;
+            controller.enqueue(enc.encode(formatBatch(cols.results.map((col) => ({
+              path: `/collections/${encodeURIComponent(col.slug)}`,
+              lastmod: col.updated_at,
+              changefreq: 'weekly' as const,
+              priority: 0.5,
+            })))));
+            if (cols.results.length < 1000) break;
+          }
+          for (let offset = 0; offset < 20_000; offset += 1000) {
+            const bundles = await c.env.DB.prepare(
+              `SELECT b.slug, b.updated_at FROM bundles b
+               WHERE (SELECT COUNT(*) FROM bundle_games g JOIN projects p ON p.id = g.project_id WHERE g.bundle_id = b.id AND p.status = 'live' AND p.hidden_at IS NULL AND p.price_cents > 0) >= 2
+               ORDER BY b.updated_at DESC LIMIT 1000 OFFSET ?`,
+            ).bind(offset).all<{ slug: string; updated_at: number | null }>().catch(() => ({ results: [] as { slug: string; updated_at: number | null }[] }));
+            if (!bundles.results.length) break;
+            controller.enqueue(enc.encode(formatBatch(bundles.results.map((b) => ({
+              path: `/bundles/${encodeURIComponent(b.slug)}`,
+              lastmod: b.updated_at,
+              changefreq: 'weekly' as const,
+              priority: 0.5,
+            })))));
+            if (bundles.results.length < 1000) break;
           }
         }
         controller.enqueue(enc.encode('</urlset>\n'));
@@ -815,13 +893,13 @@ app.get('/llms-full.txt', async (c) => {
 
 /** A live game as a link card, an embed and oEmbed show it (src/share.ts), with the players in it right now. Embeds
     leave out games taken off the store listings (listed); the game's own page keeps its link card. */
-async function shareGame(env: Env, origin: string, slug: string, listed = true, soon = false): Promise<(ShareGame & { coming_soon: boolean; release_note: string | null; tags: string; description: string | null; published_at: number | null; updated_at: number | null }) | null> {
-  const g = await env.DB.prepare(`SELECT p.id, p.slug, p.title, p.tagline, p.description, p.tags, p.price_cents, p.rating_sum, p.rating_count, p.cover_key, p.age, p.published_at, p.updated_at, p.plays, p.owner_id, p.status, p.release_note, u.name AS author
+async function shareGame(env: Env, origin: string, slug: string, listed = true, soon = false): Promise<(ShareGame & { coming_soon: boolean; release_note: string | null; tags: string; description: string | null; published_at: number | null; updated_at: number | null; hidden_at: number | null }) | null> {
+  const g = await env.DB.prepare(`SELECT p.id, p.slug, p.title, p.tagline, p.description, p.tags, p.price_cents, p.rating_sum, p.rating_count, p.cover_key, p.age, p.published_at, p.updated_at, p.plays, p.owner_id, p.status, p.release_note, p.hidden_at, u.name AS author
     FROM projects p JOIN users u ON u.id = p.owner_id WHERE p.slug = ? AND (p.status = 'live'${soon ? " OR (p.coming_soon_at IS NOT NULL AND p.published_at IS NULL AND p.status != 'removed' AND p.hidden_at IS NULL)" : ''})${listed ? ' AND p.hidden_at IS NULL' : ''}`).bind(slug).first<Record<string, any>>().catch(() => null);
   if (!g) return null;
   const live = g.status === 'live', playing = live ? await onlineNow(env, g.id).then((o) => o.online.live, () => 0) : 0;
   return { slug: g.slug, title: g.title, tagline: g.tagline, description: g.description, tags: g.tags, author: g.author, author_id: g.owner_id, price_cents: g.price_cents, rating_sum: g.rating_sum, rating_count: g.rating_count,
-    cover: g.cover_key ? `${origin}/api/media/${g.cover_key}` : null, age: g.age, playing, plays: g.plays, published_at: g.published_at, updated_at: g.updated_at, coming_soon: !live, release_note: g.release_note || null };
+    cover: g.cover_key ? `${origin}/api/media/${g.cover_key}` : null, age: g.age, playing, plays: g.plays, published_at: g.published_at, updated_at: g.updated_at, coming_soon: !live, release_note: g.release_note || null, hidden_at: g.hidden_at ?? null };
 }
 
 // The embeddable game card: the one page any site may frame. Play opens the game on HearthCade in a new tab.
@@ -845,21 +923,69 @@ app.get('/oembed', async (c) => {
   return c.json(oembed(origin, brand, g, embedSize(c.req.query('maxwidth'), c.req.query('maxheight'))), 200, cors);
 });
 
+async function creatorDynamicMeta(env: Env, sites: SiteOrigins, origin: string, brand: string, site: unknown[], path: string): Promise<PageMeta | null> {
+  const sm = path.match(/^\/creator-store\/([^/]+)$/);
+  if (sm) {
+    let slug: string;
+    try { slug = decodeURIComponent(sm[1]); } catch { return null; }
+    const row = await env.DB.prepare(
+      `SELECT p.slug, p.title, p.tagline, p.skill_price_cents, p.hidden_at, p.cover_key, u.name AS author,
+              (SELECT gs.description FROM game_skills gs WHERE gs.project_id = p.id AND gs.version <= p.live_version ORDER BY gs.version DESC LIMIT 1) AS skill_desc
+       FROM projects p JOIN users u ON u.id = p.owner_id
+       WHERE p.slug = ? AND p.status = 'live' AND p.open_implementation = 1`,
+    ).bind(slug).first<{ slug: string; title: string; tagline: string | null; skill_price_cents: number; hidden_at: number | null; cover_key: string | null; author: string; skill_desc: string | null }>().catch(() => null);
+    if (!row) return null;
+    if (row.hidden_at != null) return { title: brand, description: brand, path, noindex: true };
+    const meta = skillPage(origin, brand, {
+      slug: row.slug,
+      title: row.title,
+      tagline: row.tagline,
+      skill_desc: row.skill_desc,
+      skill_price_cents: row.skill_price_cents,
+      author: row.author,
+      cover: row.cover_key ? `${sites.play}/api/media/${row.cover_key}` : null,
+    });
+    return { ...meta, jsonld: [...(meta.jsonld || []), ...site] };
+  }
+  const gm = path.match(/^\/docs\/guide\/([a-z0-9-]{1,60})$/);
+  if (gm) {
+    const name = gm[1];
+    const guide = GUIDES.find(([f]) => f === `${name}.md`);
+    if (!guide && name !== 'github-action') return null;
+    const summary = guide
+      ? guide[1]
+      : 'GitHub Actions workflow template for deploying and verifying HearthCade game previews on push.';
+    const meta = guidePage(origin, brand, name, summary, sites.play);
+    return { ...meta, jsonld: [...(meta.jsonld || []), ...site] };
+  }
+  return null;
+}
+
 /** The page's meta tags, JSON-LD and noscript summary for the app's HTML, or null to send it as it is. */
 async function pageMeta(env: Env, sites: SiteOrigins, siteKind: Site, path: string): Promise<PageMeta | null> {
   const brand = (await getSettings(env)).brand_name || 'HearthCade';
   if (siteKind === 'admin') return { title: `${brand} Admin`, description: brand, path, noindex: true };
-  if (isPrivatePath(path)) return { title: brand, description: brand, path, noindex: true };
+  if (isNoindexPath(path)) return { title: brand, description: brand, path, noindex: true };
   const origin = siteKind === 'creator' ? sites.creator : sites.play;
   const site = siteJsonLd(origin, brand, OPERATOR, siteKind === 'creator' ? 'creator' : 'play');
+  const { metas: verifMetas } = parseSiteVerification(env.GOOGLE_SITE_VERIFICATION);
   if (siteKind === 'creator') {
-    if (path === '/' || path === '/create') return { ...creatorHomePage(origin, brand, path), jsonld: site };
+    if (path === '/' || path === '/create') {
+      return { ...creatorHomePage(origin, brand, path), ...(path === '/' && verifMetas.length ? { verificationTokens: verifMetas } : {}), jsonld: site };
+    }
+    const dyn = await creatorDynamicMeta(env, sites, origin, brand, site, path);
+    if (dyn) return dyn;
+    if (/^\/(?:creator-store|docs\/guide)\//.test(path)) return null;
     const st = staticPage(origin, brand, path, sites.play);
     return st ? { ...st, jsonld: site } : null;
   }
   if (path === '/') {
-    const games = (await liveGames(env, 60)).filter((g) => !((g.age || 0) >= 18)).slice(0, 40);
-    return { ...homePage(origin, brand, games), jsonld: site };
+    const games = (await liveGames(env, 60).catch(() => [])).filter((g) => !((g.age || 0) >= 18)).slice(0, 40);
+    return { ...homePage(origin, brand, games), ...(verifMetas.length ? { verificationTokens: verifMetas } : {}), jsonld: site };
+  }
+  if (path === '/legal') {
+    const st = staticPage(origin, brand, '/legal/terms');
+    return st ? { ...st, jsonld: site } : null;
   }
   const m = path.match(/^\/g\/([^/]+)$/);
   if (m) {
@@ -872,6 +998,7 @@ async function pageMeta(env: Env, sites: SiteOrigins, siteKind: Site, path: stri
     const meta = gamePage(origin, brand, { slug: g.slug, title: g.title, tagline: g.tagline, description: g.description, genre: tags[0] || null, tags: tags.slice(1), price_cents: g.price_cents, author: g.author,
       rating_sum: g.rating_sum, rating_count: g.rating_count, cover: (g.age || 0) >= 18 ? null : g.cover, age: g.age, published_at: g.published_at, updated_at: g.updated_at, plays: g.plays,
       multiplayer: tags.some((x) => ['multiplayer', 'co-op', 'pvp', 'local-multiplayer'].includes(x)) });
+    if (g.hidden_at != null) return { ...meta, noindex: true };
     // the link card other sites show: players in it now, rating and price, and the embed for sites that read oEmbed
     // a coming soon page (src/wishlist.js): no play facts yet, just when
     if (g.coming_soon) return { ...meta, title: `${g.title}: coming soon | ${brand}`, description: `${g.tagline ? g.tagline.replace(/[.!?]?$/, '.') : ''} Coming soon${g.release_note ? ` (${g.release_note})` : ''} on ${brand}. Wishlist it to hear when it is out.`.trim(), jsonld: site };
@@ -888,7 +1015,72 @@ async function pageMeta(env: Env, sites: SiteOrigins, siteKind: Site, path: stri
     const meta = creatorPage(origin, brand, { id: u.id, name: u.name, joined_at: u.created_at, followers, games });
     return { ...meta, jsonld: [...(meta.jsonld || []), ...site] };
   }
-  const st = staticPage(origin, brand, path);
+  const catm = path.match(/^\/c\/([^/]+)$/);
+  if (catm) {
+    let tag: string;
+    try { tag = decodeURIComponent(catm[1]).trim().toLowerCase(); } catch { return null; }
+    if (!(GENRES as readonly string[]).includes(tag) && !(TAGS as readonly string[]).includes(tag)) return null;
+    const like = '%"' + tag.replace(/[\\%_]/g, '\\$&') + '"%';
+    const [cntRow, games] = await Promise.all([
+      env.DB.prepare("SELECT COUNT(*) AS n FROM projects WHERE status = 'live' AND hidden_at IS NULL AND tags LIKE ? ESCAPE '\\'").bind(like).first<{ n: number }>().catch(() => null),
+      env.DB.prepare("SELECT slug, title, tagline FROM projects WHERE status = 'live' AND hidden_at IS NULL AND COALESCE(age, 0) < 18 AND tags LIKE ? ESCAPE '\\' ORDER BY plays DESC LIMIT 24").bind(like).all<{ slug: string; title: string; tagline: string | null }>().then((r) => r.results).catch(() => []),
+    ]);
+    const meta = categoryPage(origin, brand, tag, cntRow?.n || 0, games);
+    return { ...meta, jsonld: [...(meta.jsonld || []), ...site] };
+  }
+  const jm = path.match(/^\/jams\/([a-z0-9-]{3,60})$/);
+  if (jm) {
+    const t = now();
+    const j = await env.DB.prepare(
+      `SELECT j.slug, j.kind, j.title, j.theme, j.description, j.starts_at, j.ends_at, j.voting_ends_at, u.name AS host_name
+       FROM jams j LEFT JOIN users u ON u.id = j.host_id
+       WHERE j.slug = ? AND j.status = 'active'`,
+    ).bind(jm[1]).first<{ slug: string; kind: string; title: string; theme: string | null; description: string | null; starts_at: number; ends_at: number; voting_ends_at: number | null; host_name: string | null }>().catch(() => null);
+    if (!j) return null;
+    const meta = jamPage(origin, brand, { ...j, theme: j.starts_at > t ? null : j.theme }, t);
+    return { ...meta, jsonld: [...(meta.jsonld || []), ...site] };
+  }
+  const colm = path.match(/^\/collections\/([a-z0-9-]{1,60})$/);
+  if (colm) {
+    const col = await env.DB.prepare(
+      `SELECT c.id, c.slug, c.title, c.description, c.public, c.hidden_at, u.name AS owner_name
+       FROM collections c LEFT JOIN users u ON u.id = c.owner_id
+       WHERE c.slug = ?`,
+    ).bind(colm[1]).first<{ id: string; slug: string; title: string; description: string | null; public: number; hidden_at: number | null; owner_name: string | null }>().catch(() => null);
+    if (!col) return null;
+    if (!col.public || col.hidden_at != null) return { title: brand, description: brand, path, noindex: true };
+    const games = await env.DB.prepare(
+      `SELECT p.slug, p.title, p.tagline
+       FROM collection_games g JOIN projects p ON p.id = g.project_id
+       WHERE g.collection_id = ? AND p.status = 'live' AND p.hidden_at IS NULL AND COALESCE(p.age, 0) < 18
+       ORDER BY g.position LIMIT 24`,
+    ).bind(col.id).all<{ slug: string; title: string; tagline: string | null }>().then((r) => r.results).catch(() => []);
+    const meta = collectionPage(origin, brand, col, games);
+    return { ...meta, jsonld: [...(meta.jsonld || []), ...site] };
+  }
+  const bm = path.match(/^\/bundles\/([a-z0-9-]{1,60})$/);
+  if (bm) {
+    const b = await env.DB.prepare(
+      `SELECT b.id, b.slug, b.title, b.description, b.percent_off, u.name AS owner_name
+       FROM bundles b LEFT JOIN users u ON u.id = b.owner_id
+       WHERE b.slug = ?`,
+    ).bind(bm[1]).first<{ id: string; slug: string; title: string; description: string | null; percent_off: number; owner_name: string | null }>().catch(() => null);
+    if (!b) return null;
+    const games = await env.DB.prepare(
+      `SELECT p.slug, p.title, p.price_cents
+       FROM bundle_games g JOIN projects p ON p.id = g.project_id
+       WHERE g.bundle_id = ? AND p.status = 'live' AND p.hidden_at IS NULL AND p.price_cents > 0
+       ORDER BY g.position`,
+    ).bind(b.id).all<{ slug: string; title: string; price_cents: number }>().then((r) => r.results).catch(() => []);
+    if (games.length < 2) return null;
+    const meta = bundlePage(origin, brand, b, games);
+    return { ...meta, jsonld: [...(meta.jsonld || []), ...site] };
+  }
+  if (!sites.split) {
+    const dyn = await creatorDynamicMeta(env, sites, origin, brand, site, path);
+    if (dyn) return dyn;
+  }
+  const st = staticPage(origin, brand, path, sites.play);
   return st ? { ...st, jsonld: site } : null;
 }
 
@@ -898,12 +1090,14 @@ const CREATOR_PATHS = /^\/(?:|console|create|creator-store|docs|team|license|wor
 const ADMIN_PATHS = /^\/(?:|overview|settings|users|games|money|risk|reports|admin|claim-admin|login|forgot|reset|account|offline)(?:\/.*)?$/;
 const knownAppPath = (path: string, site: Site = 'play') =>
   site === 'creator' ? CREATOR_PATHS.test(path) : site === 'admin' ? ADMIN_PATHS.test(path) : PLAY_PATHS.test(path);
+const DYNAMIC_ENTITY_PATH = /^\/(?:g|creator|c|jams|collections|bundles|creator-store|docs\/guide)\//;
 
 // Anything else is the web app (served from static assets; unknown paths fall back to index.html), with the page's own
 // meta in its HTML for crawlers and link previews.
 app.all('*', async (c) => {
   const served = await c.env.ASSETS.fetch(c.req.raw);
-  if (c.req.method !== 'GET' || served.status !== 200 || !(served.headers.get('content-type') || '').includes('text/html')) return served;
+  const method = c.req.method;
+  if ((method !== 'GET' && method !== 'HEAD') || served.status !== 200 || !(served.headers.get('content-type') || '').includes('text/html')) return served;
   const path = new URL(c.req.url).pathname.replace(/\/+$/, '') || '/';
   const siteKind = c.get('site'), sites = c.get('sites'), metaOrigin = siteKind === 'creator' ? sites.creator : siteKind === 'admin' ? sites.admin : sites.play;
   if (siteKind === 'admin' && (path === '/signup' || path === '/verify')) return c.redirect('/login', 302);
@@ -918,22 +1112,22 @@ app.all('*', async (c) => {
       ? marked.replace('href="/icons/apple-touch-icon.png"', `href="/icons/${siteKind}-apple-touch.png"`)
       : marked;
   };
-  // An address the app has no page for, or a game or creator that does not exist, answers 404 with a do-not-index hint,
+  // An address the app has no page for, or a dynamic entity that does not exist, answers 404 with a do-not-index hint,
   // so search engines never index empty "not found" pages (audit L10). The app still renders its own not-found page.
-  if (!knownAppPath(path, siteKind) || (!meta && /^\/(g|creator)\//.test(path))) {
-    const h = new Headers(res.headers); h.set('x-robots-tag', 'noindex'); h.set('cache-control', 'no-store');
+  if (!knownAppPath(path, siteKind) || (!meta && DYNAMIC_ENTITY_PATH.test(path))) {
+    const h = new Headers(res.headers); h.set('x-robots-tag', 'noindex, nofollow'); h.set('cache-control', 'no-store');
     h.delete('content-length'); h.delete('etag');
-    return new Response(withSiteAssets(await res.text()), { status: 404, headers: h });
+    return new Response(method === 'HEAD' ? null : withSiteAssets(await res.text()), { status: 404, headers: h });
   }
   if (!meta || meta === 'error') {
     const h = new Headers(res.headers); h.delete('content-length'); h.delete('etag');
-    return new Response(withSiteAssets(await res.text()), { status: res.status, headers: h });
+    return new Response(method === 'HEAD' ? null : withSiteAssets(await res.text()), { status: res.status, headers: h });
   }
   const h = new Headers(res.headers); h.delete('content-length'); h.delete('etag');
   if (meta.noindex) h.set('x-robots-tag', 'noindex, nofollow');
   // A page without a picture of its own shares the site's logo card (scripts/splash.mjs).
   const shared = meta.image ? meta : { ...meta, image: `${metaOrigin}/icons/og-${siteKind === 'creator' ? 'creator' : 'play'}.png` };
-  return new Response(injectMeta(withSiteAssets(await res.text()), metaOrigin, shared), { status: 200, headers: h });
+  return new Response(method === 'HEAD' ? null : injectMeta(withSiteAssets(await res.text()), metaOrigin, shared), { status: 200, headers: h });
 });
 
 // ----- wiring ----------------------------------------------------------------------------------
@@ -1014,7 +1208,7 @@ function isolated(res: Response): Response {
 
 /** Personal pages, sign-in, the API and MCP are never indexed, whatever answers them (src/seo.ts). */
 function unlisted(path: string, res: Response): Response {
-  if (!isPrivatePath(path) || res.status === 101 || res.headers.has('x-robots-tag')) return res;
+  if (!isNoindexPath(path) || res.status === 101 || res.headers.has('x-robots-tag')) return res;
   // set in place where the headers can be changed: a new Response would lose encodeBody "manual" (a precompressed game
   // file would be compressed a second time)
   try { res.headers.set('x-robots-tag', 'noindex, nofollow'); return res; } catch { /* headers of a fetched response */ }
@@ -1249,6 +1443,12 @@ const handler = {
     const uiSites = resolveSiteOrigins(env, url);
     const uiAncestors = () => Array.from(new Set([env.CREATOR_ORIGIN ? env.CREATOR_ORIGIN.replace(/\/+$/, '') : uiSites.creator].filter(Boolean)));
     if (gh && hostKind(env) !== 'local' && url.host.toLowerCase() === `${PLUGIN_UI_LABEL}.${gh}`) {
+      if (url.pathname === '/robots.txt' && (request.method === 'GET' || request.method === 'HEAD')) {
+        return new Response(request.method === 'HEAD' ? null : adminRobotsTxt(), {
+          status: 200,
+          headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=3600', 'x-robots-tag': 'noindex, nofollow' },
+        });
+      }
       return url.pathname === PLUGIN_UI_PATH && request.method === 'GET' ? pluginUiFrame(uiAncestors(), connectOrigins(url.searchParams.get('c'))) : new Response('Not found', { status: 404, headers: { 'x-robots-tag': 'noindex, nofollow' } });
     }
     if (gh && hostKind(env) !== 'local' && url.host.toLowerCase().endsWith('.' + gh)) {

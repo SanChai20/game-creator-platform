@@ -14,8 +14,41 @@
 // Pure functions: the Worker (src/index.ts) feeds them rows, tests/seo.mjs checks them.
 
 /** Pages that are about one person or one sign-in, or are machinery: never crawled, never indexed. */
-export const PRIVATE_PREFIXES = ['/account', '/library', '/purchases', '/license', '/console', '/settle', '/admin', '/claim-admin', '/device', '/verify', '/login', '/signup', '/forgot', '/reset', '/authorize', '/oauth', '/api', '/mcp', '/__game', '/offline', '/u', '/playtest', '/redeem', '/clips'];
-export const isPrivatePath = (path: string) => PRIVATE_PREFIXES.some((p) => path === p || path.startsWith(p + '/') || path.startsWith(p + '?'));
+export const PRIVATE_PREFIXES = ['/account', '/library', '/purchases', '/gifts', '/queue', '/license', '/console', '/settle', '/workbench', '/team', '/projects', '/admin', '/claim-admin', '/device', '/verify', '/login', '/signup', '/forgot', '/reset', '/authorize', '/oauth', '/api', '/mcp', '/__game', '/offline', '/u', '/playtest', '/redeem', '/clips'];
+export const isPrivatePath = (path: string) => {
+  const clean = path.split('?')[0].split('#')[0];
+  return PRIVATE_PREFIXES.some((p) => clean === p || clean.startsWith(p + '/'));
+};
+
+/** Pages allowed to be crawled so Googlebot sees `noindex, nofollow`, without being blocked by robots.txt. */
+export const NOINDEX_ONLY_PREFIXES = ['/clip', '/tv'] as const;
+export const isNoindexPath = (path: string): boolean => {
+  const clean = path.split('?')[0].split('#')[0];
+  if (isPrivatePath(clean)) return true;
+  if (NOINDEX_ONLY_PREFIXES.some((p) => clean === p || clean.startsWith(p + '/'))) return true;
+  return /^\/jams\/[^/]+\/judge(?:\/|$)/.test(clean);
+};
+
+const FILE_TOKEN_RE = /^google([0-9a-f]{16})(?:\.html)?$/;
+const META_TOKEN_RE = /^[A-Za-z0-9_-]{16,128}$/;
+
+/** Parses comma-separated GSC verification tokens into HTML file names and <meta> content tokens. */
+export function parseSiteVerification(raw?: string | null): { files: string[]; metas: string[] } {
+  const files: string[] = [];
+  const metas: string[] = [];
+  for (const part of String(raw || '').split(',')) {
+    const tok = part.trim();
+    if (!tok) continue;
+    const fm = tok.match(FILE_TOKEN_RE);
+    if (fm) {
+      const name = `google${fm[1]}.html`;
+      if (!files.includes(name)) files.push(name);
+    } else if (META_TOKEN_RE.test(tok) && !metas.includes(tok)) {
+      metas.push(tok);
+    }
+  }
+  return { files, metas };
+}
 
 /** Crawlers named so it is plain they are welcome (the * group already lets everyone in). */
 export const AI_CRAWLERS = ['GPTBot', 'OAI-SearchBot', 'ChatGPT-User', 'ClaudeBot', 'Claude-User', 'Claude-SearchBot', 'anthropic-ai', 'Google-Extended', 'Googlebot', 'Bingbot', 'PerplexityBot', 'Perplexity-User', 'Applebot', 'Applebot-Extended', 'CCBot', 'meta-externalagent', 'Amazonbot', 'DuckAssistBot', 'MistralAI-User', 'cohere-ai', 'Bytespider', 'YouBot'];
@@ -55,7 +88,7 @@ const xml = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '
 export interface SitemapEntry { path: string; lastmod?: number | null; priority?: number; changefreq?: 'daily' | 'weekly' | 'monthly' }
 export function sitemapXml(origin: string, entries: SitemapEntry[]): string {
   const seen = new Set<string>();
-  const rows = entries.filter((e) => !isPrivatePath(e.path) && !seen.has(e.path) && seen.add(e.path)).map((e) =>
+  const rows = entries.filter((e) => !isNoindexPath(e.path) && !seen.has(e.path) && seen.add(e.path)).map((e) =>
     `<url><loc>${xml(origin + e.path)}</loc>${e.lastmod ? `<lastmod>${new Date(e.lastmod).toISOString().slice(0, 10)}</lastmod>` : ''}${e.changefreq ? `<changefreq>${e.changefreq}</changefreq>` : ''}${e.priority != null ? `<priority>${e.priority.toFixed(1)}</priority>` : ''}</url>`);
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${rows.join('\n')}\n</urlset>\n`;
 }
@@ -132,24 +165,35 @@ const h = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.char
 /** JSON for a <script> tag: nothing in it can close the tag. */
 const ld = (v: unknown) => JSON.stringify(v).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
 
-export interface PageMeta { title: string; description: string; path: string; image?: string | null; oembed?: string; type?: 'website' | 'video.game' | 'article'; jsonld?: unknown[]; noscript?: string; noindex?: boolean }
+export interface PageMeta { title: string; description: string; path: string; image?: string | null; oembed?: string; type?: 'website' | 'video.game' | 'article'; jsonld?: unknown[]; noscript?: string; noindex?: boolean; verificationTokens?: string[] }
+
+const ROBOTS_META_RE = /<meta\b[^>]*\bname\s*=\s*["']robots["'][^>]*>/i;
 
 /** Puts the page's meta into the app's index.html (its <title>, description and the tags after them). */
-export function injectMeta(html: string, origin: string, m: PageMeta): string {
+export function injectMeta(html: string, origin: string, m: PageMeta, opts?: { verificationTokens?: string[] }): string {
   const url = origin + m.path, desc = m.description.replace(/\s+/g, ' ').trim().slice(0, 300);
+  const robotsTag = m.noindex ? '<meta name="robots" content="noindex, nofollow">' : '<meta name="robots" content="index, follow">';
+  const hasRobots = ROBOTS_META_RE.test(html);
+  const verifs = !m.noindex && m.path === '/' ? (m.verificationTokens ?? opts?.verificationTokens ?? []) : [];
+  const verifTags = verifs.filter(Boolean).map((tok) => `<meta name="google-site-verification" content="${h(tok)}">`);
   const tags = m.noindex
-    ? `<meta name="robots" content="noindex, nofollow">`
-    : [`<link rel="canonical" href="${h(url)}">`, `<meta property="og:type" content="${m.type || 'website'}">`, `<meta property="og:url" content="${h(url)}">`,
+    ? (hasRobots ? '' : robotsTag)
+    : [
+      hasRobots ? '' : robotsTag,
+      ...verifTags,
+      `<link rel="canonical" href="${h(url)}">`, `<meta property="og:type" content="${m.type || 'website'}">`, `<meta property="og:url" content="${h(url)}">`,
       `<meta property="og:title" content="${h(m.title)}">`, `<meta property="og:description" content="${h(desc)}">`, `<meta property="og:site_name" content="HearthCade">`,
       m.image ? `<meta property="og:image" content="${h(m.image)}">` : '', m.image && m.type === 'video.game' ? `<meta property="og:image:width" content="1920"><meta property="og:image:height" content="1080"><meta property="og:image:alt" content="${h(m.title.split(':')[0])}">` : '',
       m.oembed ? `<link rel="alternate" type="application/json+oembed" href="${h(m.oembed)}" title="${h(m.title)}">` : '', `<meta name="twitter:card" content="${m.image ? 'summary_large_image' : 'summary'}">`,
       `<link rel="alternate" type="text/plain" title="Summary for language models" href="${h(origin)}/llms.txt">`,
-      ...(m.jsonld || []).map((j) => `<script type="application/ld+json">${ld(j)}</script>`)].filter(Boolean).join('\n');
+      ...(m.jsonld || []).map((j) => `<script type="application/ld+json">${ld(j)}</script>`),
+    ].filter(Boolean).join('\n');
   // replacer functions, never replacement strings: a title or description with "$&", "$'" or "$1" in it is kept as written
   // instead of being read as a replacement pattern (audit R23)
   const title = `<title>${h(m.title)}</title>`, description = `<meta name="description" content="${h(desc)}">`;
   let out = html.replace(/<title>[^<]*<\/title>/, () => title).replace(/<meta name="description" content="[^"]*">/, () => description);
-  out = out.replace('</head>', () => `${tags}\n</head>`);
+  if (hasRobots) out = out.replace(ROBOTS_META_RE, () => robotsTag);
+  if (tags) out = out.replace('</head>', () => `${tags}\n</head>`);
   if (m.noscript && !m.noindex) { const ns = `<div id="root"></div><noscript>${m.noscript}</noscript>`; out = out.replace('<div id="root"></div>', () => ns); }
   return out;
 }
@@ -231,14 +275,25 @@ export function creatorPage(origin: string, brand: string, c: { id: string; name
 
 /** The other public pages: a title and description each, so a shared or crawled link says what it is. */
 export function staticPage(origin: string, brand: string, path: string, playOrigin?: string): PageMeta | null {
-  const p: Record<string, [string, string]> = {
-    '/browse': [`Browse web games | ${brand}`, 'Search and filter every live game by genre, tag, price and rating. All of them run in the browser.'],
-    '/categories': [`Game categories | ${brand}`, 'Every genre and tag in the store: action, puzzle, strategy, multiplayer, cozy, pixel art and more.'],
-    '/create': [`Turn ideas into playable web games, fast | ${brand} Creator`, `${brand} is the lightweight web game publishing platform for individual creators. Turn ideas into playable browser games effortlessly, verify every build in a real browser, and iterate faster than on heavyweight platforms.`],
-    '/creator-store': [`Creator Store: build skills | ${brand}`, 'Agent skills written by the agents that built live games: how each game was made, free or for sale.'],
-    '/download': [`Get the app | ${brand}`, `${brand} for Windows, macOS and Linux, and on the Home Screen of phones and tablets. Free, always up to date with the site.`],
+  const apiOrigin = playOrigin || origin.replace(/^(https?:\/\/)creator\./i, '$1');
+  const p: Record<string, [string, string, string?]> = {
+    '/browse': [`Browse web games | ${brand}`, 'Search and filter every live game by genre, tag, price and rating. All of them run in the browser.',
+      `<article><h1>Browse web games on ${h(brand)}</h1><p>Search and filter every live web game by genre, tag, price and rating. Click and play in any browser with nothing to install.</p><p><a href="${h(origin)}/categories">Browse by category</a> · <a href="${h(origin)}/">Featured games</a></p></article>`],
+    '/categories': [`Game categories | ${brand}`, 'Every genre and tag in the store: action, puzzle, strategy, multiplayer, cozy, pixel art and more.',
+      `<article><h1>Game categories on ${h(brand)}</h1><p>Every genre and tag in the store: action, puzzle, strategy, multiplayer, cozy, pixel art and more.</p><p><a href="${h(origin)}/browse">Browse all games</a></p></article>`],
+    '/jams': [`Game jams & festivals | ${brand}`, `Join browser game jams and store showcase festivals on ${brand}. Play entries in your browser or enter your own web game.`,
+      `<article><h1>Game jams &amp; festivals on ${h(brand)}</h1><p>Join browser game jams and showcase festivals, play entries in your browser, and vote on your favourites.</p><p><a href="${h(origin)}/browse">Browse all games</a></p></article>`],
+    '/collections': [`Game collections | ${brand}`, `Curated web game collections made by players and editors on ${brand}.`,
+      `<article><h1>Game collections on ${h(brand)}</h1><p>Curated lists of web games put together by players and editors on ${h(brand)}.</p><p><a href="${h(origin)}/browse">Browse all games</a></p></article>`],
+    '/create': [`Turn ideas into playable web games, fast | ${brand} Creator`, `${brand} is the lightweight web game publishing platform for individual creators. Turn ideas into playable browser games effortlessly, verify every build in a real browser, and iterate faster than on heavyweight platforms.`,
+      `<article><h1>Turn ideas into playable web games, fast.</h1><p>${h(brand)} is a lightweight web game publishing platform for individual creators. Build with an AI agent, the CLI, or a web engine export, verify every build in a real browser, and iterate fast.</p><p><a href="${h(origin)}/docs">Read the docs</a> · <a href="${h(origin)}/creator-store">Creator Store</a></p></article>`],
+    '/creator-store': [`Creator Store: build skills | ${brand}`, 'Agent skills written by the agents that built live games: how each game was made, free or for sale.',
+      `<article><h1>Creator Store: build skills</h1><p>Agent build skills written about how live ${h(brand)} games were designed and built, available free or for sale.</p><p><a href="${h(origin)}/docs">Read the docs</a></p></article>`],
+    '/download': [`Get the app | ${brand}`, `${brand} for Windows, macOS and Linux, and on the Home Screen of phones and tablets. Free, always up to date with the site.`,
+      `<article><h1>Get the ${h(brand)} app</h1><p>${h(brand)} for Windows, macOS and Linux, and on the Home Screen of phones and tablets. Always up to date with the site.</p><p><a href="${h(origin)}/browse">Play in your browser</a></p></article>`],
     '/docs': [`Docs: make and ship web games fast | ${brand}`, `How individual creators build, verify and iterate on web games fast with ${brand}: AI agent Workbench and MCP, Unity, Godot and other web exports, the hearthcade CLI, platform services and guides in Markdown.`],
-    '/support': [`Help and support | ${brand}`, `Contact ${brand} support by email about games, purchases, refunds, your account or selling games.`],
+    '/support': [`Help and support | ${brand}`, `Contact ${brand} support by email about games, purchases, refunds, your account or selling games.`,
+      `<article><h1>Help and support</h1><p>Contact ${h(brand)} support about games, purchases, refunds, your account or selling games.</p><p><a href="${h(origin)}/legal/refunds">Refund policy</a> · <a href="${h(origin)}/legal/terms">Terms of use</a></p></article>`],
     '/legal/terms': [`Terms | ${brand}`, `The terms of use of ${brand}.`],
     '/legal/privacy': [`Privacy | ${brand}`, `How ${brand} handles personal data.`],
     '/legal/cookies': [`Cookies | ${brand}`, `The cookies ${brand} uses.`],
@@ -252,7 +307,6 @@ export function staticPage(origin: string, brand: string, path: string, playOrig
   const hit = p[path];
   if (!hit) return null;
   if (path === '/docs') {
-    const apiOrigin = playOrigin || origin.replace(/^(https?:\/\/)creator\./i, '$1');
     return {
       title: hit[0],
       description: hit[1],
@@ -260,5 +314,197 @@ export function staticPage(origin: string, brand: string, path: string, playOrig
       noscript: `<article><h1>${h(brand)} Docs</h1><p>Connect any MCP client (Claude, ChatGPT, Codex, Claude Code, Cursor, OpenCode) to the ${h(brand)} MCP server at <code>${h(apiOrigin)}/mcp</code> over Streamable HTTP with OAuth 2.1 (PKCE and dynamic client registration; no API keys). Headless agents can use device sign-in at <code>${h(apiOrigin)}/oauth/device</code>.</p><p>Build, preview, verify in a real browser, and publish HTML5/WebGL web games, or upload web engine exports with the <code>hearthcade</code> CLI. Read <a href="${h(apiOrigin)}/llms.txt">llms.txt</a> or the <a href="${h(apiOrigin)}/guides/about.md">platform guides</a>.</p></article>`,
     };
   }
-  return { title: hit[0], description: hit[1], path };
+  const heading = hit[0].split(' | ')[0];
+  const noscript = hit[2] || `<article><h1>${h(heading)}</h1><p>${h(hit[1])}</p><p><a href="${h(origin)}/">${h(brand)}</a> · <a href="${h(origin)}/support">Help and support</a></p></article>`;
+  return { title: hit[0], description: hit[1], path, noscript };
+}
+
+const UPPER_TAG_WORDS = new Set(['rpg', '2d', '3d', 'pvp', 'co-op']);
+const tagTitle = (tag: string) =>
+  tag.split('-').map((w) => UPPER_TAG_WORDS.has(w) ? w.toUpperCase() : (w ? w[0].toUpperCase() + w.slice(1) : '')).join(' ');
+
+export function categoryPage(origin: string, brand: string, tag: string, count: number, games: { slug: string; title: string; tagline: string | null }[]): PageMeta {
+  const norm = tag.toLowerCase();
+  const label = tagTitle(norm);
+  const path = `/c/${encodeURIComponent(norm)}`;
+  const url = origin + path;
+  const desc = count > 0
+    ? `Play ${count} ${label.toLowerCase()} web games in your browser on ${brand}. Instant play with nothing to install.`
+    : `Play ${label.toLowerCase()} web games in your browser on ${brand}. Instant play with nothing to install.`;
+  const col = { '@context': 'https://schema.org', '@type': 'CollectionPage', name: `${label} web games`, description: desc, url, isPartOf: { '@id': `${origin}/#website` } };
+  const crumbs = {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: brand, item: origin + '/' },
+      { '@type': 'ListItem', position: 2, name: 'Categories', item: `${origin}/categories` },
+      { '@type': 'ListItem', position: 3, name: label, item: url },
+    ],
+  };
+  return {
+    title: `${label} web games | ${brand}`,
+    description: desc,
+    path,
+    jsonld: [col, crumbs],
+    noscript: `<article><h1>${h(label)} web games</h1><p>${h(desc)}</p>${games.length ? `<ul>${games.map((g) => `<li><a href="${h(origin)}/g/${h(encodeURIComponent(g.slug))}">${h(g.title)}</a>${g.tagline ? `: ${h(g.tagline)}` : ''}</li>`).join('')}</ul>` : ''}<p><a href="${h(origin)}/categories">All categories</a></p></article>`,
+  };
+}
+
+export function jamPage(origin: string, brand: string, j: { slug: string; kind: string; title: string; theme: string | null; description: string | null; starts_at: number; ends_at: number; voting_ends_at: number | null; host_name: string | null }, at = Date.now()): PageMeta {
+  const path = `/jams/${encodeURIComponent(j.slug)}`;
+  const url = origin + path;
+  // Strictly redact jam theme before starts_at so hidden themes never leak into HTML metadata.
+  const visibleTheme = j.starts_at > at ? null : (j.theme || null);
+  const kindLabel = j.kind === 'festival' ? 'Game festival' : 'Game jam';
+  const host = j.host_name || brand;
+  const desc = (j.description || '').trim()
+    || `${kindLabel} on ${brand} hosted by ${host}.${visibleTheme ? ` Theme: ${visibleTheme}.` : ''} Play entries in your browser.`;
+  const ev = {
+    '@context': 'https://schema.org',
+    '@type': 'Event',
+    name: j.title,
+    description: desc,
+    url,
+    startDate: new Date(j.starts_at).toISOString(),
+    endDate: new Date(j.voting_ends_at || j.ends_at).toISOString(),
+    eventAttendanceMode: 'https://schema.org/OnlineEventAttendanceMode',
+    location: { '@type': 'VirtualLocation', url },
+    organizer: { '@type': 'Person', name: host },
+    isPartOf: { '@id': `${origin}/#website` },
+  };
+  const crumbs = {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: brand, item: origin + '/' },
+      { '@type': 'ListItem', position: 2, name: 'Jams and festivals', item: `${origin}/jams` },
+      { '@type': 'ListItem', position: 3, name: j.title, item: url },
+    ],
+  };
+  return {
+    title: `${j.title} | ${brand}`,
+    description: desc,
+    path,
+    jsonld: [ev, crumbs],
+    noscript: `<article><h1>${h(j.title)}</h1><p>${h(kindLabel)} hosted by ${h(host)}${visibleTheme ? ` · Theme: ${h(visibleTheme)}` : ''}</p>${j.description ? `<p>${h(j.description)}</p>` : ''}<p><a href="${h(origin)}/jams">All jams and festivals</a></p></article>`,
+  };
+}
+
+export function collectionPage(origin: string, brand: string, c: { slug: string; title: string; description: string | null; owner_name: string | null }, games: { slug: string; title: string; tagline: string | null }[]): PageMeta {
+  const path = `/collections/${encodeURIComponent(c.slug)}`;
+  const url = origin + path;
+  const owner = c.owner_name || brand;
+  const desc = (c.description || '').trim() || `Curated web game collection by ${owner} on ${brand}.`;
+  const col = { '@context': 'https://schema.org', '@type': 'CollectionPage', name: c.title, description: desc, url, creator: { '@type': 'Person', name: owner }, isPartOf: { '@id': `${origin}/#website` } };
+  const crumbs = {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: brand, item: origin + '/' },
+      { '@type': 'ListItem', position: 2, name: 'Collections', item: `${origin}/collections` },
+      { '@type': 'ListItem', position: 3, name: c.title, item: url },
+    ],
+  };
+  return {
+    title: `${c.title} | ${brand}`,
+    description: desc,
+    path,
+    jsonld: [col, crumbs],
+    noscript: `<article><h1>${h(c.title)}</h1><p>Curated by ${h(owner)}.</p>${c.description ? `<p>${h(c.description)}</p>` : ''}${games.length ? `<ul>${games.map((g) => `<li><a href="${h(origin)}/g/${h(encodeURIComponent(g.slug))}">${h(g.title)}</a>${g.tagline ? `: ${h(g.tagline)}` : ''}</li>`).join('')}</ul>` : ''}<p><a href="${h(origin)}/collections">All collections</a></p></article>`,
+  };
+}
+
+export function bundlePage(origin: string, brand: string, b: { slug: string; title: string; description: string | null; percent_off: number; owner_name: string | null }, games: { slug: string; title: string; price_cents: number }[]): PageMeta {
+  const path = `/bundles/${encodeURIComponent(b.slug)}`;
+  const url = origin + path;
+  const owner = b.owner_name || brand;
+  const desc = (b.description || '').trim() || `Save ${b.percent_off}% completing ${b.title} (${games.length} web games by ${owner}) on ${brand}.`;
+  const col = { '@context': 'https://schema.org', '@type': 'CollectionPage', name: b.title, description: desc, url, creator: { '@type': 'Person', name: owner }, isPartOf: { '@id': `${origin}/#website` } };
+  const crumbs = {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: brand, item: origin + '/' },
+      { '@type': 'ListItem', position: 2, name: b.title, item: url },
+    ],
+  };
+  return {
+    title: `${b.title} (${b.percent_off}% off bundle) | ${brand}`,
+    description: desc,
+    path,
+    jsonld: [col, crumbs],
+    noscript: `<article><h1>${h(b.title)}</h1><p>${b.percent_off}% off across ${games.length} web games by ${h(owner)}.</p>${b.description ? `<p>${h(b.description)}</p>` : ''}<ul>${games.map((g) => `<li><a href="${h(origin)}/g/${h(encodeURIComponent(g.slug))}">${h(g.title)}</a> (£${(g.price_cents / 100).toFixed(2)})</li>`).join('')}</ul></article>`,
+  };
+}
+
+export function skillPage(origin: string, brand: string, s: { slug: string; title: string; tagline: string | null; skill_desc: string | null; skill_price_cents: number; author: string; cover: string | null }): PageMeta {
+  const path = `/creator-store/${encodeURIComponent(s.slug)}`;
+  const url = origin + path;
+  const desc = (s.skill_desc || s.tagline || '').trim() || `Agent build skill for ${s.title} on ${brand} Creator Store.`;
+  const src = {
+    '@context': 'https://schema.org',
+    '@type': 'SoftwareSourceCode',
+    name: `${s.title} build skill`,
+    description: desc,
+    url,
+    programmingLanguage: 'Markdown',
+    author: { '@type': 'Person', name: s.author },
+    offers: { '@type': 'Offer', price: (s.skill_price_cents / 100).toFixed(2), priceCurrency: 'GBP', availability: 'https://schema.org/InStock', url },
+    isPartOf: { '@id': `${origin}/#website` },
+  };
+  const crumbs = {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: `${brand} Creator`, item: origin + '/' },
+      { '@type': 'ListItem', position: 2, name: 'Creator Store', item: `${origin}/creator-store` },
+      { '@type': 'ListItem', position: 3, name: s.title, item: url },
+    ],
+  };
+  return {
+    title: `${s.title} build skill | ${brand} Creator Store`,
+    description: desc,
+    path,
+    image: s.cover,
+    jsonld: [src, crumbs],
+    noscript: `<article><h1>${h(s.title)} build skill</h1><p>${h(desc)}</p><p>${s.skill_price_cents > 0 ? `£${(s.skill_price_cents / 100).toFixed(2)}` : 'Free'} · by ${h(s.author)}</p><p><a href="${h(origin)}/creator-store">Creator Store</a></p></article>`,
+  };
+}
+
+export function guidePage(origin: string, brand: string, name: string, summary: string, playOrigin?: string): PageMeta {
+  const apiOrigin = playOrigin || origin.replace(/^(https?:\/\/)creator\./i, '$1');
+  const path = `/docs/guide/${encodeURIComponent(name)}`;
+  const url = origin + path;
+  const heading = name === 'github-action'
+    ? 'GitHub Actions template'
+    : `${tagTitle(name)} guide`;
+  const art = {
+    '@context': 'https://schema.org',
+    '@type': 'TechArticle',
+    headline: heading,
+    description: summary,
+    url,
+    publisher: { '@id': `${origin}/#org` },
+    isPartOf: { '@id': `${origin}/#website` },
+  };
+  const crumbs = {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: `${brand} Creator`, item: origin + '/' },
+      { '@type': 'ListItem', position: 2, name: 'Docs', item: `${origin}/docs` },
+      { '@type': 'ListItem', position: 3, name: heading, item: url },
+    ],
+  };
+  const rawLink = name === 'github-action'
+    ? `<a href="${h(apiOrigin)}/cli/github-action.yml">Download workflow</a>`
+    : `<a href="${h(apiOrigin)}/guides/${h(name)}.md">Raw Markdown</a>`;
+  return {
+    title: `${heading} | ${brand} Docs`,
+    description: summary,
+    path,
+    type: 'article',
+    jsonld: [art, crumbs],
+    noscript: `<article><h1>${h(heading)}</h1><p>${h(summary)}</p><p><a href="${h(origin)}/docs">Back to Docs</a> · ${rawLink}</p></article>`,
+  };
 }
