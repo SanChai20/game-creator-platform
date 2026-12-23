@@ -1,11 +1,12 @@
 #!/bin/bash
-# Runs the sandbox suites against the payments test Worker and rewrites the results in docs/wise-sandbox-test-results.md.
+# Runs the Stripe Connect + USD sandbox suites against the payments test Worker and writes a summary report to
+# paytest/out/report.md (or --write <doc> inside paytest/report.mjs).
 #   bash paytest/run.sh            every suite
-#   bash paytest/run.sh wise       the Wise suites (04 to 09)
-#   bash paytest/run.sh stripe     the Stripe suites (01 to 03 with 03b, 10 to 14; 14 is the 30-purchase load run)
-#   bash paytest/run.sh 05 07      the suites whose file names start with these numbers
+#   bash paytest/run.sh connect    the Connect onboarding/safety and jam-prize suites (04, 05)
+#   bash paytest/run.sh stripe     the Stripe direct-charge suites (01 to 03b, 10, 12 to 14)
+#   bash paytest/run.sh 01 04      the suites whose file names start with these numbers
 # Needs PAYTEST_KEY (or paytest/out/key, written by `PAYTEST_ROTATE_KEY=1 bash paytest/deploy.sh`). PAYTEST_URL defaults
-# to the test Worker. Suites run one after another: they share the payout queue, the settings and Wise's rate limits.
+# to the test Worker. Suites run one after another: they share the pool of selling accounts and staging settings.
 cd "$(dirname "$0")/.."
 if [ -z "${NODE_USE_ENV_PROXY:-}" ] && [ -n "${HTTP_PROXY:-}${HTTPS_PROXY:-}${http_proxy:-}${https_proxy:-}" ]; then
   export NODE_USE_ENV_PROXY=1
@@ -21,8 +22,8 @@ want="${*:-all}"
 pick() {
   case "$want" in
     all) ls paytest/tests/[0-9][0-9]-*.mjs paytest/tests/[0-9][0-9][a-z]-*.mjs 2>/dev/null | sort ;;
-    wise) ls paytest/tests/[0-9][0-9]-*.mjs paytest/tests/[0-9][0-9][a-z]-*.mjs 2>/dev/null | sort | grep -v '/0[123][a-z]\?-' | grep -v '/1[0-4][a-z]\?-' ;;
-    stripe) ls paytest/tests/0[123]-*.mjs paytest/tests/0[123][a-z]-*.mjs paytest/tests/1[0-4]-*.mjs 2>/dev/null | sort ;;
+    connect) ls paytest/tests/0[45]-*.mjs 2>/dev/null | sort ;;
+    stripe) ls paytest/tests/0[123]-*.mjs paytest/tests/0[123][a-z]-*.mjs paytest/tests/1[0234]-*.mjs 2>/dev/null | sort ;;
     *) for n in $want; do ls paytest/tests/"$n"-*.mjs; done ;;
   esac
 }

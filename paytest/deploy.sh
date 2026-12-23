@@ -2,7 +2,7 @@
 # Deploys the payments test Worker (see paytest/README.md) from the checked-out commit: the platform's own code behind
 # paytest/index.ts, on its own database, bucket and KV, with the same bindings as wrangler.jsonc (omitting Lane B CRON_AI
 # by default so staging never burns real Workers AI credits on synthetic paytest data; set PAYTEST_ENABLE_AI_CRON=1 to opt in).
-# Needs CLOUDFLARE_API_TOKEN. Secrets (Stripe test key, Wise sandbox token, PAYTEST_KEY ...) are set once with
+# Needs CLOUDFLARE_API_TOKEN. Secrets (Stripe test key, webhook secrets, PAYTEST_KEY, PAYTEST_ACCOUNTS ...) are set once with
 # `wrangler secret put -c wrangler.paytest.jsonc`; the Worker refuses to run on anything but sandbox credentials.
 set -e
 cd "$(dirname "$0")/.."
