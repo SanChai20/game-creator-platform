@@ -1,6 +1,9 @@
 // Layer 3 HTTP Adapter: Profiles, Jams, Review Replies, Board, Clips, Levels, Collections & Copyright.
 import { AppError, notFound, type Env, type Project, type User } from '../../env';
-import { clientNet, ipHash, isGuestId, rateLimit, requireUser, type Ctx } from '../../auth';
+import { clientNet, ipHash, isGuestId, loginIdOf, rateLimit, requireUser, type Ctx } from '../../auth';
+import { CONFIRM_WINDOW_MS } from '../../email-auth';
+import { hasStrongFactor, requireMfa } from '../../mfa';
+import { actingJudge, assertJamJudge, findJamJudge, getJudgeView, saveJuryRanking, saveJuryScore } from '../../jam-jury';
 import { uaHashOf } from '../../risk';
 import { accessFor } from '../../collab';
 import { can } from '../../collab-core';
@@ -284,7 +287,7 @@ api.get('/jams/:slug', async (c) => {
     await evaluatePlayerPlayClockBadges(c.env, j.id, u.id).catch(() => null);
   }
   const view = (await localJams(c, [publicView(j, u?.id)], lang))[0] as any;
-  const [list, prizes, badges, frozenSnapshot, myPass, opts, rawWarmUp] = await Promise.all([
+  const [list, prizes, badges, frozenSnapshot, myPass, opts, rawWarmUp, myJudge] = await Promise.all([
     entriesOf(c.env.DB, j, u?.id, undefined, { lang }) as Promise<any[]>,
     prizesOf(c.env.DB, j.id, lang),
     badgesForJam(c.env.DB, j.id, lang),
@@ -296,6 +299,7 @@ api.get('/jams/:slug', async (c) => {
       : Promise.resolve(null),
     u ? entryOptions(c.env.DB, j, u.id) : Promise.resolve(null),
     u && view.phase === 'voting' ? warmUpQueue(c.env.DB, j, u.id) : Promise.resolve(null),
+    u ? findJamJudge(c.env.DB, j.id, u.id) : Promise.resolve(null),
   ]);
   const entryBadgeMap = await badgesForProjects(
     c.env.DB,
@@ -327,6 +331,7 @@ api.get('/jams/:slug', async (c) => {
     frozen_snapshot: frozenSnapshot,
     warm_up: warmUp,
     my_pass: myPass || null,
+    is_judge: !!myJudge,
     ...(opts
       ? {
           eligible: opts.eligible,
@@ -464,6 +469,74 @@ api.put('/jams/:slug/votes/:pid', async (c) => {
     ? await evaluatePlayerPlayClockBadges(c.env, j.id, u.id).catch(() => ({ awarded: [] as string[] }))
     : { awarded: [] as string[] };
   return c.json({ ...r, ...(br.awarded.length ? { badges_awarded: br.awarded } : {}) });
+});
+
+async function judgeJamOf(c: Ctx) {
+  const key = c.req.param('slug');
+  const u = c.get('user') as User | undefined;
+  const j =
+    ((await jamBySlug(c.env.DB, key)) as any) ||
+    (await c.env.DB.prepare('SELECT j.*, u.name AS host_name FROM jams j LEFT JOIN users u ON u.id = j.host_id WHERE j.id = ?')
+      .bind(key)
+      .first<any>());
+  if (!j || (j.status === 'cancelled' && !(u && (u.id === j.host_id || u.role === 'admin')))) {
+    throw notFound('No such jam.');
+  }
+  return j;
+}
+
+api.get('/jams/:slug/judge', async (c) => {
+  const me = requireUser(c);
+  const j = await judgeJamOf(c);
+  const lang = jamLang(c);
+  const [view, localized, mfaSetup, sid] = await Promise.all([
+    getJudgeView(c.env.DB, j, me.id, c.get('origin')),
+    localJams(c, [publicView(j, me.id)], lang),
+    hasStrongFactor(c.env, me),
+    loginIdOf(c.req.raw, c.get('site')),
+  ]);
+  const sessionSite = c.get('site') === 'admin' ? 'admin' : 'app';
+  const sess = sid
+    ? await c.env.DB.prepare('SELECT mfa_at FROM sessions WHERE id = ? AND site = ?').bind(sid, sessionSite).first<{ mfa_at: number | null }>()
+    : null;
+  const mfaVerified = !!(mfaSetup && sess?.mfa_at && sess.mfa_at + CONFIRM_WINDOW_MS >= now());
+  c.header('cache-control', 'private, no-store');
+  return c.json({
+    jam: localized[0],
+    ...view,
+    mfa_setup: mfaSetup,
+    mfa_verified: mfaVerified,
+  });
+});
+
+api.post('/jams/:slug/judge/scores', async (c) => {
+  const me = requireUser(c);
+  await rateLimit(c.env, 'jamjudge:' + me.id, 120, 3600);
+  const j = await judgeJamOf(c);
+  const b = await c.req.json<{ judge_id?: unknown; project_id?: unknown; scores?: unknown; note?: unknown; comment?: unknown }>().catch(() => ({} as Record<string, unknown>));
+  actingJudge(me.id, b.judge_id);
+  await assertJamJudge(c.env.DB, j.id, me.id);
+  if (j.results_status === 'frozen') {
+    throw new AppError(409, 'Cannot submit jury scores after results are frozen.', 'results_frozen');
+  }
+  await requireMfa(c);
+  await saveJuryScore(c.env.DB, j, me.id, b);
+  return c.json({ ok: true });
+});
+
+api.post('/jams/:slug/judge/rankings', async (c) => {
+  const me = requireUser(c);
+  await rateLimit(c.env, 'jamjudge:' + me.id, 120, 3600);
+  const j = await judgeJamOf(c);
+  const b = await c.req.json<{ judge_id?: unknown; batch_id?: unknown; round?: unknown; order?: unknown; note?: unknown; comment?: unknown }>().catch(() => ({} as Record<string, unknown>));
+  actingJudge(me.id, b.judge_id);
+  await assertJamJudge(c.env.DB, j.id, me.id);
+  if (j.results_status === 'frozen') {
+    throw new AppError(409, 'Cannot submit jury rankings after results are frozen.', 'results_frozen');
+  }
+  await requireMfa(c);
+  const r = await saveJuryRanking(c.env.DB, j, me.id, b);
+  return c.json({ ok: true, ...r });
 });
 
 // Creator replies to reviews and game community board ([ARCH-P2-1]: NEEDS.community)
