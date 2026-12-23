@@ -33,11 +33,11 @@ function d1() {
 const defaults = Object.fromEntries(Object.entries(SETTING_DEFS).map(([k, d]) => [k, d.v]));
 const S = { ...defaults, refund_window_hours: 0 };
 
-test('defaults (payments v7.3): the skill commission is the standard 15%, its own admin setting, apart from the game cuts', () => {
-  assert.equal(SETTING_DEFS.skill_fee_percent.v, 15);
+test('defaults (Connect + USD): the skill commission is 5%, its own admin setting, apart from the game cuts', () => {
+  assert.equal(SETTING_DEFS.skill_fee_percent.v, 5);
   assert.equal(SETTING_DEFS.skill_fee_percent.group, 'Creator Store');
-  assert.equal(SETTING_DEFS.platform_fee_percent.v, 15);
-  assert.equal(SETTING_DEFS.platform_fee_open_percent.v, 8);
+  assert.equal(SETTING_DEFS.platform_fee_percent.v, 10);
+  assert.equal(SETTING_DEFS.platform_fee_open_percent.v, 5);
   assert.equal(SETTING_DEFS.skill_required_to_publish.v, true);
 });
 
@@ -81,13 +81,13 @@ test('Copy skill gives a complete SKILL.md: front matter, source, body and measu
   assert.ok(skillName('x'.repeat(100)).length <= 64);
 });
 
-test('commission: a free skill lowers the game cut to 8%; a sold skill keeps 15% and pays 15% on skill sales', () => {
+test('commission: a free skill lowers the game cut to 5%; a sold skill keeps 10% and pays 5% on skill sales', () => {
   assert.equal(freeSkillShared({ open_implementation: 1, skill_price_cents: 0 }), true);
   assert.equal(freeSkillShared({ open_implementation: 1, skill_price_cents: 999 }), false);
   assert.equal(freeSkillShared({ open_implementation: 0, skill_price_cents: 0 }), false);
-  assert.equal(splitSale(1000, S, freeSkillShared({ open_implementation: 1, skill_price_cents: 0 })).cut, 80);
-  assert.equal(splitSale(1000, S, freeSkillShared({ open_implementation: 1, skill_price_cents: 999 })).cut, 150);
-  assert.deepEqual(splitSkillSale(2000, S), { fee: 300, net: 1700, cut: 300, cut_percent: 15, bps: 1500 });
+  assert.equal(splitSale(1000, S, freeSkillShared({ open_implementation: 1, skill_price_cents: 0 })).cut, 50);
+  assert.equal(splitSale(1000, S, freeSkillShared({ open_implementation: 1, skill_price_cents: 999 })).cut, 100);
+  assert.deepEqual(splitSkillSale(2000, S), { fee: 100, net: 1900, cut: 100, cut_percent: 5, bps: 500 });
   assert.equal(splitSkillSale(2000, { ...S, skill_fee_percent: 12 }).net, 1760);   // adjustable in the admin panel
 });
 
@@ -107,7 +107,7 @@ test('skill sales are their own: own table, own counter; refunds and chargebacks
   await recordPurchase(env, S, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'Bloom', priceCents: 1500, provider: 'stripe', providerRef: 'cs_skill', paymentIntent: 'pi_skill', item: 'skill' });
   const p = project(env);
   assert.equal(p.sales, 1); assert.equal(p.skill_sales, 1);
-  assert.deepEqual({ ...env.DB.sql.prepare("SELECT fee_cents, net_cents FROM skill_purchases").get() }, { fee_cents: 225, net_cents: 1275 });
+  assert.deepEqual({ ...env.DB.sql.prepare("SELECT fee_cents, net_cents FROM skill_purchases").get() }, { fee_cents: 75, net_cents: 1425 });
   assert.equal(await owns(env, 'u_buyer', 'g1'), true);
   assert.equal(await ownsSkill(env, 'u_buyer', 'g1'), true);
   // a refund made in the Stripe Dashboard: once
@@ -126,7 +126,7 @@ test('skill sales are their own: own table, own counter; refunds and chargebacks
   assert.equal(project(env).skill_sales, 1);
   // a lost chargeback ends access and the sale
   assert.equal(await disputePurchase(env, 'pi_skill2'), true);
-  assert.equal(await disputeLost(env, 'pi_skill2'), true);
+  assert.equal((await disputeLost(env, 'pi_skill2'))?.item, 'skill');
   assert.equal(await ownsSkill(env, 'u_other', 'g1'), false);
   assert.equal(project(env).skill_sales, 0);
 });
@@ -242,21 +242,21 @@ test('a paid skill shows its content only to buyers, the creator and admins; a f
 
 test('a skill price stays within the platform range, and cannot be set before a skill exists', async () => {
   const env = await world();
-  env.DB.sql.exec("UPDATE users SET creator = 1, creator_plan = 'lifetime' WHERE id = 'u_maker'");
+  env.DB.sql.exec("UPDATE users SET creator = 1, creator_plan = 'lifetime', stripe_account = 'acct_maker', stripe_country = 'GB', stripe_charges_enabled = 1 WHERE id = 'u_maker'");
   env.DB.sql.exec("UPDATE projects SET skill_price_cents = 0");
   await assert.rejects(setSkillPrice(env, S, project(env), 999, 'c'), /no build skill to sell/);
   await writeSkill(env, project(env), { version: 2, content: GOOD }, 'agent');
-  await assert.rejects(setSkillPrice(env, S, project(env), 50, 'c'), /from £1\.99/);
+  await assert.rejects(setSkillPrice(env, S, project(env), 50, 'c'), /from \$1\.99/);
   await assert.rejects(setSkillPrice(env, { ...S, paid_skills_enabled: false }, project(env), 999, 'c'), /turned off/);
-  // active creators need no payout profile or tax form to price or sell a build skill; confirmed sanctions still blocks it
+  // a creator with a ready selling account can price and sell a build skill; an L4 risk stop still blocks it
   await setSkillPrice(env, S, project(env), 999, 'c');
   assert.equal(project(env).skill_price_cents, 999);
   const item = await storeItem(env, 'https://h.test', { id: 'u_buyer', role: 'user' }, 'bloom', false);
-  assert.equal(item.buy.for_sale, true, 'paid skill is for_sale without payout profile');
-  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, sanctions_status, submitted_at, updated_at) VALUES ('u_maker', 'Maker', 'US', 'W-9', 'USD', 'blocked', 0, 0)");
+  assert.equal(item.buy.for_sale, true, 'paid skill is for_sale with ready selling account');
+  env.DB.sql.exec("INSERT INTO risk_cases (creator_id, level, level_since, finding_level, updated_at) VALUES ('u_maker', 4, 0, 4, 0)");
   await assert.rejects(setSkillPrice(env, S, project(env), 1200, 'c'), (e) => e.code === 'seller_barred');
   const blocked = await storeItem(env, 'https://h.test', { id: 'u_buyer', role: 'user' }, 'bloom', false);
-  assert.equal(blocked.buy.for_sale, false, 'confirmed sanctions stops skill sales');
+  assert.equal(blocked.buy.for_sale, false, 'L4 risk stop stops skill sales');
   await setSkillPrice(env, S, project(env), 0, 'c');
   assert.equal(project(env).skill_price_cents, 0);
 });
@@ -280,8 +280,8 @@ test('free build skills need no creator license; selling a paid build skill requ
     (e) => e.status === 403 && e.code === 'license_required',
   );
 
-  // Licensed creator sets a paid price, then term license expires: cannot raise/change paid price, CAN switch back to free (0)
-  env.DB.sql.prepare("UPDATE users SET creator = 1, creator_plan = 'term', creator_until = ? WHERE id = 'u_maker'").run(Date.now() + 86400_000);
+  // Licensed creator with a ready selling account sets a paid price, then term license expires: cannot raise/change paid price, CAN switch back to free (0)
+  env.DB.sql.prepare("UPDATE users SET creator = 1, creator_plan = 'term', creator_until = ?, stripe_account = 'acct_maker', stripe_country = 'GB', stripe_charges_enabled = 1 WHERE id = 'u_maker'").run(Date.now() + 86400_000);
   await setSkillPrice(env, S, project(env), 999, 'c');
   assert.equal(project(env).skill_price_cents, 999);
   env.DB.sql.exec("UPDATE users SET creator_until = 1 WHERE id = 'u_maker'");

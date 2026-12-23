@@ -121,14 +121,12 @@ test('risk.ts: crowded CGNAT suppression, subsidy_extraction, isGhost, and value
   assert.ok(R.signalsFor(vtUnplayed, S).some((s) => s.code === 'value_transfer'), '80s total play < 300s -> value_transfer');
 });
 
-test('risk.ts: loadFacts batched IN queries, dynamic buyer_account_age_h, ACCOUNT_EXISTENCE:FAILURE exclusion, third_party_payout key, fileAppeal 409', async () => {
+test('risk.ts: loadFacts batched IN queries, dynamic buyer_account_age_h, fileAppeal 409', async () => {
   const DB = d1();
   DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('maker', 'm@x.test', 'Maker', '', 'user', 'active', 0), ('b1', 'b1@x.test', 'B1', '', 'user', 'active', ?), ('adm', 'adm@x.test', 'Adm', '', 'admin', 'active', 0)".replace('?', String(T - 2 * 3600_000)));
   DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g1', 'maker', 'g1', 'G1', 'live', 500, 0, 0)");
   // Purchase with buyer_account_age_h NULL so loadFacts derives it dynamically from users.created_at (2h)
-  DB.sql.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, status, provider, provider_ref, currency, buyer_account_age_h, created_at) VALUES ('p1', 'b1', 'g1', 'maker', 500, 50, 450, 'paid', 'stripe', 'cs1', 'gbp', NULL, ?)").run(T - DAY);
-  // Two payout_recipients with ACCOUNT_EXISTENCE: FAILURE should NOT count as nameMismatches
-  DB.sql.prepare("INSERT INTO payout_recipients (id, user_id, currency, type, country, holder, last4, verification_type, verification_outcome, verification_status, created_at) VALUES ('r1', 'maker', 'GBP', 'sort_code', 'GB', 'Maker', '1111', 'ACCOUNT_EXISTENCE', 'FAILURE', 'blocked', ?), ('r2', 'maker', 'GBP', 'sort_code', 'GB', 'Maker', '2222', 'ACCOUNT_EXISTENCE', 'FAILURE', 'blocked', ?)").run(T - DAY, T - DAY);
+  DB.sql.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, status, provider, provider_ref, currency, buyer_account_age_h, created_at) VALUES ('p1', 'b1', 'g1', 'maker', 500, 50, 450, 'paid', 'stripe', 'cs1', 'usd', NULL, ?)").run(T - DAY);
 
   // Track queries to ensure batched IN (...) queries are used instead of per-buyer sequential queries
   const origPrepare = DB.prepare;
@@ -138,15 +136,8 @@ test('risk.ts: loadFacts batched IN queries, dynamic buyer_account_age_h, ACCOUN
   DB.prepare = origPrepare;
 
   assert.equal(f.sales.length, 1);
-  assert.equal(f.sales[0].payerAgeH, 0 <= f.sales[0].payerAgeH ? f.sales[0].payerAgeH : -1);
   assert.ok(f.sales[0].payerAgeH >= 0 && f.sales[0].payerAgeH <= 24, `dynamic buyer_account_age_h=${f.sales[0].payerAgeH}`);
-  assert.equal(f.nameMismatches, 0, 'ACCOUNT_EXISTENCE: FAILURE excluded from nameMismatches');
   assert.ok(queries.some((q) => /FROM users WHERE id IN \(/.test(q)));
-
-  // third_party_payout uses stable key ['third_party_payout']
-  const tp = R.signalsFor(facts({ nameMismatches: 2 }), S).find((s) => s.code === 'third_party_payout');
-  assert.ok(tp);
-  assert.deepEqual(tp.keys, ['third_party_payout']);
 
   // fileAppeal throws 409 appeal_not_needed without open restriction
   await assert.rejects(
@@ -173,7 +164,7 @@ test('confirmFinding(offplatform) triggers takedownGame(offplatform_money) and s
   // Second non-minor takedown 10 days later preserves the earlier MIN(removal_refund_since)
   const later = Date.now() + 10 * DAY;
   const pRow = DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get();
-  await takedownGame(env, pRow, 'misleading', 'second issue later', 'adm', async () => 0, later);
+  await takedownGame(env, pRow, 'misleading', 'second issue later', 'adm', later);
   const gAfter2 = DB.sql.prepare("SELECT removal_refund_since, takedown_category FROM projects WHERE id = 'g1'").get();
   assert.equal(gAfter2.takedown_category, 'misleading');
   assert.equal(gAfter2.removal_refund_since, firstSince, 'MIN(removal_refund_since) preserved on second takedown');

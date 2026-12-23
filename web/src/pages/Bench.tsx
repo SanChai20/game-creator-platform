@@ -4,7 +4,7 @@
 // bench with the vendor's embed script; everything inside the frame is the bench's own. Beside it the page plays the
 // game: the preview an agent deploys opens there by itself (bench-preview.tsx).
 import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
-import { api, ApiError, Link, t } from '../lib';
+import { api, ApiError, Link, t, useLang } from '../lib';
 import { Button, Notice } from '../ui';
 import { useFillWindow } from '../chromeless';
 import type { PvProject } from '../bench-games';
@@ -87,8 +87,9 @@ export function Bench() {
     if (stored(OPEN_KEY) === '0') setFresh(true); else show(true);
   }, [deployed]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // what the bench is told about this page: the game shown beside it
-  const context = useCallback(() => ({ site: 'hearthcade-creator', page: 'workbench', ...(game ? { project_id: game.id, project_title: game.title, preview_version: game.preview_version } : {}) }), [game]);
+  // what the bench is told about this page: the console's language and the game shown beside it
+  const language = useLang();
+  const context = useCallback(() => ({ site: 'hearthcade-creator', page: 'workbench', language, ...(game ? { project_id: game.id, project_title: game.title, preview_version: game.preview_version } : {}) }), [game, language]);
   const latest = useRef(context); latest.current = context;
   useEffect(() => { if (state === 'ready') inst.current?.updateContext?.(context()); }, [context, state]);
 

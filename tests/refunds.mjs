@@ -116,9 +116,8 @@ test('an eligible refund goes through at once, on the platform\'s account, and t
   assert.equal(row.status, 'refunded');
   assert.equal(row.decided_by, 'auto');
   assert.equal(row.refund_ref, 're_' + p.id);
-  assert.equal(row.platform_fee_cents, 150);
-  assert.equal(row.creator_net_cents, 850);
-  assert.equal(env.DB.sql.prepare("SELECT SUM(amount_cents) AS n FROM creator_ledger WHERE user_id = 'u_maker'").get().n, 0);
+  assert.equal(row.platform_fee_cents, 100);
+  assert.equal(row.creator_net_cents, 900);
   assert.equal(env.DB.sql.prepare("SELECT status FROM stripe_refunds WHERE id = ?").get('re_' + p.id).status, 'succeeded');
   assert.equal(row.stripe_refund_status, 'succeeded');
   assert.equal(row.note, 'Not my kind of game');
@@ -147,19 +146,16 @@ test('the Stripe refund is made on the platform\'s account, keyed on the purchas
   assert.equal(calls[0].headers['idempotency-key'], 'refund:pur_1:1', 'each attempt has its own key');
 });
 
-test('a pending refund changes nothing until it succeeds; one that fails leaves access and earnings and goes to an admin', async () => {
+test('a pending refund changes nothing until it succeeds; one that fails leaves access and goes to an admin', async () => {
   const { env } = await world();
-  const credit = () => env.DB.sql.prepare("SELECT COALESCE(SUM(amount_cents), 0) AS n FROM creator_ledger WHERE user_id = 'u_maker'").get().n;
   const p = env.DB.sql.prepare("SELECT * FROM purchases WHERE payment_intent = 'pi_1'").get();
   const r = await requestRefund(env, S, 'u_buyer', p.id, '', stubPay({ status: 'pending' }));
   const req = () => env.DB.sql.prepare('SELECT status, stripe_refund_status, failure_reason, review_reason FROM refund_requests WHERE id = ?').get(r.id);
   assert.equal(req().status, 'refunding');
   assert.equal(await owns(env, 'u_buyer', 'g1'), true, 'access stays while the refund is pending');
-  assert.equal(credit(), 850, 'and so does the creator\'s share (held, not reversed)');
   assert.equal(await syncRefund(env, { id: 're_' + p.id, status: 'failed', failure_reason: 'insufficient_funds', payment_intent: 'pi_1', amount: 1000 }), true);
   assert.deepEqual({ ...req() }, { status: 'pending', stripe_refund_status: 'failed', failure_reason: 'insufficient_funds', review_reason: 'refund_failed' });
   assert.equal(await owns(env, 'u_buyer', 'g1'), true);
-  assert.equal(credit(), 850);
   assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM stripe_refunds WHERE failed_at IS NOT NULL AND resolved_at IS NULL').get().n, 1, 'listed for an admin');
   // a late "pending" for the same refund cannot move it back
   await syncRefund(env, { id: 're_' + p.id, status: 'pending', payment_intent: 'pi_1', amount: 1000 });
@@ -175,20 +171,17 @@ test('a pending refund that succeeds later ends access and reverses the sale onc
   await syncRefund(env, { id: 're_' + p.id, status: 'succeeded', payment_intent: 'pi_1', amount: 1000 });
   assert.equal(env.DB.sql.prepare('SELECT status FROM refund_requests WHERE id = ?').get(r.id).status, 'refunded');
   assert.equal(await owns(env, 'u_buyer', 'g1'), false);
-  assert.deepEqual(env.DB.sql.prepare("SELECT kind, amount_cents FROM creator_ledger ORDER BY id").all().map((x) => [x.kind, x.amount_cents]), [['sale', 850], ['refund', -850]]);
+  assert.equal(env.DB.sql.prepare('SELECT status FROM purchases WHERE id = ?').get(p.id).status, 'refunded');
 });
 
-test('a refund that fails after it had succeeded gives the sale back once: access, the creator\'s share and the books', async () => {
+test('a refund that fails after it had succeeded gives the sale back once', async () => {
   const { env } = await world();
   const p = env.DB.sql.prepare("SELECT * FROM purchases WHERE payment_intent = 'pi_1'").get();
   await requestRefund(env, S, 'u_buyer', p.id, '', stubPay());
   assert.equal(await owns(env, 'u_buyer', 'g1'), false);
   assert.equal(await syncRefund(env, { id: 're_' + p.id, status: 'failed', failure_reason: 'expired_or_canceled_card', payment_intent: 'pi_1', amount: 1000 }), true);
   await syncRefund(env, { id: 're_' + p.id, status: 'failed', failure_reason: 'expired_or_canceled_card', payment_intent: 'pi_1', amount: 1000 });
-  assert.equal(await owns(env, 'u_buyer', 'g1'), true, 'the money stayed with the platform, so the buyer has the game again');
-  assert.deepEqual(env.DB.sql.prepare("SELECT kind, amount_cents FROM creator_ledger ORDER BY id").all().map((x) => [x.kind, x.amount_cents]), [['sale', 850], ['refund', -850], ['refund_failed', 850]]);
-  for (const x of env.DB.sql.prepare('SELECT entry, SUM(amount) AS s FROM finance_journal GROUP BY entry').all()) assert.equal(x.s, 0, x.entry);
-  assert.equal(env.DB.sql.prepare("SELECT SUM(amount) AS s FROM finance_journal WHERE account = 'creator_payable'").get().s, -850);
+  assert.equal(await owns(env, 'u_buyer', 'g1'), true, 'the money stayed with the seller, so the buyer has the game again');
   const q = env.DB.sql.prepare('SELECT status, review_reason FROM refund_requests WHERE purchase_id = ?').get(p.id);
   assert.deepEqual([q.status, q.review_reason], ['pending', 'refund_failed']);
   assert.equal(env.DB.sql.prepare("SELECT sales FROM projects WHERE id = 'g1'").get().sales, 1);
@@ -407,36 +400,33 @@ test('List 3: a first check-in sent as the last one, then a renewed token, is no
 test('PR-0A: settleOnce handles a partial refund on a dispute_lost sale without changing its status', async () => {
   const { env } = await world();
   const p = env.DB.sql.prepare("SELECT * FROM purchases WHERE payment_intent = 'pi_1'").get();
-  // Partial chargeback lost (£2 of £10): creator keeps 680p (80% of 850p), buyer keeps a chargeback_kept copy
-  await applyDispute(env, { id: 'dp_part', status: 'needs_response', amount: 200, currency: 'gbp', payment_intent: 'pi_1', balance_transactions: [{ id: 'txn_w', amount: -200, currency: 'gbp' }] });
-  assert.equal(await applyDispute(env, { id: 'dp_part', status: 'lost', amount: 200, currency: 'gbp', payment_intent: 'pi_1', balance_transactions: [{ id: 'txn_w', amount: -200, currency: 'gbp' }] }), 'lost');
+  // Partial chargeback lost ($2 of $10)
+  await applyDispute(env, { id: 'dp_part', status: 'needs_response', amount: 200, currency: 'usd', payment_intent: 'pi_1', balance_transactions: [{ id: 'txn_w', amount: -200, currency: 'usd' }] });
+  assert.equal(await applyDispute(env, { id: 'dp_part', status: 'lost', amount: 200, currency: 'usd', payment_intent: 'pi_1', balance_transactions: [{ id: 'txn_w', amount: -200, currency: 'usd' }] }), 'lost');
   assert.equal(env.DB.sql.prepare('SELECT status FROM purchases WHERE id = ?').get(p.id).status, 'dispute_lost');
 
-  // A £5 partial refund succeeds at Stripe (e.g. made before the dispute or settled late)
-  env.DB.sql.prepare("INSERT INTO stripe_refunds (id, payment_intent, purchase_id, amount, currency, status, requested_by, created_at, updated_at) VALUES ('re_part', 'pi_1', ?, 500, 'gbp', 'succeeded', 'stripe', 1, 1)").run(p.id);
+  // A $5 partial refund succeeds at Stripe
+  env.DB.sql.prepare("INSERT INTO stripe_refunds (id, payment_intent, purchase_id, amount, currency, status, requested_by, created_at, updated_at) VALUES ('re_part', 'pi_1', ?, 500, 'usd', 'succeeded', 'stripe', 1, 1)").run(p.id);
   assert.equal(await settleStripeRefunds(env, 'pi_1'), 'partial');
 
   const after = env.DB.sql.prepare('SELECT status, refunded_cents FROM purchases WHERE id = ?').get(p.id);
   assert.equal(after.status, 'dispute_lost', 'stays dispute_lost, never overwritten with refunded');
   assert.equal(after.refunded_cents, 500);
-  // Creator share reduced proportionally: 680 - 425 = 255p
-  assert.equal(env.DB.sql.prepare('SELECT SUM(amount_cents) AS n FROM creator_ledger WHERE ref = ?').get(p.id).n, 255);
-  for (const x of env.DB.sql.prepare('SELECT entry, SUM(amount) AS s FROM finance_journal GROUP BY entry').all()) assert.equal(x.s, 0, x.entry);
 });
 
 async function setupWonDuplicate(env) {
   const p1 = env.DB.sql.prepare("SELECT * FROM purchases WHERE payment_intent = 'pi_1'").get();
-  env.DB.sql.prepare("INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_pence, amount_pence, tax_pence, commission_bps, fee_policy, platform_pence, creator_pence, status, created_at) VALUES ('ord_1', 'u_buyer', 'game', 'g1', 'u_buyer', 'u_maker', 'gbp', 1000, 1000, 0, 1500, 'v7.3', 150, 850, 'paid', 0)").run();
+  env.DB.sql.prepare("INSERT INTO orders (id, user_id, kind, project_id, beneficiary_id, owner_id, currency, list_cents, amount_cents, tax_cents, commission_bps, fee_policy, platform_cents, creator_cents, status, created_at) VALUES ('ord_1', 'u_buyer', 'game', 'g1', 'u_buyer', 'u_maker', 'usd', 1000, 1000, 0, 1000, 'connect', 100, 900, 'paid', 0)").run();
   env.DB.sql.prepare("UPDATE purchases SET order_id = 'ord_1' WHERE id = ?").run(p1.id);
   // 1) First purchase loses dispute -> sales = 0
-  await applyDispute(env, { id: 'dp_dup', status: 'needs_response', amount: 1000, currency: 'gbp', payment_intent: 'pi_1', balance_transactions: [{ id: 'txn_w', amount: -1000, currency: 'gbp' }] });
-  await applyDispute(env, { id: 'dp_dup', status: 'lost', amount: 1000, currency: 'gbp', payment_intent: 'pi_1', balance_transactions: [{ id: 'txn_w', amount: -1000, currency: 'gbp' }] });
+  await applyDispute(env, { id: 'dp_dup', status: 'needs_response', amount: 1000, currency: 'usd', payment_intent: 'pi_1', balance_transactions: [{ id: 'txn_w', amount: -1000, currency: 'usd' }] });
+  await applyDispute(env, { id: 'dp_dup', status: 'lost', amount: 1000, currency: 'usd', payment_intent: 'pi_1', balance_transactions: [{ id: 'txn_w', amount: -1000, currency: 'usd' }] });
   assert.equal(env.DB.sql.prepare("SELECT sales FROM projects WHERE id = 'g1'").get().sales, 0);
   // 2) Buyer buys the game again -> sales = 1
   const p2 = await buy(env, 'g1', 'pi_2');
   assert.equal(env.DB.sql.prepare("SELECT sales FROM projects WHERE id = 'g1'").get().sales, 1);
   // 3) First purchase wins late -> won_duplicate, sales stays 1
-  assert.equal(await applyDispute(env, { id: 'dp_dup', status: 'won', amount: 1000, currency: 'gbp', payment_intent: 'pi_1', balance_transactions: [{ id: 'txn_w', amount: -1000, currency: 'gbp' }, { id: 'txn_r', amount: 1000, currency: 'gbp' }] }), 'won');
+  assert.equal(await applyDispute(env, { id: 'dp_dup', status: 'won', amount: 1000, currency: 'usd', payment_intent: 'pi_1', balance_transactions: [{ id: 'txn_w', amount: -1000, currency: 'usd' }, { id: 'txn_r', amount: 1000, currency: 'usd' }] }), 'won');
   assert.equal(env.DB.sql.prepare('SELECT status FROM purchases WHERE id = ?').get(p1.id).status, 'won_duplicate');
   assert.equal(env.DB.sql.prepare("SELECT sales FROM projects WHERE id = 'g1'").get().sales, 1);
   return { p1, p2 };
@@ -445,7 +435,7 @@ async function setupWonDuplicate(env) {
 test('PR-0A: settleOnce handles a full refund on a won_duplicate sale without decrementing sales or revoking the newer paid copy', async () => {
   const { env } = await world();
   const { p1, p2 } = await setupWonDuplicate(env);
-  env.DB.sql.prepare("INSERT INTO stripe_refunds (id, payment_intent, purchase_id, amount, currency, status, requested_by, created_at, updated_at) VALUES ('re_dup', 'pi_1', ?, 1000, 'gbp', 'succeeded', 'stripe', 1, 1)").run(p1.id);
+  env.DB.sql.prepare("INSERT INTO stripe_refunds (id, payment_intent, purchase_id, amount, currency, status, requested_by, created_at, updated_at) VALUES ('re_dup', 'pi_1', ?, 1000, 'usd', 'succeeded', 'stripe', 1, 1)").run(p1.id);
 
   assert.equal(await settleStripeRefunds(env, 'pi_1'), 'refunded');
 
@@ -453,9 +443,7 @@ test('PR-0A: settleOnce handles a full refund on a won_duplicate sale without de
   assert.equal(env.DB.sql.prepare('SELECT status FROM purchases WHERE id = ?').get(p2.id).status, 'paid');
   assert.equal(await owns(env, 'u_buyer', 'g1'), true, 'buyer keeps the newer paid copy');
   assert.equal(env.DB.sql.prepare("SELECT sales FROM projects WHERE id = 'g1'").get().sales, 1, 'projects.sales not decremented');
-  assert.equal(env.DB.sql.prepare('SELECT SUM(amount_cents) AS n FROM creator_ledger WHERE ref = ?').get(p1.id).n, 0);
   assert.equal(env.DB.sql.prepare("SELECT status FROM orders WHERE id = 'ord_1'").get().status, 'refunded');
-  for (const x of env.DB.sql.prepare('SELECT entry, SUM(amount) AS s FROM finance_journal GROUP BY entry').all()) assert.equal(x.s, 0, x.entry);
 });
 
 test('PR-0A: adminRefund succeeds on won_duplicate without decrementing projects.sales or revoking the newer paid copy', async () => {
@@ -463,7 +451,7 @@ test('PR-0A: adminRefund succeeds on won_duplicate without decrementing projects
   const { p1, p2 } = await setupWonDuplicate(env);
   const t = Date.now();
   env.DB.sql.prepare("INSERT INTO plays (id, project_id, version, env, user_id, login_id, started_at, last_beat_at, seen_at, seconds) VALUES ('pl_active', 'g1', 1, 'live', 'u_buyer', 'sess_keep', ?, ?, ?, 0)").run(t, t, t);
-  const pay = { calls: { refunds: [] }, async refund(pi, purchaseId) { this.calls.refunds.push({ pi, purchaseId }); return { id: 're_' + purchaseId, status: 'succeeded', amount: 1000, currency: 'gbp' }; } };
+  const pay = { calls: { refunds: [] }, async refund(pi, purchaseId) { this.calls.refunds.push({ pi, purchaseId }); return { id: 're_' + purchaseId, status: 'succeeded', amount: 1000, currency: 'usd' }; } };
 
   await adminRefund(env, S, 'u_admin', p1.id, pay);
 
@@ -473,8 +461,6 @@ test('PR-0A: adminRefund succeeds on won_duplicate without decrementing projects
   assert.equal(await owns(env, 'u_buyer', 'g1'), true);
   assert.equal(env.DB.sql.prepare("SELECT sales FROM projects WHERE id = 'g1'").get().sales, 1, 'projects.sales preserved');
   assert.equal(env.DB.sql.prepare("SELECT login_id FROM plays WHERE id = 'pl_active'").get().login_id, 'sess_keep', 'active play session not revoked');
-  assert.equal(env.DB.sql.prepare('SELECT SUM(amount_cents) AS n FROM creator_ledger WHERE ref = ?').get(p1.id).n, 0);
-  for (const x of env.DB.sql.prepare('SELECT entry, SUM(amount) AS s FROM finance_journal GROUP BY entry').all()) assert.equal(x.s, 0, x.entry);
 });
 
 // ---- PR-0C: gift takedown refunds & independent payer/recipient notification delivery -------------------------------
@@ -497,10 +483,10 @@ test('PR-0C: gift takedown refunds still email the payer when recipient deleted 
     // Recipient deletes their account
     env.DB.sql.prepare("DELETE FROM users WHERE id = 'u_rcpt'").run();
     const g2 = env.DB.sql.prepare("SELECT * FROM projects WHERE id = 'g2'").get();
-    await takedownGame(env, g2, 'fraud', 'scam', 'admin', async () => 0);
+    await takedownGame(env, g2, 'fraud', 'scam', 'admin');
     assert.equal(await removalRefunds(env, pay, 40, 'https://hearthcade.test'), 1);
     assert.deepEqual(pay.calls.refunds, [{ pi: 'pi_gift_del', purchaseId: pur.id }]);
-    assert.ok(sent.some((m) => m.to === 'payer@x.test' && /£10\.00/.test(m.subject)), 'payer still emailed when recipient deleted account');
+    assert.ok(sent.some((m) => m.to === 'payer@x.test' && /\$10\.00/.test(m.subject)), 'payer still emailed when recipient deleted account');
     assert.ok(sent.some((m) => m.to === 'm@x.test'), 'creator still emailed');
     for (const m of sent) {
       assert.doesNotMatch(m.subject, VENDOR);
@@ -524,7 +510,7 @@ test('PR-0C: gift takedown refunds still email the payer when recipient deleted 
     env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_payer2', 'payer2@x.test', 'Payer2', '', 'user', 'active', 0), ('u_rcpt2', 'rcpt2@x.test', 'Rcpt2', '', 'user', 'active', 0)").run();
     await recordPurchase(env, SALE, { userId: 'u_rcpt2', projectId: 'g3', ownerId: 'u_maker', title: 'Game i', priceCents: 1000, provider: 'stripe', providerRef: 'cs_gift_retry', paymentIntent: 'pi_gift_retry', giftedBy: 'u_payer2' });
     const g3 = env.DB.sql.prepare("SELECT * FROM projects WHERE id = 'g3'").get();
-    await takedownGame(env, g3, 'broken', 'broken', 'admin', async () => 0);
+    await takedownGame(env, g3, 'broken', 'broken', 'admin');
     await removalRefunds(env, pay, 40, 'https://hearthcade.test');
 
     assert.deepEqual(sent.map((m) => m.to).sort(), ['m@x.test', 'payer2@x.test']);
@@ -588,14 +574,14 @@ test('PR-0E: Stripe charge.dispute.created (needs_response) sends deduped moneyA
   env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_adm', 'adm@x.test', 'Admin', '', 'admin', 'active', 0)").run();
 
   // Seed a skill purchase and a creator_fee license payment
-  await recordPurchase(env, SALE, { userId: 'u_buyer', projectId: 'g2', ownerId: 'u_maker', title: 'Skill G2', priceCents: 1500, currency: 'gbp', provider: 'stripe', providerRef: 'cs_skill_d', paymentIntent: 'pi_skill_d', item: 'skill' });
-  env.DB.sql.prepare("INSERT INTO payments (id, user_id, kind, plan, amount_cents, currency, provider, provider_ref, payment_intent, status, created_at) VALUES ('pay_lic_d', 'u_maker', 'creator_fee', 'term', 1000, 'gbp', 'stripe', 'cs_lic_d', 'pi_lic_d', 'paid', 1000)").run();
+  await recordPurchase(env, SALE, { userId: 'u_buyer', projectId: 'g2', ownerId: 'u_maker', title: 'Skill G2', priceCents: 1500, currency: 'usd', provider: 'stripe', providerRef: 'cs_skill_d', paymentIntent: 'pi_skill_d', item: 'skill' });
+  env.DB.sql.prepare("INSERT INTO payments (id, user_id, kind, plan, amount_cents, currency, provider, provider_ref, payment_intent, status, created_at) VALUES ('pay_lic_d', 'u_maker', 'creator_fee', 'term', 1000, 'usd', 'stripe', 'cs_lic_d', 'pi_lic_d', 'paid', 1000)").run();
 
   const disputes = new Map([
-    ['dp_game', { id: 'dp_game', status: 'needs_response', amount: 1000, currency: 'gbp', reason: 'fraudulent', payment_intent: 'pi_1', evidence_details: { due_by: 1790000000 }, balance_transactions: [] }],
-    ['dp_skill', { id: 'dp_skill', status: 'needs_response', amount: 1500, currency: 'gbp', reason: 'unrecognized', payment_intent: 'pi_skill_d', evidence_details: { due_by: 1790000000 }, balance_transactions: [] }],
-    ['dp_lic', { id: 'dp_lic', status: 'needs_response', amount: 1000, currency: 'gbp', reason: 'fraudulent', payment_intent: 'pi_lic_d', evidence_details: { due_by: 1790000000 }, balance_transactions: [] }],
-    ['dp_unknown', { id: 'dp_unknown', status: 'needs_response', amount: 500, currency: 'gbp', reason: 'fraudulent', payment_intent: 'pi_unknown', evidence_details: { due_by: 1790000000 }, balance_transactions: [] }],
+    ['dp_game', { id: 'dp_game', status: 'needs_response', amount: 1000, currency: 'usd', reason: 'fraudulent', payment_intent: 'pi_1', evidence_details: { due_by: 1790000000 }, balance_transactions: [] }],
+    ['dp_skill', { id: 'dp_skill', status: 'needs_response', amount: 1500, currency: 'usd', reason: 'unrecognized', payment_intent: 'pi_skill_d', evidence_details: { due_by: 1790000000 }, balance_transactions: [] }],
+    ['dp_lic', { id: 'dp_lic', status: 'needs_response', amount: 1000, currency: 'usd', reason: 'fraudulent', payment_intent: 'pi_lic_d', evidence_details: { due_by: 1790000000 }, balance_transactions: [] }],
+    ['dp_unknown', { id: 'dp_unknown', status: 'needs_response', amount: 500, currency: 'usd', reason: 'fraudulent', payment_intent: 'pi_unknown', evidence_details: { due_by: 1790000000 }, balance_transactions: [] }],
   ]);
 
   const realFetch = globalThis.fetch;
@@ -611,28 +597,21 @@ test('PR-0E: Stripe charge.dispute.created (needs_response) sends deduped moneyA
 
   const adminMails = () => sent.filter((m) => m.to === 'adm@x.test');
   try {
-    // 1) Game sale dispute -> alerts once (deduped on replay)
+    // 1) Game & skill sale disputes belong to the creator's own selling account -> no admin alert
     await processStripeEvent(env, { id: 'evt_g1', type: 'charge.dispute.created', data: { object: { id: 'dp_game', payment_intent: 'pi_1' } } });
-    assert.equal(adminMails().length, 1, 'game sale dispute alerts admins');
-    assert.ok(adminMails().at(-1).text.includes('dp_game'));
-    await processStripeEvent(env, { id: 'evt_g2', type: 'charge.dispute.created', data: { object: { id: 'dp_game', payment_intent: 'pi_1' } } });
-    assert.equal(adminMails().length, 1, 'game sale dispute alert is deduped');
-
-    // 2) Skill sale dispute -> alerts once
     await processStripeEvent(env, { id: 'evt_s1', type: 'charge.dispute.created', data: { object: { id: 'dp_skill', payment_intent: 'pi_skill_d' } } });
-    assert.equal(adminMails().length, 2, 'skill sale dispute alerts admins');
-    assert.ok(adminMails().at(-1).text.includes('dp_skill'));
+    assert.equal(adminMails().length, 0, 'creator sale disputes do not alert admins');
 
-    // 3) Creator license dispute (r === 'none' with matching creator_fee payment) -> alerts once (deduped)
+    // 2) Creator license dispute (r === 'none' with matching creator_fee payment) -> alerts once (deduped)
     await processStripeEvent(env, { id: 'evt_l1', type: 'charge.dispute.created', data: { object: { id: 'dp_lic', payment_intent: 'pi_lic_d' } } });
-    assert.equal(adminMails().length, 3, 'creator_fee license dispute alerts admins');
+    assert.equal(adminMails().length, 1, 'creator_fee license dispute alerts admins');
     assert.ok(adminMails().at(-1).text.includes('dp_lic'));
     await processStripeEvent(env, { id: 'evt_l2', type: 'charge.dispute.created', data: { object: { id: 'dp_lic', payment_intent: 'pi_lic_d' } } });
-    assert.equal(adminMails().length, 3, 'license dispute alert is deduped');
+    assert.equal(adminMails().length, 1, 'license dispute alert is deduped');
 
-    // 4) Unmatched payment_intent (r === 'none' and no creator_fee payment) -> does NOT alert
+    // 3) Unmatched payment_intent (r === 'none' and no creator_fee payment) -> does NOT alert
     await processStripeEvent(env, { id: 'evt_u1', type: 'charge.dispute.created', data: { object: { id: 'dp_unknown', payment_intent: 'pi_unknown' } } });
-    assert.equal(adminMails().length, 3, 'unmatched dispute does not alert admins');
+    assert.equal(adminMails().length, 1, 'unmatched dispute does not alert admins');
   } finally {
     globalThis.fetch = realFetch;
   }

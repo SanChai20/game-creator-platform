@@ -1216,7 +1216,7 @@ test('paytest staging guard blocks background CRON_AI / Workers AI spend while k
 
   // 4. paytest/deploy.sh config transformation omits Lane B CRON_AI by default and allows opt-in via PAYTEST_ENABLE_AI_CRON=1
   const deploySh = readFileSync(new URL('../paytest/deploy.sh', import.meta.url), 'utf8');
-  const pyMatch = deploySh.match(/python3 - <<'PY'\n([\s\S]*?)\nPY/);
+  const pyMatch = deploySh.match(/python3 - <<'PY'\r?\n([\s\S]*?)\r?\nPY/);
   assert.ok(pyMatch, 'python config generator located in paytest/deploy.sh');
   const pyScript = pyMatch[1].replace("open('wrangler.paytest.jsonc', 'w').write(t)", 'import sys; sys.stdout.write(t)');
   const baseEnv = {
@@ -1226,7 +1226,13 @@ test('paytest staging guard blocks background CRON_AI / Workers AI spend while k
     D1: '00000000-0000-0000-0000-000000000000',
     KV: '11111111111111111111111111111111',
   };
-  const defaultOut = execFileSync('python3', ['-c', pyScript], {
+  const pyBin = (() => {
+    for (const bin of ['python3', 'python']) {
+      try { execFileSync(bin, ['--version'], { stdio: 'ignore' }); return bin; } catch {}
+    }
+    return 'python3';
+  })();
+  const defaultOut = execFileSync(pyBin, ['-c', pyScript], {
     cwd: new URL('..', import.meta.url),
     env: { ...baseEnv, PAYTEST_ENABLE_AI_CRON: '' },
     encoding: 'utf8',
@@ -1236,7 +1242,7 @@ test('paytest staging guard blocks background CRON_AI / Workers AI spend while k
   assert.match(defaultOut, /"\*\/10 \* \* \* \*"/, 'wrangler.paytest.jsonc keeps Lane A money cron');
   assert.match(defaultOut, /"17 3 \* \* \*"/, 'wrangler.paytest.jsonc keeps daily cron');
 
-  const optInOut = execFileSync('python3', ['-c', pyScript], {
+  const optInOut = execFileSync(pyBin, ['-c', pyScript], {
     cwd: new URL('..', import.meta.url),
     env: { ...baseEnv, PAYTEST_ENABLE_AI_CRON: '1' },
     encoding: 'utf8',

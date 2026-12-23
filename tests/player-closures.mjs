@@ -429,7 +429,7 @@ test('routes/api.ts: coupon_holds released on openCheckout/Stripe failure and pr
   const DB = d1();
   const T = Date.now();
   DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, status, created_at) VALUES ('u_own', 'o@x.test', 'Owner', '', 'active', 1), ('u_buy', 'b@x.test', 'Buyer', '', 'active', 1)").run();
-  DB.sql.prepare("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, tax_form_ref, tax_status, currency, submitted_at, updated_at) VALUES ('u_own', 'Owner Name', 'GB', 'W-8BEN', 'tf_1', 'received', 'GBP', 1, 1)").run();
+  DB.sql.prepare("UPDATE users SET stripe_account = 'acct_own', stripe_country = 'GB', stripe_charges_enabled = 1 WHERE id = 'u_own'").run();
   DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, live_version, price_cents, created_at, updated_at) VALUES ('g_cp', 'u_own', 'cp-game', 'CP Game', 'live', 1, 1000, 1, 1)").run();
   const game = DB.sql.prepare("SELECT * FROM projects WHERE id = 'g_cp'").get();
   const cp = await createDiscount(DB, game, { code: 'SAVE25', percent_off: 25, max_uses: 5, days: 7 }, T);
@@ -438,7 +438,7 @@ test('routes/api.ts: coupon_holds released on openCheckout/Stripe failure and pr
 
   // 1) Stripe failure (payments_unavailable / 503 or Stripe 500) must release the coupon hold immediately
   const failEnv = { DB, PUBLIC_ORIGIN: SITES.play, SESSION_SECRET: 'sec-cp' };
-  await putSettings(failEnv, { gbp_prices_confirmed: true, min_paid_price_cents: 50 });
+  await putSettings(failEnv, { usd_prices_confirmed: true, min_paid_price_cents: 50 });
   await getSettings(failEnv, true);
   const callFail = mountApi(failEnv, buyer);
   const rFail = await callFail('POST', '/games/cp-game/buy', { coupon: 'SAVE25', consent: true });

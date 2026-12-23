@@ -653,7 +653,7 @@ export const TAKEDOWN_NEVER_REFUNDED = "x.status = 'paid' AND EXISTS (SELECT 1 F
 /** An admin restored a game removed for a violation (review 2026-12-19 B1): the takedown is withdrawn, so it no longer
  *  bounds a refund window. Sales already refunded stay refunded. */
 export async function liftTakedown(env: Env, gameId: string): Promise<void> {
-  await env.DB.prepare('UPDATE projects SET takedown_category = NULL, takedown_at = NULL, removal_refund_since = NULL, removal_refunds = 0 WHERE id = ?').bind(gameId).run();
+  await env.DB.prepare('UPDATE projects SET takedown_category = NULL, takedown_at = NULL, takedown_finding = NULL, takedown_finding_ref = NULL, removal_refund_since = NULL, removal_refunds = 0 WHERE id = ?').bind(gameId).run();
 }
 
 /** Free email providers: sharing one of these is not a link between a buyer and a creator. */

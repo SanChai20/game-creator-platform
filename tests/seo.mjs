@@ -41,11 +41,11 @@ test('llms.txt follows the format and states the facts', () => {
   assert.match(t, /^# HearthCade\n\n> /);
   assert.match(t, /^## Docs$/m); assert.match(t, /^## Games$/m); assert.match(t, /^## Optional$/m);
   assert.match(t, /\[Star Run\]\(https:\/\/hearthcade\.test\/g\/star-run\): Run between stars \(action, free, by Ann\)/);
-  assert.match(t, /£10 for 365 days or £50 for life/);
+  assert.match(t, /\$10 for 365 days or \$50 for life/);
   assert.match(t, /Individual creators only/);
-  assert.match(t, /Free games require no payout or tax details/);
+  assert.match(t, /Free games require no selling account/);
   assert.match(t, /rapid iteration/);
-  assert.match(t, /personal payout account/);
+  assert.match(t, /creator's own selling account/);
   assert.match(t, /https:\/\/hearthcade\.test\/mcp/);
   assert.doesNotMatch(t, /open to anyone \(including teams and organisations\)/i);
   for (const [f] of S.GUIDES) assert.ok(existsSync(new URL(`../web/public/guides/${f}`, import.meta.url)), `guide ${f} exists`);
@@ -65,7 +65,7 @@ test('a game page carries the game: title, description, Open Graph, VideoGame JS
   const lds = [...out.matchAll(/<script type="application\/ld\+json">(.*?)<\/script>/g)].map((x) => JSON.parse(x[1]));
   const g = lds.find((j) => j['@type'] === 'VideoGame');
   assert.equal(g.name, 'Star </script><b>Run');
-  assert.deepEqual(g.offers, { '@type': 'Offer', price: '4.99', priceCurrency: 'GBP', availability: 'https://schema.org/InStock', url: `${O}/g/star-run` });
+  assert.deepEqual(g.offers, { '@type': 'Offer', price: '4.99', priceCurrency: 'USD', availability: 'https://schema.org/InStock', url: `${O}/g/star-run` });
   assert.deepEqual(g.aggregateRating, { '@type': 'AggregateRating', ratingValue: 4.5, ratingCount: 2, bestRating: 5, worstRating: 1 });
   assert.equal(g.contentRating, '12+'); assert.deepEqual(g.playMode, ['SinglePlayer', 'MultiPlayer']);
   assert.ok(lds.some((j) => j['@type'] === 'BreadcrumbList'));

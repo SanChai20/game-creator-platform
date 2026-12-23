@@ -303,11 +303,12 @@ export function contentReviewWhy(v: Pick<Version, 'report'>): string | null {
  * (owner decision 2026-12-21: review, never refuse). */
 export const AI_NOT_GAME = 0.5;
 export function gameKindReview(v: Pick<Version, 'report'>): string | null {
-  const r = parseJson<{ originality?: { game?: string }; content?: { not_game?: number } }>(v.report, {});
+  const r = parseJson<{ originality?: { game?: string }; content?: { not_game?: number }; botPlay?: { doubt?: boolean } }>(v.report, {});
   const g = r.originality?.game, ng = r.content?.not_game;
   if (g === 'not_game') return 'nothing in it answers the player';
   if (g === 'unsure') return 'an interactive page with no game loop';
   if (g && typeof ng === 'number' && ng >= AI_NOT_GAME) return `the content review saw no game being played in it (${Math.round(ng * 100)}% likely not a game)`;
+  if (g && r.botPlay?.doubt) return 'its screen moves by itself and looked exactly the same with and without input';
   return null;
 }
 

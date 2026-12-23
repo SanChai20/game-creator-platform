@@ -39,7 +39,7 @@ export interface ScopedCtx {
 export const TOOL_NEEDS: Record<string, Action> = {
   list_projects: 'view', collaborators: 'view',
   list_files: 'dev_read', list_versions: 'dev_read', pull_version: 'dev_read', diff_versions: 'dev_read', game_standards: 'dev_read', engine_kit: 'dev_read',
-  game_storage: 'dev_read', upload_files: 'dev_read', create_upload_url: 'dev_read', checkout_version: 'dev_read', deploy_preview: 'dev_read',
+  game_storage: 'dev_read', upload_files: 'dev_read', delete_files: 'dev_read', create_upload_url: 'dev_read', checkout_version: 'dev_read', deploy_preview: 'dev_read',
   game_metadata: 'dev_read', compatibility: 'dev_read', branches: 'dev_read', change_requests: 'dev_read',
   debug_preview: 'debug',
   update_project: 'edit_listing', game_data: 'game_data', game_room: 'game_data', build_skill: 'pricing',

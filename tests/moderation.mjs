@@ -185,6 +185,27 @@ test('R19: when the review is meant to run but today\'s budget is used up, the r
   assert.equal((await contentCheck({ listing: { title: 'Rock Dodger' }, ai: null })).ok, true, 'AI not set up here: the rules decide');
 });
 
+test('content check: a background worker that never rests goes to a person, never a refusal', async () => {
+  const listing = { title: 'Rock Dodger', tags: ['arcade'] }, report = { conduct: { workers: 1, busyWorkers: [{ file: 'w.js', silentMs: 69000, answered: 0 }] } };
+  const ai = (p) => async () => ({ verdict: { type: 'choice', choice: 'fine', probabilities: p } });
+  const held = await contentCheck({ listing, report, ai: ai({ fine: 0.99 }), reviewBelow: 0.8 });
+  assert.equal(held.ok, false); assert.equal(held.category, 'review'); assert.match(held.reason, /w\.js.*69 s/);
+  assert.equal((await contentCheck({ listing, report })).category, 'review', 'on the rules alone too');
+  // a worker that answers (a simulation in steps) is no reason
+  assert.equal((await contentCheck({ listing, report: { conduct: { workers: 1, busyWorkers: [] } }, ai: ai({ fine: 0.99 }), reviewBelow: 0.8 })).ok, true);
+});
+
+test('content check: data sent to an undeclared site goes to a person; a plain load, a socket and engine telemetry do not', async () => {
+  const listing = { title: 'Rock Dodger', tags: ['arcade'] }, ai = async () => ({ verdict: { type: 'choice', choice: 'fine', probabilities: { fine: 0.99 } } });
+  const run = (blocked) => contentCheck({ listing, report: { conduct: { blocked } }, ai, reviewBelow: 0.8 });
+  const held = await run([{ host: 'k.example.invalid', how: 'connect', sent: 'beacon' }]);
+  assert.equal(held.category, 'review'); assert.match(held.reason, /send data to k\.example\.invalid/);
+  for (const b of [{ host: 'fonts.example.com', how: 'connect' }, { host: 'config.uca.cloud.unity3d.com', how: 'connect', sent: 'request' }]) {
+    const r = await run([b]); assert.equal(r.ok, true, b.host); assert.match(r.notes.join(), /does not declare/);
+  }
+  assert.equal((await run([{ host: 'notunity3d.com', how: 'connect', sent: 'request' }])).category, 'review');
+});
+
 test('content check: an unsure answer goes to a person (owner decision 2026-12-21: fine below 80%)', async () => {
   const listing = { title: 'Rock Dodger', tags: ['arcade'] };
   const ai = (choice, p) => async () => ({ verdict: { type: 'choice', choice, probabilities: p } });

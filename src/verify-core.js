@@ -392,6 +392,41 @@ export function failureHint(f, hook, fallback) {
 // for picture show the game is repeatable; then any difference in the run with input came from the input. A game that is
 // not repeatable (a worker, a video, a timer outside the page) proves nothing either way and keeps the earlier verdict.
 
+/**
+ * The deployed bundle is built with esbuild's keepNames, which wraps the functions inside a function in __name(…): a helper
+ * of the bundle that a page does not have. A function sent to the page with one inside threw there, so in production the
+ * twin run never started (found 2026-12-22). Every page gets the helper before its first script; it is sent as text.
+ */
+export async function nameHelper(page) {
+  const code = 'globalThis.__name = globalThis.__name || function (f) { return f; };';
+  if (page.addInitScript) await page.addInitScript({ content: code }); else if (page.evaluateOnNewDocument) await page.evaluateOnNewDocument(code);
+}
+
+/**
+ * Page side, installed before the game's code: notes each time the page hands data to another address (a beacon, or a
+ * request with a body), as host and way only, never what was in it. A request the game's security policy stops shows in
+ * the console without saying whether it carried anything; this tells a page that sends from one that only loads.
+ */
+export function sendWatch() {
+  if (window.__gcpSends) return;
+  const list = window.__gcpSends = [];
+  const note = (u, how) => { try { const h = new URL(u, document.baseURI).host; if (h && h !== location.host && list.length < 40 && !list.some((x) => x.host === h && x.how === how)) list.push({ host: h, how }); } catch { /* not an address */ } };
+  const beacon = navigator.sendBeacon;
+  if (beacon) navigator.sendBeacon = function (u) { note(u, 'beacon'); return beacon.apply(navigator, arguments); };
+  const get = window.fetch;
+  if (get) window.fetch = function (u, o) {
+    const req = u && typeof u === 'object' && 'url' in u ? u : null, method = String((o && o.method) || (req && req.method) || 'GET').toUpperCase();
+    if ((o && o.body != null) || (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS')) note(req ? req.url : u, 'request');
+    return get.apply(window, arguments);
+  };
+  const X = window.XMLHttpRequest && XMLHttpRequest.prototype;
+  if (X) {
+    const open = X.open, send = X.send, where = new WeakMap();
+    X.open = function (m, u) { where.set(this, u); return open.apply(this, arguments); };
+    X.send = function (body) { if (body != null && where.has(this)) note(where.get(this), 'request'); return send.apply(this, arguments); };
+  }
+}
+
 /** Page side, installed before the game's code: the verifier's clock and random numbers. */
 export function twinClock(seed) {
   if (window.__gcpTwin) return;
@@ -403,13 +438,77 @@ export function twinClock(seed) {
   window.Date = VD;
   try { performance.now = () => t; } catch { /* read-only */ }
   let rafs = [], rid = 0, timers = [], tid = 0;
+  const realTimeout = window.setTimeout.bind(window), realClear = window.clearTimeout.bind(window);
   window.requestAnimationFrame = (cb) => { rafs.push([++rid, cb]); return rid; };
   window.cancelAnimationFrame = (id) => { rafs = rafs.filter((r) => r[0] !== id); };
   window.setTimeout = (cb, ms, ...args) => { timers.push({ id: ++tid, at: t + Math.max(0, +ms || 0), cb, args, every: 0 }); return tid; };
   window.setInterval = (cb, ms, ...args) => { const every = Math.max(4, +ms || 0); timers.push({ id: ++tid, at: t + every, cb, args, every }); return tid; };
   window.clearTimeout = window.clearInterval = (id) => { timers = timers.filter((x) => x.id !== id); };
   const run = (f, ...a) => { try { if (typeof f === 'function') f(...a); } catch (e) { setTimeout(() => { throw e; }, 0); } };
-  window.__gcpTwin = (ms) => {
+  // what listens for a press itself (a mole drawn in SVG that only answers while it is up), for pageTargets
+  const targets = window.__gcpTwinTargets = new Set(), listen = EventTarget.prototype.addEventListener;
+  EventTarget.prototype.addEventListener = function (type) {
+    if (/^(click|pointerdown|pointerup|mousedown|mouseup|touchstart)$/.test(type) && this && this.nodeType === 1 && targets.size < 400) targets.add(this);
+    return listen.apply(this, arguments);
+  };
+  // The game's own background workers run on the same clock: each starts with workerClock below and moves only when it is
+  // told to, one frame at a time, before the page draws that frame. A module worker, or one from another site, keeps its
+  // own time (the run is then not repeatable, which proves nothing).
+  const workers = [], RealWorker = window.Worker;
+  function workerClock(seed, base, src) {
+    let t = 0, sd = seed >>> 0, timers = [], tid = 0;
+    const RD = Date, EPOCH = 1767225600000, post = self.postMessage.bind(self), load = self.importScripts.bind(self), get = self.fetch && self.fetch.bind(self);
+    const full = (u) => { try { return new URL(u, base).href; } catch { return u; } };
+    Math.random = () => { sd = (sd + 0x6D2B79F5) | 0; let x = Math.imul(sd ^ (sd >>> 15), 1 | sd); x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x; return ((x ^ (x >>> 14)) >>> 0) / 4294967296; };
+    const VD = function (...a) { if (!new.target) return new RD(EPOCH + t).toString(); return a.length ? new RD(...a) : new RD(EPOCH + t); };
+    VD.prototype = RD.prototype; VD.now = () => EPOCH + t; VD.parse = RD.parse; VD.UTC = RD.UTC; self.Date = VD;
+    try { performance.now = () => t; } catch { /* read-only */ }
+    self.setTimeout = (cb, ms, ...args) => { timers.push({ id: ++tid, at: t + Math.max(0, +ms || 0), cb, args, every: 0 }); return tid; };
+    self.setInterval = (cb, ms, ...args) => { const every = Math.max(4, +ms || 0); timers.push({ id: ++tid, at: t + every, cb, args, every }); return tid; };
+    self.clearTimeout = self.clearInterval = (id) => { timers = timers.filter((x) => x.id !== id); };
+    if (self.requestAnimationFrame) { self.requestAnimationFrame = (cb) => self.setTimeout(() => cb(t), 1000 / 60); self.cancelAnimationFrame = self.clearTimeout; }
+    self.importScripts = (...u) => load(...u.map(full));
+    if (get) self.fetch = (u, o) => get(typeof u === 'string' ? full(u) : u, o);
+    self.addEventListener('message', (e) => {
+      if (!e.data || e.data.__gcpTwinStep == null) return;
+      e.stopImmediatePropagation();
+      const next = e.data.__gcpTwinStep;
+      for (let n = 0; n < 500; n++) {
+        let x = null; for (const y of timers) if (y.at <= next && (!x || y.at < x.at || (y.at === x.at && y.id < x.id))) x = y;
+        if (!x) break;
+        t = Math.max(t, x.at); if (x.every) x.at += x.every; else timers = timers.filter((y) => y !== x);
+        try { if (typeof x.cb === 'function') x.cb(...x.args); } catch { /* the game's own error */ }
+      }
+      t = Math.max(t, next); post({ __gcpTwinDone: next });
+    });
+    load(src);
+  }
+  if (RealWorker) {
+    const TwinWorker = function Worker(u, opts) {
+      let src = ''; try { const x = new URL(u, document.baseURI); if (x.origin === location.origin && !(opts && opts.type === 'module')) src = x.href; } catch { /* the real one says why */ }
+      if (!src) return new RealWorker(u, opts);
+      const base = src.startsWith('blob:') ? document.baseURI : src;
+      const code = `self.__name = self.__name || ((f) => f); (${workerClock})(${seed >>> 0}, ${JSON.stringify(base)}, ${JSON.stringify(src)});`;
+      const w = new RealWorker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })), opts), rec = { w, from: t, done: null };
+      listen.call(w, 'message', (e) => { if (e.data && e.data.__gcpTwinDone != null) { e.stopImmediatePropagation(); if (rec.done) rec.done(); } });
+      const end = w.terminate.bind(w); w.terminate = () => { const i = workers.indexOf(rec); if (i >= 0) workers.splice(i, 1); if (rec.done) rec.done(); end(); };
+      workers.push(rec); return w;
+    };
+    TwinWorker.prototype = RealWorker.prototype; window.Worker = TwinWorker;
+  }
+  const stepWorker = (rec, to) => new Promise((ok) => {
+    // one that does not answer in 3 s never stops working: it is left to its own time
+    const late = realTimeout(() => { const i = workers.indexOf(rec); if (i >= 0) workers.splice(i, 1); rec.done = null; ok(); }, 3000);
+    rec.done = () => { realClear(late); rec.done = null; ok(); };
+    rec.w.postMessage({ __gcpTwinStep: to - rec.from });
+  });
+  window.__gcpTwin = (ms) => (workers.length ? withWorkers(ms) : alone(ms));
+  const withWorkers = async (ms) => {
+    const end = t + ms;
+    while (t < end) { const next = Math.min(end, t + 1000 / 60); await Promise.all(workers.slice().map((r) => stepWorker(r, next))); alone(next - t); if (next >= end) break; }
+    return t;
+  };
+  const alone = (ms) => {
     const end = t + ms;
     while (t < end) {
       const next = Math.min(end, t + 1000 / 60);
@@ -446,19 +545,51 @@ export function pageClickables(n) {
   return out;
 }
 
+/** Page side: the input types elements answer through a handler property or attribute (div.onclick = …), which no
+ * addEventListener count sees. The platform's own controls are left out. */
+export function pageHandlers() {
+  const types = ['click', 'dblclick', 'pointerdown', 'pointerup', 'pointermove', 'mousedown', 'mouseup', 'mousemove', 'touchstart', 'touchend', 'touchmove', 'keydown', 'keyup'], out = [];
+  let i = 0;
+  for (const el of document.querySelectorAll('body, body *')) {
+    if (++i > 4000 || out.length >= types.length) break;
+    if (el.closest('[data-gcp-ui],[data-gcp],[id^="gcp-"],a[href]')) continue;
+    for (const t of types) if (typeof el['on' + t] === 'function' && !out.includes(t)) out.push(t);
+  }
+  return out;
+}
+
+/** Page side, on the verifier's clock: elements that listen for a press themselves and are in reach right now (on top at
+ * their centre), at most `n`. What is hidden or covered at the moment (a mole that is down) is left out. */
+export function pageTargets(n) {
+  const out = [], skip = '[data-gcp-ui],[data-gcp],[id^="gcp-"],a[href],form[action],input[type=submit]';
+  const set = new Set(window.__gcpTwinTargets || []);
+  let i = 0; for (const el of document.querySelectorAll('body *')) { if (++i > 4000) break; if (el.onclick || el.onpointerdown || el.onmousedown || el.ontouchstart) set.add(el); }
+  for (const el of set) {
+    if (out.length >= n) break;
+    if (!el.isConnected || /^(CANVAS|HTML|BODY)$/.test(el.tagName) || el.closest(skip)) continue;
+    const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+    if (r.width < 6 || r.height < 6 || x < 1 || y < 1 || x > innerWidth - 2 || y > innerHeight - 2) continue;
+    const top = document.elementFromPoint(x, y); if (top && (top === el || el.contains(top))) out.push({ x: Math.round(x), y: Math.round(y) });
+  }
+  return out;
+}
+
 /**
  * Opens the game three times in fresh pages on the verifier's clock (twinClock) and plays it: twice with nothing pressed,
- * once with keys, clicks, a drag, typing and the page's clickable things, taking a picture after each step. Returns
+ * once with keys, clicks, a drag, typing and the page's clickable things (and, eight times over, whatever listens for a
+ * press and is in reach at that moment), taking a picture after each step. Returns
  * { ok, repeatable, noise, diff, at, detail } (ok: the input run differs from two matching runs with nothing pressed), or
- * { skipped: why }. openPage() -> a new page of the same browser.
+ * { skipped: why }. same: the runs matched exactly, with and without input. keys: more keys to hold (what a probe saw
+ * react). openPage() -> a new page of the same browser.
  */
-export async function twinCheck(openPage, url, { readyTimeoutS = 30, seed = 20261221 } = {}) {
+export async function twinCheck(openPage, url, { readyTimeoutS = 30, seed = 20261221, keys = [] } = {}) {
   const pages = [];
   // a page that stops answering (a game that hangs on input) ends the twin run: it proves nothing
   const within = (pr, ms = 8000) => Promise.race([pr, sleep(ms).then(() => { throw new Error('the page stopped answering'); })]);
   const boot = async () => {
     const p = await openPage(); pages.push(p);
     p.on('dialog', (d) => { d.dismiss().catch(() => {}); });
+    await nameHelper(p);
     if (p.addInitScript) await p.addInitScript(twinClock, seed); else await p.evaluateOnNewDocument(twinClock, seed);
     await p.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
     // the game starts on the verifier's clock: time moves in steps until it says it is ready
@@ -497,7 +628,12 @@ export async function twinCheck(openPage, url, { readyTimeoutS = 30, seed = 2026
       async () => { await p.mouse.move(...at(0.35, 0.6)); await p.mouse.down(); await p.mouse.move(...at(0.6, 0.35), { steps: 5 }); await p.mouse.up(); await step(p, 250); },
       // the page's clickable things one at a time, with a picture after each (a first click selects, a second may undo it)
       ...Array.from({ length: 6 }, (_, k) => async () => { const c = clickables[k]; if (c) await p.mouse.click(c.x, c.y); await step(p, 150); }),
+      ...keys.map((k) => hold(k, 400)),
     ];
+    if (((await p.evaluate(pageTargets, 1).catch(() => null)) || []).length || await p.evaluate(() => window.__gcpTwinTargets && window.__gcpTwinTargets.size > 0).catch(() => false)) for (let k = 0; k < 8; k++) moments.push(async () => {
+      for (const c of (await p.evaluate(pageTargets, 4).catch(() => null)) || []) await p.mouse.click(c.x, c.y);
+      await step(p, 200);
+    });
     const marks = [];
     for (const m of moments) { await within(m(), 15000); marks.push(await now(p) - t0); pics.push(await pic(p)); }
     return { pics, marks };
@@ -516,11 +652,14 @@ export async function twinCheck(openPage, url, { readyTimeoutS = 30, seed = 2026
       ds.push(Math.min(pixelChange(a1[i].img, b[i].img), pixelChange(a2[i].img, b[i].img)));
     }
     const repeatable = noise <= 0.0002, bar = Math.max(0.0004, noise * 4);
-    const diff = Math.max(...ds), ok = repeatable && diff >= bar;
+    // when the two quiet runs match exactly, whatever differs came from the input, however small (one typed letter), once it
+    // shows in more than one moment
+    const small = 0.00005, exact = noise === 0 && ds.filter((d) => d >= small).length >= 2;
+    const diff = Math.max(...ds), ok = repeatable && (diff >= bar || exact), same = noise === 0 && diff === 0;
     // the moment the runs parted: the first picture that differs clearly (later ones differ because the game went its own way)
-    const where = ok ? ds.findIndex((d) => d >= bar) : -1;
-    const what = ['Enter', 'a click', 'holding the right arrow', 'holding the left arrow', 'Space', 'holding the up arrow', 'holding D', 'holding the down arrow', 'typing letters', 'moving the pointer', 'a drag'][where] || (where >= 11 ? 'clicking what it shows as clickable' : 'input');
-    return { ok, repeatable, noise: Math.round(noise * 10000) / 10000, diff: Math.round(diff * 10000) / 10000, at: where, detail: !repeatable ? `two runs with nothing pressed did not match (${(noise * 100).toFixed(2)}% apart), so the twin run proves nothing` : ok ? `on the verifier's clock, two runs with nothing pressed matched picture for picture, the run with input parted from them after ${what}, differing in up to ${(diff * 100).toFixed(2)}% of the screen` : `on the verifier's clock, the run with input looked the same as the runs with nothing pressed` };
+    const where = ok ? ds.findIndex((d) => d >= (diff >= bar ? bar : small)) : -1;
+    const what = ['Enter', 'a click', 'holding the right arrow', 'holding the left arrow', 'Space', 'holding the up arrow', 'holding D', 'holding the down arrow', 'typing letters', 'moving the pointer', 'a drag'][where] || (where >= 11 ? 'clicking what answers a click' : 'input');
+    return { ok, repeatable, same, noise: Math.round(noise * 10000) / 10000, diff: Math.round(diff * 10000) / 10000, at: where, detail: !repeatable ? `two runs with nothing pressed did not match (${(noise * 100).toFixed(2)}% apart), so the twin run proves nothing` : ok ? `on the verifier's clock, two runs with nothing pressed matched picture for picture, the run with input parted from them after ${what}, differing in up to ${(diff * 100).toFixed(2)}% of the screen` : `on the verifier's clock, the run with input looked the same as the runs with nothing pressed` };
   } finally { for (const p of pages) await p.close().catch(() => {}); }
 }
 
@@ -535,7 +674,7 @@ export async function twoPlayerCheck(openPage, url, { limitS = 45, readyTimeoutS
   // by identity, so two pages of one identity would be one player whose second tab takes the first one's place.
   const addr = (role) => { const u = role === 'guest' && guestUrl ? guestUrl : url;
     return u + (u.includes('?') ? '&' : '?') + (/[?&]gcp_autostart=/.test(u) ? '' : 'gcp_autostart=1&') + 'gcp_two=' + role + '&gcp_room=' + code; };
-  const boot = async (role) => { const p = await openPage(); pages.push(p); p.on('dialog', (d) => { d.dismiss().catch(() => {}); }); await p.goto(addr(role), { waitUntil: 'domcontentloaded', timeout: 45000 });
+  const boot = async (role) => { const p = await openPage(); pages.push(p); await nameHelper(p); p.on('dialog', (d) => { d.dismiss().catch(() => {}); }); await p.goto(addr(role), { waitUntil: 'domcontentloaded', timeout: 45000 });
     const t0 = Date.now(); let s = null; while (Date.now() - t0 < readyTimeoutS * 1000) { s = await state(p).catch(() => null); if (s && (s.ready || s.fatal)) break; await sleep(250); }
     if (!s || !s.ready || s.fatal) throw new Error(`the ${role} page did not start` + (s && s.fatal ? ': ' + String(s.fatal).slice(0, 160) : '')); return p; };
   try {
@@ -599,9 +738,10 @@ export function twoPlayerSide(name, r, m) {
  */
 export async function verifyPage(page, url, opts = {}) {
   const seen = { report: null };
-  try { return await verifyPageRun(page, url, opts, seen); }
+  try { const r = await verifyPageRun(page, url, opts, seen); if (seen.stop) seen.stop(); return r; }
   catch (e) {
     const report = seen.report;
+    if (seen.stop) seen.stop();
     if (!report) throw e;
     const c = report.conduct || {}, bad = [];
     if ((c.navigations || []).length) bad.push(`it left for another site (${String(c.navigations[0]).slice(0, 120)})`);
@@ -614,6 +754,9 @@ export async function verifyPage(page, url, opts = {}) {
     return { report, shots: [], frames: [] };
   }
 }
+
+/** A background worker silent this long in one stretch never paused to take a message. */
+const BUSY_WORKER_MS = 20000;
 
 async function verifyPageRun(page, url, opts, seen) {
   const o = { readyTimeoutS: 30, minFrames: 6, observeS: 3, playthroughS: 30, usesWebGPU: false, ...opts };
@@ -657,12 +800,15 @@ async function verifyPageRun(page, url, opts, seen) {
   // review: the attempt itself is the finding, whatever it carried.
   conduct.blocked = [];
   const blockedTry = (u, how) => { const h = hostOf(u); if (!h || own.has(h) || conduct.blocked.length >= 20 || conduct.blocked.some((x) => x.host === h && x.how === how)) return; conduct.blocked.push({ host: h, how, url: String(u).slice(0, 160) }); };
+  // which of the stopped tries carried data (sendWatch), read when one is stopped, as a reload would lose the page's list
+  const readSends = async () => { const l = await page.evaluate(() => window.__gcpSends || []).catch(() => null); for (const x of l || []) for (const b of conduct.blocked) if (b.host === x.host && b.how === 'connect') b.sent = x.how; };
   page.on('console', (m) => { try {
     const t = typeof m.text === 'function' ? m.text() : String(m.text || '');
     // Chrome words it "Refused to connect to '<url>' because it violates …" or "Connecting to '<url>' violates …"
     if (!/Content Security Policy/i.test(t)) return;
     const u = /((?:https?|wss?):\/\/[^'"\s]+)/i.exec(t);
     if (u) blockedTry(u[1].replace(/[.,]$/, ''), /connect|fetch|beacon|socket/i.test(t) ? 'connect' : 'load');
+    if (u && conduct.blocked.some((b) => !b.sent)) readSends().catch(() => {});
   } catch { /* gone */ } });
   page.on('request', (r) => { try {
     outside(r.url(), r.resourceType(), r.method());
@@ -672,8 +818,27 @@ async function verifyPageRun(page, url, opts, seen) {
     if (r.resourceType() === 'document' && r.frame() === page.mainFrame() && /^https?:/.test(r.url()) && !own.has(hostOf(r.url())) && conduct.navigations.length < 5) conduct.navigations.push(r.url().slice(0, 200));
   } catch { /* detached */ } });
   page.on('popup', (p) => { try { conduct.popups.push(String(p.url()).slice(0, 200)); p.close().catch(() => {}); } catch { /* gone */ } });
-  page.on('worker', () => { conduct.workers++; });          // Playwright
-  page.on('workercreated', () => { conduct.workers++; });   // Puppeteer
+  // A background worker is asked for a sign of life every 2 s. One that works in turns (a simulation tick, path finding)
+  // answers between them; one that never answers keeps a processor core busy without a pause, as a hidden miner does. It
+  // is a reason for a person to look (src/content-check.js), never a refusal by itself.
+  // Only the file's name is kept: the address can carry the player's token.
+  const watched = []; let watching = true;
+  const watch = async (w) => {
+    conduct.workers++;
+    if (watched.length >= 8 || typeof w.evaluate !== 'function') return;
+    const rec = { file: (() => { try { return String(w.url()).split(/[?#]/)[0].split('/').pop().slice(0, 80); } catch { return ''; } })(), answered: 0, silentMs: 0 }; watched.push(rec);
+    while (watching && !rec.gone) {
+      const asked = Date.now(); let back = null;
+      w.evaluate(() => 1).then(() => { back = true; }, () => { rec.gone = true; });
+      while (watching && !back && !rec.gone) { await sleep(250); if (!rec.gone) rec.silentMs = Math.max(rec.silentMs, Date.now() - asked); }
+      if (back) rec.answered++;
+      await sleep(2000);
+    }
+  };
+  page.on('worker', watch);          // Playwright
+  page.on('workercreated', watch);   // Puppeteer
+  const closeWatch = () => { watching = false; conduct.busyWorkers = watched.filter((x) => !x.gone && x.silentMs >= BUSY_WORKER_MS).map((x) => ({ file: x.file, silentMs: x.silentMs, answered: x.answered })); };
+  seen.stop = closeWatch;
   page.on('download', (d) => { try { conduct.downloads.push(String(d.suggestedFilename()).slice(0, 120)); d.cancel && d.cancel().catch(() => {}); } catch { /* gone */ } });
   page.on('framenavigated', (f) => { try { if (f === page.mainFrame() && !own.has(hostOf(f.url())) && /^https?:/.test(f.url()) && conduct.navigations.length < 5) conduct.navigations.push(f.url().slice(0, 200)); } catch { /* detached */ } });
   try {
@@ -694,6 +859,8 @@ async function verifyPageRun(page, url, opts, seen) {
     new Promise((r) => setTimeout(r, 8000)),
   ])).catch(() => {});
   let status = 0, navError = '', retried = [];
+  await nameHelper(page);
+  if (page.addInitScript) await page.addInitScript(sendWatch); else if (page.evaluateOnNewDocument) await page.evaluateOnNewDocument(sendWatch);
   const ATTEMPTS = 6;
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
     if (attempt) await sleep([0, 3000, 5000, 8000, 10000, 12000][attempt]);
@@ -815,6 +982,7 @@ async function verifyPageRun(page, url, opts, seen) {
     let navigated = false;
     const onNav = (frame) => { try { if (!frame || typeof page.mainFrame !== 'function' || frame === page.mainFrame()) navigated = true; } catch { navigated = true; } };
     if (typeof page.on === 'function') page.on('framenavigated', onNav);
+    const handled = (await page.evaluate(pageHandlers).catch(() => null)) || [];
     let first = await read(), outcome = first && first.outcome ? { ...first.outcome } : { scores: 0, ends: 0, submits: 0, matchEnds: 0 };
     const keep = (r) => { if (r && r.outcome) for (const k of ['scores', 'ends', 'submits', 'matchEnds']) outcome[k] = Math.max(outcome[k] || 0, r.outcome[k] || 0); };
     // (a) does it react? Three rounds of: a moment with nothing pressed, then a burst of input, each between two pictures.
@@ -900,7 +1068,9 @@ async function verifyPageRun(page, url, opts, seen) {
         const scroll = () => page.evaluate(() => [scrollX, scrollY, document.scrollingElement ? document.scrollingElement.scrollTop : 0].join()).catch(() => '');
         const sc0 = await scroll(), held = [];
         const round = async (k) => {
-          const a = await grab(); await sleep(600); const b = await grab();
+          // the quiet moment lasts as long as the one with the key held: with a shorter one, a slow change of its own (a
+          // title cycling through colours) counts as the key's
+          const a = await grab(); await sleep(1020); const b = await grab();
           if (k === 'press') { const [px, py] = at(0.5, 0.55); await page.mouse.move(px, py); await page.mouse.down(); await sleep(900); await page.mouse.up(); }
           else { await page.keyboard.down(k); await sleep(900); await page.keyboard.up(k); }
           await sleep(120); const e = await grab();
@@ -972,7 +1142,8 @@ async function verifyPageRun(page, url, opts, seen) {
     add('bot_play', !problem, 'Keeps running through bot play', problem ? `After ${playedS} s of random keys, clicks, drags and taps, ${problem}.` : `Kept running through ${playedS} s of random keys, clicks, drags and taps${reloads ? ` (it restarted itself ${reloads} time(s) and started again each time)` : ''}.`,
       problem ? 'Platform requirement: a game keeps running whatever the player presses. Reproduce it in the preview by mashing keys, clicking, dragging and tapping; fix what breaks (an input handler that throws, a state the game cannot leave, a button that leaves the page), then deploy_preview again.' : '');
     // input handling: the game listens for the player, and the player's input visibly changes something
-    const h = (first && first.heard) || {}, heardTypes = Object.keys(h).filter((k) => /^(key(down|up|press)|pointer(down|up|move)|mouse(down|up|move)|click|dblclick|touch(start|end|move)|wheel|contextmenu|gamepadconnected)$/.test(k));
+    const h = { ...((first && first.heard) || {}) }; for (const t of handled) h[t] = 1;
+    const heardTypes = Object.keys(h).filter((k) => /^(key(down|up|press)|pointer(down|up|move)|mouse(down|up|move)|click|dblclick|touch(start|end|move)|wheel|contextmenu|gamepadconnected)$/.test(k));
     const listens = heardTypes.length > 0 || (ui1 && ui1.controls > 0) || (ui2 && ui2.controls > 0);
     // input must change the screen clearly more than time alone; when nothing moves by itself (a sandbox, a drawing toy, a
     // board waiting for a move), a stroke or a placed piece is enough
@@ -982,6 +1153,14 @@ async function verifyPageRun(page, url, opts, seen) {
     // (a3) the twin run, last: only when nothing above showed a reaction, as it opens the game three more times
     if (listens && !(byPicture || byPage || byState || byOutcome || byNovel || byControl || byPointer || byKey) && o.openPage && !twin) twin = await twinCheck(o.openPage, url, { readyTimeoutS: o.readyTimeoutS }).catch((e) => ({ skipped: String(e && e.message || e).slice(0, 200) }));
     const byTwin = !!(twin && twin.ok);
+    // (a4) what rests only on comparing pictures of a screen that moves by itself is checked once more on the verifier's
+    // clock. If the game then looks exactly the same with and without input, the reaction may have been a coincidence (a
+    // title that animates and never starts): the version is not refused, a person looks at it (release-gate gameKindReview).
+    const clear = byPage || byState || byOutcome || byControl || (byPicture && (idleMax < 0.0004 || inputMax >= idleMax * 3));
+    if (listens && !clear && !byTwin && (byPicture || byNovel || byPointer || byKey) && o.openPage) {
+      if (!twin) twin = await twinCheck(o.openPage, url, { readyTimeoutS: o.readyTimeoutS, keys: probes.key && /^(Key|Arrow)/.test(probes.key) ? [probes.key] : [] }).catch((e) => ({ skipped: String(e && e.message || e).slice(0, 200) }));
+      if (twin.same) report.botPlay.doubt = true;
+    }
     const reacts = listens && (byPicture || byPage || byState || byOutcome || byNovel || byControl || byPointer || byKey || byTwin);
     report.botPlay.probes = probes; report.botPlay.novel = novel; if (twin) report.botPlay.twin = twin;
     add('input_handled', reacts, 'Reacts to the player\'s input', reacts
@@ -1171,6 +1350,8 @@ async function verifyPageRun(page, url, opts, seen) {
   if (o.playability !== false && pic1 && pic1.img && checks.every((c) => c.ok)) await playability();
   report.page = { text: (ui2 && ui2.text) || (ui1 && ui1.text) || '', controls: Math.max(ui1 ? ui1.controls : 0, ui2 ? ui2.controls : 0), domGame };
   // 5c. conduct: the page stays on its own address and does not open windows, start downloads or bury the player in dialogs
+  closeWatch();
+  if (conduct.blocked.some((b) => !b.sent)) await Promise.race([readSends(), sleep(3000)]).catch(() => {});
   if (pic1) {
     conduct.passwordFields = Math.max(ui1 ? ui1.passwords : 0, ui2 ? ui2.passwords : 0);
     const bad = [];
@@ -1454,6 +1635,7 @@ export async function verifyDevices(openDevicePage, url, { profiles = ['iphone',
       const errs = [];
       page.on('pageerror', (e) => { if (errs.length < 10) errs.push(String(e && (e.message || e)).slice(0, 300)); });
       page.on('dialog', (d) => { d.dismiss().catch(() => {}); });
+      await nameHelper(page);
       await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 });
       const t0 = Date.now(); let s = null;
       while (Date.now() - t0 < readyTimeoutS * 1000) { s = await state(page).catch(() => null); if (s && (s.ready || s.fatal)) break; await sleep(250); }

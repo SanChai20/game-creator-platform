@@ -394,18 +394,17 @@ test('Recheck #2: a version without an originality report is checked at publish:
 
 // ----- Review 2026-12-22: findings 1, 11 and 12
 const contentEvents = (a) => a.sql.prepare('SELECT kind, category FROM risk_content_events ORDER BY rowid').all().map((e) => ({ ...e }));
-const heldSales = (a) => a.sql.prepare("SELECT COUNT(*) AS n FROM purchases WHERE risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%'").get().n;
+const saleSignals = (a) => a.sql.prepare("SELECT COUNT(*) AS n FROM risk_signals WHERE code LIKE 'content_%'").get().n;
 async function sell(a, id, n) {
-  const st = { ...(await getSettings(a.env, true)), gbp_prices_confirmed: true, paid_games_enabled: true, min_paid_price_cents: 100 };
+  const st = { ...(await getSettings(a.env, true)), usd_prices_confirmed: true, paid_games_enabled: true, min_paid_price_cents: 100 };
   for (let i = 0; i < n; i++) {
     a.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES (?, ?, 'B', '', 'user', 'active', 0)").run(`buyer${i}`, `buyer${i}@example.test`);
     await E.recordPurchase(a.env, st, { userId: `buyer${i}`, projectId: id, ownerId: a.p(id).owner_id, title: 'G', priceCents: 1000, provider: 'stripe', providerRef: `cs_${i}`, paymentIntent: `pi_${i}` });
   }
-  a.sql.prepare('UPDATE purchases SET risk_hold = NULL').run();
   return st;
 }
 
-test('Review 2026-12-22 #1: a refused listing change of a live game is never seen, so it holds no sales', async () => {
+test('Review 2026-12-22 #1: a refused listing change of a live game is never seen, so it raises no risk signal', async () => {
   const a = await world(), id = a.seed(bundle('g-snake'), { live: true });
   await a.index(id);
   const st = await sell(a, id, 6), before = a.p(id).description;
@@ -414,7 +413,7 @@ test('Review 2026-12-22 #1: a refused listing change of a live game is never see
   assert.equal(a.p(id).description, before);
   assert.deepEqual(contentEvents(a), [{ kind: 'refused', category: 'money' }], 'an attempt, counted once');
   await Risk.evaluateCreator(a.env, st, a.p(id).owner_id);
-  assert.equal(heldSales(a), 0);
+  assert.equal(saleSignals(a), 0);
   // a listing players do see is live content, as before
   a.sql.prepare("UPDATE projects SET description = 'Send money to win money.' WHERE id = ?").run(id);
   await a.verify(id); await a.gate(id).catch(() => {});
@@ -505,6 +504,9 @@ test('"Is it a game?": a page the rules call a game but the content review saw n
   assert.equal(R.gameKindReview(rep('game', null)), null, 'no AI answer: the rules decide');
   assert.match(R.gameKindReview(rep('game', 0.9)), /saw no game/);
   assert.match(R.gameKindReview(rep('unsure', 0.1)), /no game loop/);
+  const doubt = (d) => ({ report: JSON.stringify({ originality: { game: 'game' }, content: { not_game: 0.01 }, botPlay: { doubt: d } }) });
+  assert.match(R.gameKindReview(doubt(true)), /with and without input/, 'a screen that moves by itself and never answers waits for a person');
+  assert.equal(R.gameKindReview(doubt(undefined)), null);
   assert.equal(R.reviewHold({ ...rep('game', 0.9), review: null, orig_review: null }), 'needed');
   assert.equal(R.reviewHold({ ...rep('game', 0.9), review: 'approved', orig_review: null }), null);
 });

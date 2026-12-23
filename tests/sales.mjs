@@ -36,8 +36,7 @@ function world(price = 1000) {
   const DB = d1();
   // the creator holds an active creator license so they can set prices and run sales (src/license.ts, src/earnings.ts)
   DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, creator, creator_plan, created_at) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 1, 'lifetime', 0), ('u_buyer', 'b@x.test', 'Buyer', '', 'user', 'active', 0, NULL, 0)").run();
-  // payments v5: a creator can set a price once they have given their payout details
-  DB.sql.prepare("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, tax_form_ref, currency, submitted_at, updated_at) VALUES ('u_maker', 'Maker Person', 'GB', 'W-8BEN', 'tf_1', 'GBP', 0, 0)").run();
+  DB.sql.prepare("UPDATE users SET stripe_account = 'acct_maker', stripe_country = 'GB', stripe_charges_enabled = 1 WHERE id = 'u_maker'").run();
   DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'Game', 'live', ?, 0, 0)").run(price);
   return { DB };
 }
@@ -73,8 +72,8 @@ test('the SQL price matches the code', () => {
 test('the rules: a paid game, at least the minimum discount, not below the lowest sale price, at most the longest sale', () => {
   const p = { price_cents: 1000 };
   assert.deepEqual(planSale(p, S, { price_cents: 900, days: 7 }, T), { sale_price_cents: 900, sale_starts_at: T, sale_ends_at: T + 7 * DAY_MS });
-  assert.throws(() => planSale(p, S, { price_cents: 901, days: 7 }, T), /at least 10% off.*900 pence or less/);
-  assert.throws(() => planSale(p, S, { price_cents: 98, days: 7 }, T), /at least 99 pence/);
+  assert.throws(() => planSale(p, S, { price_cents: 901, days: 7 }, T), /at least 10% off.*900 cents or less/);
+  assert.throws(() => planSale(p, S, { price_cents: 98, days: 7 }, T), /at least 99 cents/);
   assert.throws(() => planSale(p, S, { price_cents: 500, days: 31 }, T), /at most 30 days/);
   assert.throws(() => planSale(p, S, { price_cents: 500, days: 0 }, T), /whole number of days/);
   assert.throws(() => planSale(p, S, { price_cents: 500, days: 1.5 }, T), /whole number of days/);
@@ -121,11 +120,13 @@ test('the regular price is fixed during a sale, and raising it delays the next s
   const h = world(1500);
   await updateProjectMeta(h, row(h), { price_cents: 1000 });
   assert.equal(row(h).price_raised_at, null);
-  // an active creator without payout details can still set or change prices; confirmed sanctions stops pricing, while going free stays allowed
-  h.DB.sql.prepare("DELETE FROM payout_profiles WHERE user_id = 'u_maker'").run();
+  // a creator without a selling account cannot set a paid price; a banned/barred creator cannot either, while going free stays allowed
+  h.DB.sql.prepare("UPDATE users SET stripe_account = NULL, stripe_charges_enabled = 0 WHERE id = 'u_maker'").run();
+  await assert.rejects(updateProjectMeta(h, row(h), { price_cents: 1200 }), (e) => e.code === 'seller_setup_required');
+  h.DB.sql.prepare("UPDATE users SET stripe_account = 'acct_maker', stripe_country = 'GB', stripe_charges_enabled = 1 WHERE id = 'u_maker'").run();
   await updateProjectMeta(h, row(h), { price_cents: 1200 });
   assert.equal(row(h).price_cents, 1200);
-  h.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, sanctions_status, submitted_at, updated_at) VALUES ('u_maker', 'Maker', 'GB', 'W-8BEN', 'GBP', 'blocked', 0, 0)");
+  h.DB.sql.exec("INSERT INTO risk_cases (creator_id, level, level_since, finding_level, updated_at) VALUES ('u_maker', 4, 0, 4, 0)");
   await assert.rejects(updateProjectMeta(h, row(h), { price_cents: 1500 }), (e) => e.code === 'seller_barred');
   await updateProjectMeta(h, row(h), { price_cents: 1200 });
   await updateProjectMeta(h, row(h), { price_cents: 0 });

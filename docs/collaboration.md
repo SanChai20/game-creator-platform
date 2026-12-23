@@ -141,6 +141,10 @@ client. A sign-in's first opening asks for the same confirmation as connecting a
 sign-in that opened a bench is signed in (`workbench_logins`). "Sign out everywhere else", turning two-factor sign-in
 off, the emergency stop and a suspension stop every bench opened before (`stopWorkbench`); deleting an account revokes
 its grants (`revokeWorkbenchGrants`).
+In the workbench, steps that can be undone run without a click, and the bench tells them by the tool's name alone. So the
+workbench's connection has `upload_files` without `delete`, and a tool of its own for that, `delete_files`, which always
+asks (`src/mcp/workbench.ts`). A tool added to the bench's automatic list must be one that cannot delete, publish, change
+a price or reach other people with any of its arguments.
 
 ## Workspaces and versions
 

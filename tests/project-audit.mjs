@@ -37,9 +37,6 @@ test('console requests: project changes are logged, reads and preview play are n
   // a player's own new post is not the team's change
   assert.equal(A.auditTarget('POST', '/api/games/my-game/board/posts/p_12345678'), null);
   assert.equal(A.auditTarget('POST', '/api/me/purchases/x/help'), null);
-  // looking up the payout account form is not a change; the owner's decision on a prepared payout change is
-  assert.equal(A.auditTarget('POST', '/api/console/projects/g1/payout/requirements'), null);
-  assert.equal(A.auditTarget('POST', '/api/console/payout-changes/pc_12345678/confirm').changeId, 'pc_12345678');
 });
 
 test('a summary keeps the request\'s fields short and leaves secrets and pictures out; a diff names only what changed', () => {

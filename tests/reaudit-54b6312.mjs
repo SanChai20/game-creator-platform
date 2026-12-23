@@ -117,15 +117,13 @@ test('R04: dismissing reports never lifts a hiding for a confirmed finding or a 
   assert.match(readFileSync(new URL('../src/risk.ts', import.meta.url), 'utf8'), /WHERE owner_id = \?3 AND \(hidden_at IS NULL OR hidden_reason IN \(SELECT value FROM json_each\(\?4\)\)\)/);
 });
 
-test('R04/E07: selling needs no payout profile or tax approval; confirmed sanctions and L4 findings still bar setting prices and selling', async () => {
+test('R04/E07: selling needs a ready selling account; L4 findings still bar setting prices and selling', async () => {
   const env = world();
+  await assert.rejects(requireSeller(env, 'u_maker'), (e) => e.code === 'seller_setup_required');
+  env.DB.sql.exec("UPDATE users SET stripe_account = 'acct_maker', stripe_country = 'GB', stripe_charges_enabled = 1 WHERE id = 'u_maker'");
   await requireSeller(env, 'u_maker');
-  env.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, tax_form_ref, currency, eligibility, submitted_at, updated_at) VALUES ('u_maker', 'Maker', 'GB', 'W-8BEN', 'tf_1', 'GBP', 'rejected', 1, 1)");
-  await requireSeller(env, 'u_maker');
-  env.DB.sql.exec("UPDATE payout_profiles SET sanctions_status = 'blocked' WHERE user_id = 'u_maker'");
+  env.DB.sql.exec("INSERT INTO risk_cases (creator_id, level, level_since, finding_level, updated_at) VALUES ('u_maker', 4, 1, 4, 1)");
   await assert.rejects(requireSeller(env, 'u_maker'), (e) => e.code === 'seller_barred');
-  const api = readApiSources();
-  assert.match(api, /payout_profiles pp WHERE pp\.user_id = u\.id AND pp\.sanctions_status = 'blocked'\) AS sanctions_blocked/);
 });
 
 // ---- daily payment check (baseline 63dac673), low items --------------------------------------------------------------
@@ -147,28 +145,11 @@ test('daily check: a fraud refund Stripe refuses takes the fraud mark off again'
   assert.equal(p.status, 'paid');
 });
 
-test('daily check: a sale whose risk check failed is checked again on schedule, not held for good', async () => {
-  const env = world();
-  await E.recordPurchase(env, S, { userId: 'p0', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 500, currency: 'gbp', provider: 'stripe', providerRef: 'cs_r', paymentIntent: 'pi_r' });
-  const id = env.DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_r'").get().id;
-  env.DB.sql.prepare('UPDATE purchases SET risk_hold = ?, created_at = ? WHERE id = ?').run(E.RISK_PENDING, Date.now() - 3600_000, id);
-  assert.equal(await E.retrySaleRisk(env), 1);
-  assert.notEqual(env.DB.sql.prepare('SELECT risk_hold FROM purchases WHERE id = ?').get(id).risk_hold, E.RISK_PENDING, 'the check ran and its outcome replaced the pending hold');
-  assert.equal(await E.retrySaleRisk(env), 0, 'nothing left to retry');
-});
-
 test('daily check: the blocked-country refund reads the whole and what was refunded in the charge\'s own currency', () => {
-  const fn = apiSrc.slice(apiSrc.indexOf('async function blockedRefund'), apiSrc.indexOf('async function blockedRefund') + 4000);
+  const fn = apiSrc.slice(apiSrc.indexOf('async function blockedRefund'), apiSrc.indexOf('async function blockedRefund') + 8000);
   assert.match(fn, /presentment_currency/, 'the presentment currency is used when it differs');
   assert.match(fn, /presentment_amount/);
-  assert.match(fn, /FROM stripe_refunds WHERE payment_intent = \?1 AND COALESCE\(lower\(currency\), \?2\) = \?2/, 'refunds of another currency are not summed in');
-});
-
-test('daily check: the Wise webhook ignores test notifications and events of another profile', () => {
-  const fn = apiSrc.slice(apiSrc.indexOf('async function handleWiseWebhook('), apiSrc.indexOf('async function handleWiseWebhook(') + 3000);
-  assert.match(fn, /x-test-notification/);
-  assert.match(fn, /WISE_PROFILE_ID && profile != null && String\(profile\) !== String\(c\.env\.WISE_PROFILE_ID\)/);
-  assert.ok(fn.indexOf('x-test-notification') < fn.indexOf("'balances#update'"), 'checked before any event is acted on');
+  assert.match(fn, /FROM\s+stripe_refunds\s+WHERE\s+payment_intent\s*=\s*\?1\s+AND\s+COALESCE\(lower\(currency\),\s*\?2\)\s*=\s*\?2/, 'refunds of another currency are not summed in');
 });
 
 test('daily check: the sale risk retry runs on the schedule', () => {
@@ -176,24 +157,13 @@ test('daily check: the sale risk retry runs on the schedule', () => {
   assert.match(idx, /job\('sale risk retry', \(\) => retrySaleRisk\(env\)\)/);
 });
 
-test('daily check: a sale credited in USD before the switch is taken back in USD, never as pence', async () => {
-  const env = world();
-  env.DB.sql.exec("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, payment_intent, status, created_at, currency) VALUES ('pur_usd', 'p0', 'g1', 'u_maker', 500, 0, 425, 'stripe', 'cs_usd', 'pi_usd', 'paid', 0, 'usd')");
-  env.DB.sql.exec("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u_maker', 'sale', 425, 'pur_usd', 'Sale', 0, 0, 'usd', 'sale:pur_usd')");
-  assert.equal(await E.refundPurchase(env, { paymentIntent: 'pi_usd' }), true);
-  const rows = env.DB.sql.prepare("SELECT kind, amount_cents, currency FROM creator_ledger WHERE ref = 'pur_usd' ORDER BY id").all().map((r) => [r.kind, r.amount_cents, r.currency]);
-  assert.deepEqual(rows, [['sale', 425, 'usd'], ['refund', -425, 'usd']]);
-  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM creator_ledger WHERE currency = 'gbp'").get().n, 0, 'nothing booked in GBP');
-});
-
-test('daily check: a Checkout opened before the GBP switch and paid after it alerts the admins that the share is owed', async () => {
+test('daily check: a Checkout in another currency than USD alerts the admins', async () => {
   const env = { ...world(), DEPLOY_DRIVER: 'local' };
   const before = devOutbox.length;
-  await E.recordPurchase(env, S, { userId: 'p1', projectId: 'g1', ownerId: 'u_maker', title: 'Game G', priceCents: 600, currency: 'usd', provider: 'stripe', providerRef: 'cs_old', paymentIntent: 'pi_old' });
-  const mail = devOutbox.slice(before).find((m) => /another currency than GBP/.test(m.subject));
+  await E.recordPurchase(env, S, { userId: 'p1', projectId: 'g1', ownerId: 'u_maker', title: 'Game G', priceCents: 600, currency: 'gbp', provider: 'stripe', providerRef: 'cs_old', paymentIntent: 'pi_old' });
+  const mail = devOutbox.slice(before).find((m) => /another currency than USD/.test(m.subject));
   assert.ok(mail, 'the admins are told');
   assert.equal(mail.to, 'adm@x.test');
-  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM creator_ledger WHERE ref = (SELECT id FROM purchases WHERE provider_ref = 'cs_old')").get().n, 0, 'no share is relabelled as pence');
 });
 
 test('daily check: a creator license price is free or at least the smallest card payment', async () => {
@@ -202,7 +172,7 @@ test('daily check: a creator license price is free or at least the smallest card
   await assert.rejects(putSettings(env, { license_term_cents: 10 }), /smallest card payment/);
   await assert.rejects(putSettings(env, { license_lifetime_cents: 29 }), /smallest card payment/);
   assert.equal((await putSettings(env, { license_term_cents: 0 })).license_term_cents, 0);
-  assert.equal((await putSettings(env, { license_lifetime_cents: 30 })).license_lifetime_cents, 30);
+  assert.equal((await putSettings(env, { license_lifetime_cents: 50 })).license_lifetime_cents, 50);
 });
 
 // ---- PR-0E: AI moderation bypass closure, fail-closed Clef checks, admin alerts & /admin/flags -----------------------
