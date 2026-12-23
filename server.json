@@ -1,0 +1,26 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "com.hearthcade/mcp",
+  "title": "HearthCade",
+  "description": "Build, test in a real browser, and publish HTML5/WebGL web games on HearthCade.",
+  "version": "1.0.0",
+  "websiteUrl": "https://creator.hearthcade.com/docs",
+  "icons": [
+    {
+      "src": "https://hearthcade.com/icons/icon-192.png",
+      "mimeType": "image/png",
+      "sizes": ["192x192"]
+    },
+    {
+      "src": "https://hearthcade.com/icons/icon-512.png",
+      "mimeType": "image/png",
+      "sizes": ["512x512"]
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://hearthcade.com/mcp"
+    }
+  ]
+}

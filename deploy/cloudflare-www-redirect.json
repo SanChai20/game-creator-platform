@@ -1,0 +1,24 @@
+{
+  "name": "hearthcade-www-redirect",
+  "description": "Cloudflare Dynamic Redirect Rule (http_request_dynamic_redirect) redirecting www.hearthcade.com to canonical apex https://hearthcade.com with HTTP 301 while preserving path and query string.",
+  "kind": "zone",
+  "phase": "http_request_dynamic_redirect",
+  "rules": [
+    {
+      "ref": "www_hearthcade_to_apex_301",
+      "description": "Redirect www.hearthcade.com to https://hearthcade.com (301, preserve path & query string)",
+      "enabled": true,
+      "expression": "(http.host eq \"www.hearthcade.com\")",
+      "action": "redirect",
+      "action_parameters": {
+        "from_value": {
+          "status_code": 301,
+          "target_url": {
+            "expression": "concat(\"https://hearthcade.com\", http.request.uri.path)"
+          },
+          "preserve_query_string": true
+        }
+      }
+    }
+  ]
+}

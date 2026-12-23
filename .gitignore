@@ -20,3 +20,5 @@ wrangler.paytest.jsonc
 wrangler.staging.jsonc
 paytest/out/
 web/src/i18n/sites/
+mcp-key.*
+*.pem

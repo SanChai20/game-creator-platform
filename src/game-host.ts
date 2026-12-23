@@ -183,8 +183,20 @@ export function sharedNamespace(env: Env, ctx: ExecutionContext, origin: string,
 
 /** Serves one request for a game under GAME_HOST. `m` is matchGameRequest's answer (a host that is not a game is a 404). */
 export async function serveSharedGame(req: Request, env: Env, ctx: ExecutionContext, m: GameMatch, origin: string, lc: LoaderCtx | null): Promise<Response> {
+  const url = new URL(req.url);
+  if (url.pathname === '/robots.txt' && (req.method === 'GET' || req.method === 'HEAD')) {
+    return new Response(req.method === 'HEAD' ? null : 'User-agent: *\nDisallow: /\n', {
+      status: 200,
+      headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=3600', 'x-robots-tag': 'noindex, nofollow' },
+    });
+  }
   const s = await getSettings(env);
   const ns: Namespace = m.script ? sharedNamespace(env, ctx, origin, s, m, lc) : { get: () => { throw new Error('Worker not found'); } };
   // limits only apply to the Dynamic Worker (creator code); the outbound policy is fixed when it is loaded
-  return dispatchGame(req, {}, ns, s, m, origin);
+  const res = await dispatchGame(req, {}, ns, s, m, origin);
+  if (res.status === 101 || res.headers.has('x-robots-tag')) return res;
+  try { res.headers.set('x-robots-tag', 'noindex, nofollow'); return res; } catch { /* immutable headers */ }
+  const h = new Headers(res.headers);
+  h.set('x-robots-tag', 'noindex, nofollow');
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
 }
