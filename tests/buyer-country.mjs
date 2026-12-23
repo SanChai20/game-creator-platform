@@ -371,8 +371,8 @@ test('refundDisputed settles open dispute holds and preserves buyer_country', as
   assert.equal(row1.buyer_country, 'FR');
   assert.equal(DB.sql.prepare("SELECT SUM(amount_cents) AS s FROM creator_ledger WHERE ref = ? AND buyer_country = 'FR'").get(pur1).s, 0);
   const dispMoved = DB.sql
-    .prepare("SELECT account, amount FROM finance_journal WHERE ref = ? AND entry LIKE ? ORDER BY account")
-    .all(pur1, `${pur1}:dispute_refunded:dp_rd_1:%`);
+    .prepare("SELECT account, amount FROM finance_journal WHERE ref = ? AND instr(entry, ?) = 1 ORDER BY account")
+    .all(pur1, `${pur1}:dispute_refunded:dp_rd_1:`);
   assert.deepEqual(
     dispMoved.map((r) => [r.account, r.amount]),
     [

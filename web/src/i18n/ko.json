@@ -7919,5 +7919,6 @@
   "Amount that came back": "반환된 금액",
   "Enter the fee as an amount, such as 1.20.": "수수료를 금액으로 입력하세요(예: 1.20).",
   "Enter the rate to US dollars, such as 1.27.": "미국 달러 환율을 입력하세요(예: 1.27).",
-  "Enter what came back (at most {amount}).": "반환된 금액을 입력하세요(최대 {amount})."
+  "Enter what came back (at most {amount}).": "반환된 금액을 입력하세요(최대 {amount}).",
+  "Your sign-in methods changed recently, so please answer from your email. We sent a link to the address your account had before the changes.": "로그인 방법이 최근 변경되었으므로 이메일에서 답해 주세요. 변경 전 계정 이메일 주소로 링크를 보냈습니다."
 }

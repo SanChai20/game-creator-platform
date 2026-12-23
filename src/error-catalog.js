@@ -863,6 +863,7 @@ export const ERRORS = {
   "prize_payments.year": "Choose a year.",
   "prize_payments.no_record": "There is no record for this prize yet. A record is available once it has been sent.",
   "account.prize_waiting": "You have claimed a prize that has not been sent yet. Wait until it has been sent before deleting your account.",
+  "account.answer_by_email": "Your sign-in methods changed recently, so please answer from your email. We sent a link to the address your account had before the changes.",
   "jams.rules_url_too_long": "official_rules_url is too long.",
   "jams.rules_url_invalid": "official_rules_url must be a relative path or an https:// URL.",
   "jams.official_settings_only": "Only platform-hosted official events can configure official contest rules or judging settings.",

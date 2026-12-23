@@ -12,16 +12,20 @@ import { spawn, execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createHmac } from 'node:crypto';
 import { signPlayToken } from '../src/runtime/game-worker.js';
 
 const P_PORT = Number(process.env.BOTS_PORT || 8793), G_PORT = P_PORT + 1;
 const PLATFORM = `http://127.0.0.1:${P_PORT}`, GAME = `http://127.0.0.1:${G_PORT}`;
 const SECRET = 'test-session-secret', hmac = (m) => createHmac('sha256', SECRET).update(m).digest('hex');
-const PLAY_KEY = hmac('play:gtest1'), STORE_KEY = hmac('store:gtest1:preview');
-const GAME_DIR = process.env.GAME_DIR || new URL('./fixtures/bot-game', import.meta.url).pathname;
+const PLAY_KEY = hmac('play:gtest1:preview'), STORE_KEY = hmac('store:gtest1:preview');   // what playKey/storeKey(env, 'gtest1', 'preview') give
+const GAME_DIR = process.env.GAME_DIR || fileURLToPath(new URL('./fixtures/bot-game', import.meta.url));
 const PLAYERS = Number(process.env.PLAYERS || 8), QUEUE = process.env.QUEUE || 'court', MIN = Number(process.env.MIN || 2);
 const root = new URL('..', import.meta.url);
+const WRANGLER = fileURLToPath(new URL('../node_modules/wrangler/bin/wrangler.js', import.meta.url));
+const win = process.platform === 'win32';
+const killTree = (pid) => { try { if (win) execFileSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore' }); else process.kill(-pid, 'SIGTERM'); } catch { /* gone */ } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, ms = 10_000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await fn(); if (v) return v; await sleep(200); } return null; };
 const devs = [];
@@ -30,7 +34,7 @@ const wenv = { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' };
 function files(dir, base = dir, out = {}) {
   for (const f of readdirSync(dir, { withFileTypes: true })) {
     const p = join(dir, f.name);
-    if (f.isDirectory()) files(p, base, out); else if (/\.m?js$/.test(f.name)) out[p.slice(base.length + 1)] = readFileSync(p, 'utf8');
+    if (f.isDirectory()) files(p, base, out); else if (/\.m?js$/.test(f.name)) out[p.slice(base.length + 1).replace(/\\/g, '/')] = readFileSync(p, 'utf8');
   }
   return out;
 }
@@ -41,8 +45,8 @@ const post = async (p, b) => (await fetch(PLATFORM + p, { method: 'POST', header
 before(async () => {
   // the platform
   const persist = mkdtempSync(join(tmpdir(), 'gcp-bots-'));
-  execFileSync('npx', ['wrangler', 'd1', 'migrations', 'apply', 'DB', '--local', '-c', 'tests/rt/wrangler.bots.jsonc', '--persist-to', persist], { cwd: root, stdio: 'ignore', env: wenv });
-  devs.push(spawn('npx', ['wrangler', 'dev', '-c', 'tests/rt/wrangler.bots.jsonc', '--port', String(P_PORT), '--ip', '127.0.0.1', '--inspector-port', String(P_PORT + 1000), '--persist-to', persist, '--log-level', 'error'], { cwd: root, stdio: ['ignore', 'ignore', process.env.DEBUG ? 'inherit' : 'ignore'], env: wenv, detached: true }));
+  execFileSync(process.execPath, [WRANGLER, 'd1', 'migrations', 'apply', 'DB', '--local', '-c', 'tests/rt/wrangler.bots.jsonc', '--persist-to', persist], { cwd: root, stdio: 'ignore', env: wenv });
+  devs.push(spawn(process.execPath, [WRANGLER, 'dev', '-c', 'tests/rt/wrangler.bots.jsonc', '--port', String(P_PORT), '--ip', '127.0.0.1', '--inspector-port', String(P_PORT + 1000), '--persist-to', persist, '--log-level', 'error'], { cwd: root, stdio: ['ignore', 'ignore', process.env.DEBUG ? 'inherit' : 'ignore'], env: wenv, detached: !win }));
   // the game's own Worker, built like a deployed one, with the game's server/ and shared/
   const dir = mkdtempSync(join(tmpdir(), 'gcp-botgame-')), game = files(GAME_DIR);
   for (const f of ['game-worker.js', 'gcp-intrinsics.js', 'match-core.js']) copyFileSync(new URL(`../src/runtime/${f}`, import.meta.url), join(dir, f));
@@ -55,12 +59,12 @@ before(async () => {
     durable_objects: { bindings: [{ name: 'MATCH', class_name: 'GameMatch' }] }, migrations: [{ tag: 'gcp-match-v1', new_sqlite_classes: ['GameMatch'] }],
     vars: { PLAY_KEY, STORE_KEY, GAME_ID: 'gtest1', ENV: 'preview', PLATFORM, PREFIX: 'v/gtest1/1/', SLUG: 'g', TITLE: 'G', VERSION: '1', MANIFEST: '{}' },
   }));
-  devs.push(spawn('npx', ['wrangler', 'dev', '-c', join(dir, 'wrangler.jsonc'), '--port', String(G_PORT), '--ip', '127.0.0.1', '--inspector-port', String(G_PORT + 1000), '--log-level', 'error'], { cwd: root, stdio: ['ignore', 'ignore', process.env.DEBUG ? 'inherit' : 'ignore'], env: wenv, detached: true }));
+  devs.push(spawn(process.execPath, [WRANGLER, 'dev', '-c', join(dir, 'wrangler.jsonc'), '--port', String(G_PORT), '--ip', '127.0.0.1', '--inspector-port', String(G_PORT + 1000), '--log-level', 'error'], { cwd: root, stdio: ['ignore', 'ignore', process.env.DEBUG ? 'inherit' : 'ignore'], env: wenv, detached: !win }));
   await waitUp(`${PLATFORM}/health`); await waitUp(`${GAME}/__gcp/health`);
   const seeded = await post('/seed', { files: game, manifest: { hasMatch: true } });
   assert.ok(seeded.ok);
 });
-after(async () => { try { await post('/stop'); } catch { /* down */ } for (const d of devs) try { process.kill(-d.pid, 'SIGTERM'); } catch { /* gone */ } });
+after(async () => { try { await post('/stop'); } catch { /* down */ } for (const d of devs) killTree(d.pid); });
 
 const ownerToken = () => signPlayToken({ g: 'gtest1', e: 'preview', u: 'owner1', n: 'Creator', k: 'owner', s: 'ps_owner', x: Math.floor(Date.now() / 1000) + 3600 }, PLAY_KEY);
 
@@ -188,7 +192,7 @@ test('in the preview the bots are the creator\'s friends: invited into a private
 });
 
 test('a room game: an invited bot enters the room its server/bot.js names, says hello and marks itself ready', async () => {
-  const dir = new URL('./fixtures/bot-room', import.meta.url).pathname, roomGame = files(process.env.ROOM_GAME_DIR || dir);
+  const dir = fileURLToPath(new URL('./fixtures/bot-room', import.meta.url)), roomGame = files(process.env.ROOM_GAME_DIR || dir);
   assert.ok((await post('/seed', { files: roomGame, manifest: {}, version: 2 })).ok);
   const r = await post('/start', { platform: PLATFORM, game: GAME, version: 2, request: { bots: 2, target: 'invite', net: 'wifi' } });
   assert.ok(r.fleet);

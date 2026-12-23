@@ -1,0 +1,63 @@
+# Every pull request and every push to main: the build, the type check, every test that needs only Node (npm test, in
+# four parts side by side) and the tests that need a browser. Make "tests" a required check of main in the repository's
+# settings to stop a merge that breaks one.
+name: test
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run typecheck
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test -- --test-shard=${{ matrix.part }}/4
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm install --no-save playwright@1.63.0
+      - run: timeout 360 npx playwright install --with-deps chromium || timeout 480 npx playwright install --with-deps chromium
+      - run: npm run test:browser
+  # one check to require: green only when all of the above are
+  tests:
+    if: always()
+    needs: [build, unit, browser]
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.build.result }} ${{ needs.unit.result }} ${{ needs.browser.result }}" = "success success success"
