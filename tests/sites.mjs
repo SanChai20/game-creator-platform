@@ -472,6 +472,7 @@ describe('worker asset passthrough and SPA route completeness', () => {
       '/cli/hearthcade.mjs',
       '/cli/sync.mjs',
       '/offline.html',
+      '/google0123456789abcdef.html',
     ]) {
       assert.equal(shouldBypassRedirect(p), true, `Expected ${p} not to redirect`);
     }
@@ -503,7 +504,7 @@ describe('worker asset passthrough and SPA route completeness', () => {
       '/', '/create', '/console', '/console/workbench', '/workbench', '/console/earnings',
       '/console/p/p1', '/console/projects/p1', '/console/p/p1/selling',
       '/console/p/p1/community', '/console/p/p1/analytics', '/console/p/p1/team',
-      '/creator-store', '/creator-store/demo', '/docs', '/license',
+      '/creator-store', '/creator-store/demo', '/docs', '/docs/guide/github-action', '/license',
       '/team', '/team/p1', '/device', '/account', '/login', '/signup',
     ]) {
       assert.ok(CREATOR_PATHS.test(r), `Expected CREATOR_PATHS to match ${r}`);

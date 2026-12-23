@@ -14,3 +14,43 @@
   Cache-Control: public, max-age=2592000, stale-while-revalidate=604800
 /icons/*
   Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+
+# Defense-in-depth crawler isolation for private, auth, console and admin routes (also enforced by the Worker).
+/account*
+  X-Robots-Tag: noindex, nofollow
+/library*
+  X-Robots-Tag: noindex, nofollow
+/purchases*
+  X-Robots-Tag: noindex, nofollow
+/gifts*
+  X-Robots-Tag: noindex, nofollow
+/console*
+  X-Robots-Tag: noindex, nofollow
+/workbench*
+  X-Robots-Tag: noindex, nofollow
+/admin*
+  X-Robots-Tag: noindex, nofollow
+/login*
+  X-Robots-Tag: noindex, nofollow
+/signup*
+  X-Robots-Tag: noindex, nofollow
+/verify*
+  X-Robots-Tag: noindex, nofollow
+/license*
+  X-Robots-Tag: noindex, nofollow
+/device*
+  X-Robots-Tag: noindex, nofollow
+/authorize*
+  X-Robots-Tag: noindex, nofollow
+/offline*
+  X-Robots-Tag: noindex, nofollow
+/settle*
+  X-Robots-Tag: noindex, nofollow
+/team*
+  X-Robots-Tag: noindex, nofollow
+/projects*
+  X-Robots-Tag: noindex, nofollow
+/queue*
+  X-Robots-Tag: noindex, nofollow
+/redeem*
+  X-Robots-Tag: noindex, nofollow
