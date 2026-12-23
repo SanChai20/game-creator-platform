@@ -548,6 +548,7 @@ interface JamData {
   frozen_snapshot?: FrozenSnapshotRow[] | null;
   warm_up?: WarmUpState | null;
   my_pass?: JamPass | null;
+  is_judge?: boolean;
   eligible?: Pick[];
   blocked?: Pick[];
   my_entries?: number;
@@ -775,6 +776,9 @@ export function JamPage({ slug }: { slug: string }) {
             <Countdown target={j.phase === 'upcoming' ? j.starts_at : j.phase === 'voting' && j.voting_ends_at ? j.voting_ends_at : j.ends_at} />
           )}
           <div className="hc-row wrap" style={{ gap: 8 }}>
+            {data.is_judge && j.phase !== 'cancelled' && (
+              <Button size="sm" variant="onkey" to={`/jams/${encodeURIComponent(j.slug)}/judge`}>{t('Judge scoring', '评委评分')}</Button>
+            )}
             {j.is_host && j.phase !== 'results' && j.phase !== 'ended' && j.phase !== 'cancelled' && (
               <Button size="sm" variant="tint" onClick={() => void cancel()} disabled={busy === 'cancel'}>{t('Cancel event', '取消活动')}</Button>
             )}
