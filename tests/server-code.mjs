@@ -150,37 +150,55 @@ test('a deployed game Worker has no bucket: files come from the platform with th
   assert.equal(page.status, 200); assert.match(await page.text(), /__GCP_CONFIG/);
 });
 
-test('local FILES binding returns 412 on If-Match / If-Unmodified-Since mismatch, 200 on match, and 304 on If-None-Match match', async () => {
-  const uploaded = new Date('2026-06-01T00:00:00Z');
+test('local FILES binding honors RFC 9110 preconditions, parsed R2 options, second granularity, and onlyIf error fallback', async () => {
+  const uploaded = new Date('2026-06-01T00:00:00.500Z');
   const stored = { body: 'ABCD', size: 4, httpEtag: '"e"', etag: 'e', uploaded, httpMetadata: { contentType: 'text/plain' } };
-  const env = {
-    PREFIX: 'v/', GAME_ID: 'abc123', ENV: 'live', PLAY_KEY: 'k', PLATFORM: 'https://p',
-    FILES: {
-      get: async (_k, opts = {}) => {
-        const onlyIf = opts.onlyIf;
-        if (!onlyIf) return stored;
-        const ifMatch = (onlyIf.get('if-match') || '').trim();
-        const ifNoneMatch = (onlyIf.get('if-none-match') || '').trim();
-        const ifUnmod = onlyIf.get('if-unmodified-since');
-        const matchOk = !ifMatch || ifMatch === '*' || ifMatch === stored.httpEtag;
-        const noneOk = !ifNoneMatch || ifNoneMatch !== stored.httpEtag;
-        const unmodMs = ifUnmod ? Date.parse(ifUnmod) : NaN;
-        const unmodOk = !Number.isFinite(unmodMs) || uploaded.getTime() <= unmodMs;
-        if (!matchOk || !noneOk || (!ifMatch && !unmodOk)) {
-          return { size: stored.size, httpEtag: stored.httpEtag, etag: stored.etag, uploaded: stored.uploaded, httpMetadata: stored.httpMetadata };
-        }
-        return stored;
-      },
-    },
-  };
   const tok = await signPlayToken({ g: 'abc123', e: 'live', u: 'u1', n: 'P', s: 'pl_1', x: Math.floor(Date.now() / 1000) + 600 }, 'k');
-  const get = (headers = {}) => handle(new Request('https://g.example/assets/a.txt', { headers: { cookie: '__Host-gcp_t=' + tok, ...headers } }), env, {});
 
-  assert.equal((await get({ 'if-match': '"e"' })).status, 200);
-  assert.equal((await get({ 'if-match': '"wrong"' })).status, 412);
-  assert.equal((await get({ 'if-unmodified-since': 'Thu, 01 Jan 2026 00:00:00 GMT' })).status, 412);
-  assert.equal((await get({ 'if-none-match': '"e"' })).status, 304);
-  assert.equal((await get({ 'if-match': '"e"', 'if-unmodified-since': 'Thu, 01 Jan 2026 00:00:00 GMT', 'if-none-match': '"e"' })).status, 304);
+  for (const throwOnOnlyIf of [false, true]) {
+    const seenOpts = [];
+    const env = {
+      PREFIX: 'v/', GAME_ID: 'abc123', ENV: 'live', PLAY_KEY: 'k', PLATFORM: 'https://p',
+      FILES: {
+        get: async (_k, opts) => {
+          seenOpts.push(opts);
+          if (!opts) return stored;
+          assert.ok(!(opts.onlyIf instanceof Headers), 'FILES.get must receive parsed R2Conditional, never raw Headers');
+          if (throwOnOnlyIf && (opts.onlyIf || opts.range)) throw new Error('R2 internal error');
+          const c = opts.onlyIf || {};
+          const upMs = uploaded.getTime();
+          const afterMs = c.uploadedAfter instanceof Date ? c.uploadedAfter.getTime() : NaN;
+          const beforeMs = c.uploadedBefore instanceof Date ? c.uploadedBefore.getTime() : NaN;
+          const upCmp = c.secondsGranularity ? Math.floor(upMs / 1000) : upMs;
+          const afterCmp = c.secondsGranularity && Number.isFinite(afterMs) ? Math.floor(afterMs / 1000) : afterMs;
+          const beforeCmp = c.secondsGranularity && Number.isFinite(beforeMs) ? Math.floor(beforeMs / 1000) : beforeMs;
+          const ok =
+            (!c.etagMatches || c.etagMatches === stored.etag) &&
+            (!c.etagDoesNotMatch || c.etagDoesNotMatch !== stored.etag) &&
+            (!Number.isFinite(afterCmp) || upCmp > afterCmp) &&
+            (!Number.isFinite(beforeCmp) || upCmp <= beforeCmp);
+          if (!ok) return { size: stored.size, httpEtag: stored.httpEtag, etag: stored.etag, uploaded: stored.uploaded, httpMetadata: stored.httpMetadata };
+          return stored;
+        },
+      },
+    };
+    const get = (headers = {}) => handle(new Request('https://g.example/assets/a.txt', { headers: { cookie: '__Host-gcp_t=' + tok, ...headers } }), env, {});
+
+    assert.equal((await get({ 'if-match': '"e"' })).status, 200);
+    assert.equal((await get({ 'if-match': '"wrong"' })).status, 412);
+    assert.equal((await get({ 'if-match': 'W/"e"' })).status, 412);
+    assert.equal((await get({ 'if-match': '"other", "e"' })).status, 200);
+    assert.equal((await get({ 'if-none-match': '"other", "e"' })).status, 304);
+    assert.equal((await get({ 'if-none-match': '*' })).status, 304);
+    assert.equal((await get({ 'if-match': '"e"', 'if-unmodified-since': 'Thu, 01 Jan 2026 00:00:00 GMT' })).status, 200);
+    assert.equal((await get({ 'if-match': '*', 'if-unmodified-since': 'Thu, 01 Jan 2026 00:00:00 GMT' })).status, 200);
+    assert.equal((await get({ 'if-none-match': '"other"', 'if-modified-since': 'Thu, 01 Jan 2027 00:00:00 GMT' })).status, 200);
+    assert.equal((await get({ 'if-unmodified-since': 'Mon, 01 Jun 2026 00:00:00 GMT' })).status, 200);
+    assert.equal((await get({ 'if-unmodified-since': 'Thu, 01 Jan 2026 00:00:00 GMT' })).status, 412);
+    assert.equal((await get({ 'if-none-match': '"e"' })).status, 304);
+    assert.equal((await get({ 'if-match': '"e"', 'if-unmodified-since': 'Thu, 01 Jan 2026 00:00:00 GMT', 'if-none-match': '"e"' })).status, 304);
+    assert.ok(seenOpts.some((o) => o && o.onlyIf));
+  }
 });
 
 test('the game page starts the version\'s fonts with the page and tells the SDK which they are', async () => {
