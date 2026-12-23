@@ -43,6 +43,10 @@ const adminOriginOf = (env: Env, origin?: string) => origin || env.ADMIN_ORIGIN 
 export async function safetyEmergencySig(env: Pick<Env, 'SESSION_SECRET'>, checkId: string, userId: string): Promise<string> {
   return hmacHex(String(env.SESSION_SECRET || ''), `safety-emergency:${checkId}:${userId}`);
 }
+/** Signs the "Yes, it was me" link, sent only to the address the account had before the changes (src/safety.ts). */
+export async function safetyYesSig(env: Pick<Env, 'SESSION_SECRET'>, checkId: string, userId: string): Promise<string> {
+  return hmacHex(String(env.SESSION_SECRET || ''), `safety-yes:${checkId}:${userId}`);
+}
 
 /** Local development only (DEV_MAIL "1" with the local driver): the last emails, read back by tests through /api/dev/mail. */
 export const devOutbox: (Mail & { at: number })[] = [];
@@ -741,26 +745,28 @@ export async function riskCreatorMail(env: Env, userId: string, kind: 'paused' |
 export async function safetyCheckMail(env: Env, userId: string, earlier: string[] = [], origin?: string, checkId?: string): Promise<number> {
   const u = await env.DB.prepare('SELECT email, name FROM users WHERE id = ?').bind(userId).first<{ email: string | null; name: string | null }>();
   const to = [...new Set([u?.email, ...earlier].filter(Boolean) as string[])];
+  const trusted = earlier[0] || u?.email;   // the address the account had before the changes: the only one that gets the "yes" link
   const base = origin || creatorOriginOf(env);
   const cid = checkId || (await env.DB.prepare("SELECT id FROM safety_checks WHERE user_id = ? AND status = 'pending' ORDER BY created_at DESC LIMIT 1").bind(userId).first<{ id: string }>().catch(() => null))?.id;
-  let emergencyUrl: string | null = null;
-  if (cid && env.SESSION_SECRET) {
-    const sig = await safetyEmergencySig(env, cid, userId);
-    emergencyUrl = `${base}/api/safety/emergency?id=${encodeURIComponent(cid)}&sig=${encodeURIComponent(sig)}`;
-  }
+  const link = (kind: 'emergency' | 'yes', sig: string) => `${base}/api/safety/${kind}?id=${encodeURIComponent(cid!)}&sig=${encodeURIComponent(sig)}`;
+  const signed = !!cid && !!env.SESSION_SECRET;
+  const emergencyUrl = signed ? link('emergency', await safetyEmergencySig(env, cid, userId)) : null;
+  const yesUrl = signed ? link('yes', await safetyYesSig(env, cid, userId)) : null;
   const brand = (await getSettings(env).catch(() => null))?.brand_name || 'HearthCade';
   const lines = [
     "Your account's sign-in details and payout account were changed from a new device. Was this you?",
-    'Open your earnings and answer. Until you do, withdrawals not yet sent wait. If it was not you, choose "No, it wasn\'t me": we lock your payout details and sign out every other device.',
-    ...(emergencyUrl ? [`Locked out and cannot sign in? Use this 1-click emergency stop to lock payout details and sign out every device: ${emergencyUrl}`] : []),
+    'Until you answer, withdrawals not yet sent wait. If it was not you, use the emergency stop: we lock your payout details, undo the recent changes to how your account signs in, disconnect every agent and sign out every device. It works for 7 days, also when you cannot sign in.',
   ];
   const earningsUrl = `${base}/console/earnings`;
-  const text = [`Hi ${u?.name || ''},`, ...lines, `Open your earnings: ${earningsUrl}`, `— ${brand}`].join('\n\n');
-  const html = `<p>Hi ${esc(u?.name || '')},</p>${lines.slice(0, 2).map((l) => `<p>${esc(l)}</p>`).join('')}`
-    + (emergencyUrl ? `<p><a href="${esc(emergencyUrl)}">No, it wasn't me — emergency stop</a></p>` : '')
-    + `<p><a href="${esc(earningsUrl)}">Open your earnings</a></p><p>— ${esc(brand)}</p>`;
   let n = 0;
   for (const a of to) {
+    const links: [string, string][] = [
+      ...(emergencyUrl ? [["No, it wasn't me: emergency stop", emergencyUrl] as [string, string]] : []),
+      ...(yesUrl && a === trusted ? [['Yes, it was me', yesUrl] as [string, string]] : []),
+      ['Open your earnings', earningsUrl],
+    ];
+    const text = [`Hi ${u?.name || ''},`, ...lines, ...links.map(([l, h]) => `${l}: ${h}`), `— ${brand}`].join('\n\n');
+    const html = `<p>Hi ${esc(u?.name || '')},</p>${lines.map((l) => `<p>${esc(l)}</p>`).join('')}${links.map(([l, h]) => `<p><a href="${esc(h)}">${esc(l)}</a></p>`).join('')}<p>— ${esc(brand)}</p>`;
     if (await sendMail(env, { to: a, subject: `${brand}: was this you?`, text, html }, { priority: 'security' }).catch(() => false)) n++;
   }
   return n;

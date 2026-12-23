@@ -859,6 +859,7 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "prize_payments.year": (p) => t("Choose a year.", "请选择年份。", p),
   "prize_payments.no_record": (p) => t("There is no record for this prize yet. A record is available once it has been sent.", "这笔奖金还没有凭证。汇出后即可查看。", p),
   "account.prize_waiting": (p) => t("You have claimed a prize that has not been sent yet. Wait until it has been sent before deleting your account.", "你有一笔已领取但尚未汇出的奖金。请等奖金汇出后再注销账户。", p),
+  "account.answer_by_email": (p) => t("Your sign-in methods changed recently, so please answer from your email. We sent a link to the address your account had before the changes.", "你的登录方式最近有变动，请从邮件里回答。我们已把链接发到变动之前的账户邮箱。", p),
   "jams.rules_url_too_long": (p) => t("official_rules_url is too long.", "官方规则链接过长。", p),
   "jams.rules_url_invalid": (p) => t("official_rules_url must be a relative path or an https:// URL.", "官方规则链接必须是站内相对路径或 https:// 网址。", p),
   "jams.official_settings_only": (p) => t("Only platform-hosted official events can configure official contest rules or judging settings.", "只有平台主办的官方活动可以配置官方竞赛规则或评选设置。", p),

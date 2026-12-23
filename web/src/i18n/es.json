@@ -7919,6 +7919,7 @@
   "Enter the fee as an amount, such as 1.20.": "Introduce la comisión como importe, por ejemplo 1.20.",
   "Enter the rate to US dollars, such as 1.27.": "Introduce el cambio a dólares, por ejemplo 1.27.",
   "Enter what came back (at most {amount}).": "Introduce lo que volvió (como máximo {amount}).",
+  "Your sign-in methods changed recently, so please answer from your email. We sent a link to the address your account had before the changes.": "Tus métodos de inicio de sesión cambiaron hace poco, así que responde desde tu correo. Enviamos un enlace a la dirección que tenía tu cuenta antes de los cambios.",
   "Judge scoring": "Puntuación del jurado",
   "Choose at least one score before saving.": "Elige al menos una puntuación antes de guardar.",
   "Scores saved.": "Puntuaciones guardadas.",
