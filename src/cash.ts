@@ -134,7 +134,7 @@ export function creditKey(d: WiseBalanceUpdate, pence: number): string | null {
  *  is followed) are stored and left alone. */
 export async function wiseBalanceUpdate(env: Env, deliveryId: string, d: WiseBalanceUpdate): Promise<string> {
   if (String(d.transaction_type).toLowerCase() !== 'credit' || String(d.currency).toUpperCase() !== 'GBP') return 'ignored';
-  if (env.WISE_PROFILE_ID && d.resource?.profile_id != null && String(d.resource.profile_id) !== String(env.WISE_PROFILE_ID)) return 'ignored';
+  if (env.WISE_PROFILE_ID && (d.resource?.profile_id == null || String(d.resource.profile_id) !== String(env.WISE_PROFILE_ID))) return 'ignored';
   const pence = Math.round(Number(d.amount) * 100);
   if (!Number.isFinite(pence) || pence <= 0) return 'ignored';
   // A credit whose transfer_reference is one of the platform's own transfers is that transfer coming back (docs.wise.com,

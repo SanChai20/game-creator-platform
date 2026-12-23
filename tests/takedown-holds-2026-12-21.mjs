@@ -420,3 +420,18 @@ test('risk penalty: the console shows the held part, the penalty and its release
     for (const k of keys) assert.ok(d[k], `${l}: ${k}`);
   }
 });
+
+test('#668: holdSale(force) preserves RISK_PENDING, and overturned appeal clears two-weak-facts wrapped by a takedown', async () => {
+  const { env, sql } = await world();
+  const p1 = (await buy(env, 'pi_rp')).id;
+  sql.prepare('UPDATE purchases SET risk_hold = ? WHERE id = ?').run(E.RISK_PENDING, p1);
+  await E.holdSale(env, 'game', p1, 'takedown: illegal', 0, true);
+  assert.equal(sql.prepare('SELECT risk_hold FROM purchases WHERE id = ?').get(p1).risk_hold, `takedown: illegal ${E.TAKEDOWN_WAS}${E.RISK_PENDING}`);
+
+  // Overturned appeal clears "risk model: two weak facts on one sale" even behind "takedown:... || was: ..."
+  const p2 = (await buy(env, 'pi_tw', { user: 'u_friend' })).id;
+  sql.prepare('UPDATE purchases SET risk_hold = ? WHERE id = ?').run(`takedown: minor ${E.TAKEDOWN_WAS}risk model: two weak facts on one sale`, p2);
+  sql.prepare("INSERT INTO risk_appeals (id, creator_id, status, statement, created_at) VALUES ('ap_tw', 'u_maker', 'open', 'These sales were genuine.', ?)").run(T);
+  await RA.riskAction(env, S, 'u_admin', 'u_maker', { action: 'answer_appeal', appeal: 'ap_tw', outcome: 'overturned', note: 'verified genuine buyers' });
+  assert.equal(sql.prepare('SELECT risk_hold FROM purchases WHERE id = ?').get(p2).risk_hold, 'takedown: minor');
+});

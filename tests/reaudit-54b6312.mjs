@@ -167,7 +167,7 @@ test('daily check: the blocked-country refund reads the whole and what was refun
 test('daily check: the Wise webhook ignores test notifications and events of another profile', () => {
   const fn = apiSrc.slice(apiSrc.indexOf('async function handleWiseWebhook('), apiSrc.indexOf('async function handleWiseWebhook(') + 3000);
   assert.match(fn, /x-test-notification/);
-  assert.match(fn, /WISE_PROFILE_ID && profile != null && String\(profile\) !== String\(c\.env\.WISE_PROFILE_ID\)/);
+  assert.match(fn, /WISE_PROFILE_ID && \(profile == null \|\| String\(profile\) !== String\(c\.env\.WISE_PROFILE_ID\)\)/);
   assert.ok(fn.indexOf('x-test-notification') < fn.indexOf("'balances#update'"), 'checked before any event is acted on');
 });
 

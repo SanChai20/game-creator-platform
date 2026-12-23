@@ -171,3 +171,23 @@ test('an expired link is refused; the daily round sends a new one when a part be
   // the account can be changed again once the settlement is over
   await P.bindRecipient(env, S, 'u_maker', { type: 'sort_code', details: { sortCode: '040004', accountNumber: '11112222' } }, wise);
 });
+
+test('#668: linkView GET does not write verified_at (mail-scanner prefetch), and startSettlement validates user & agreement', async () => {
+  const env = world(), wise = mockWise(true);
+  await creator(env, wise);
+  await sell(env, 120);
+  env.DB.sql.exec("UPDATE payout_profiles SET agreement_accepted_at = NULL WHERE user_id = 'u_maker'");
+  await assert.rejects(F.startSettlement(env, 'u_admin', 'u_maker', 'Ended'), (e) => e.code === 'agreement_required');
+  env.DB.sql.exec("UPDATE payout_profiles SET agreement_accepted_at = 1 WHERE user_id = 'u_maker'");
+  env.DB.sql.exec("UPDATE users SET status = 'deleted' WHERE id = 'u_maker'");
+  await assert.rejects(F.startSettlement(env, 'u_admin', 'u_maker', 'Ended'), (e) => e.code === 'settlement_account_deleted');
+  env.DB.sql.exec("UPDATE users SET status = 'active' WHERE id = 'u_maker'");
+
+  const from = devOutbox.length;
+  const row = await F.startSettlement(env, 'u_admin', 'u_maker', 'Agreement ended');
+  const link = linkOf(from);
+  await F.linkView(env, link.token);
+  assert.equal(env.DB.sql.prepare('SELECT verified_at FROM final_settlements WHERE id = ?').get(row.id).verified_at, null, 'GET linkView must not write verified_at');
+  await F.linkQuote(env, link.token, wise);
+  assert.ok(env.DB.sql.prepare('SELECT verified_at FROM final_settlements WHERE id = ?').get(row.id).verified_at > 0, 'POST linkQuote writes verified_at');
+});

@@ -11,7 +11,7 @@ import { stripe } from './stripe';
 import { recordStripeRefund, settleStripeRefunds, type StripeRefund } from './refunds';
 import { releaseRiskHold } from './payouts';
 import { businessHours, evaluateCreator, hideOwnerGamesStmt, logRisk, recipientKey, type RiskSettings, SIGNALS } from './risk';
-import { holdSale, withdrawnBySale } from './earnings';
+import { holdSale, TAKEDOWN_WAS, withdrawnBySale } from './earnings';
 import { logEvent } from './projects';
 import { stopWorkbench } from './norulo';
 import { undeployGame } from './deploy';
@@ -184,10 +184,14 @@ export async function riskAction(env: Env, st: RiskSettings, adminId: string, cr
         await releaseModelHolds(env, st, await signalSales(env, sg.id), `risk appeal: ${note}`);
       }
       // sales held for two weak facts have no signal of their own: the appeal answers them too (retest 2026-12-14: £8.50
-      // stayed held after an overturned appeal)
+      // stayed held after an overturned appeal), including when a takedown wrapped the earlier hold behind "|| was: ".
       if (!again) for (const item of ['game', 'skill'] as const) {
-        const held = (await env.DB.prepare(`SELECT id FROM ${TABLE(item)} WHERE owner_id = ? AND risk_hold = 'risk model: two weak facts on one sale'`).bind(creatorId).all<{ id: string }>()).results;
+        const twoWeak = 'risk model: two weak facts on one sale';
+        const held = (await env.DB.prepare(`SELECT id FROM ${TABLE(item)} WHERE owner_id = ? AND risk_hold = ?`).bind(creatorId, twoWeak).all<{ id: string }>()).results;
         for (const h of held) await releaseRiskHold(env, item, h.id, `risk appeal: ${note}`, { onlyPrefix: 'risk model:' });
+        const wrappedSuffix = ` ${TAKEDOWN_WAS}${twoWeak}`;
+        await env.DB.prepare(`UPDATE ${TABLE(item)} SET risk_hold = substr(risk_hold, 1, length(risk_hold) - ?) WHERE owner_id = ? AND risk_hold LIKE ?`)
+          .bind(wrappedSuffix.length, creatorId, `%${wrappedSuffix}`).run();
       }
       if (!again) await env.DB.prepare('UPDATE risk_cases SET manual_level = NULL WHERE creator_id = ?').bind(creatorId).run();
     }

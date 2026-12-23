@@ -7918,5 +7918,12 @@
   "Amount that came back": "Importe devuelto",
   "Enter the fee as an amount, such as 1.20.": "Introduce la comisión como importe, por ejemplo 1.20.",
   "Enter the rate to US dollars, such as 1.27.": "Introduce el cambio a dólares, por ejemplo 1.27.",
-  "Enter what came back (at most {amount}).": "Introduce lo que volvió (como máximo {amount})."
+  "Enter what came back (at most {amount}).": "Introduce lo que volvió (como máximo {amount}).",
+  "CNY wallet payouts are for residents of mainland China, Hong Kong or Macau.": "Los pagos a monedero en CNY son solo para residentes de China continental, Hong Kong o Macao.",
+  "For CNY wallet payouts, enter your full name in Pinyin (Latin letters) as on your ID, with a space between surname and given name, for example ZHANG San.": "Para monedero en CNY, escribe tu nombre completo en pinyin (letras latinas), como en tu documento de identidad, con un espacio entre apellido y nombre; por ejemplo, ZHANG San.",
+  "For CNY wallet payouts, one withdrawal can be at most 50,000 CNY, about {max} now. Withdraw a smaller amount.": "Con monedero en CNY, cada retiro puede ser de 50.000 CNY como máximo, unos {max} ahora. Retira un importe menor.",
+  "For CNY wallet payouts, you can receive at most 300,000 CNY a year from us. About {max} is left this year; withdraw that much or less.": "Con monedero en CNY puedes recibir de nosotros como máximo 300,000 CNY al año. Este año te quedan unos {max}; retira esa cantidad o menos.",
+  "CNY wallet payouts are not available yet.": "Los cobros por monedero en CNY aún no están disponibles.",
+  "This creator has not accepted the Creator Distribution Agreement.": "Este creador no ha aceptado el Acuerdo de distribución para creadores.",
+  "This account has been deleted.": "Esta cuenta ha sido eliminada."
 }

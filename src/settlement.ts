@@ -196,8 +196,10 @@ export async function startSettlement(env: Env, adminId: string, userId: string,
   if (!why) throw new AppError(400, 'Say why the account or agreement ended.', 'settlement_reason');
   const prof = await profileOf(env, userId);
   if (!prof?.wise_recipient_id || !prof.recipient_verified_at) throw new AppError(409, 'This creator has no confirmed payout account to settle to.', 'recipient_required');
-  const u = await env.DB.prepare('SELECT email FROM users WHERE id = ?').bind(userId).first<{ email: string | null }>();
-  if (!u?.email) throw new AppError(409, 'This creator has no email address to send the settlement link to.', 'settlement_no_email');
+  if (!prof.agreement_accepted_at) throw new AppError(409, 'This creator has not accepted the Creator Distribution Agreement.', 'agreement_required');
+  const u = await env.DB.prepare('SELECT email, status FROM users WHERE id = ?').bind(userId).first<{ email: string | null; status: string }>();
+  if (!u || u.status === 'deleted') throw new AppError(409, 'This account has been deleted.', 'settlement_account_deleted');
+  if (!u.email || u.email.endsWith('@deleted.invalid')) throw new AppError(409, 'This creator has no email address to send the settlement link to.', 'settlement_no_email');
   const id = 'fs_' + rid(16), t = now();
   await env.DB.prepare("INSERT INTO final_settlements (id, user_id, status, reason, recipient_id, recipient_summary, email, created_by, created_at) VALUES (?, ?, 'open', ?, ?, ?, ?, ?, ?)")
     .bind(id, userId, why, prof.wise_recipient_id, masked(prof), u.email, adminId, t).run()
@@ -247,11 +249,10 @@ async function waiting(env: Env, userId: string) {
   return env.DB.prepare("SELECT * FROM payouts WHERE user_id = ? AND final = 1 AND status IN ('quoted', 'reauth') ORDER BY requested_at DESC LIMIT 1").bind(userId).first<any>();
 }
 
-/** The creator opens the link: the breakdown, the account it goes to, and the payment waiting for their authorisation. */
+/** The creator opens the link: the breakdown, the account it goes to, and the payment waiting for their authorisation.
+ *  Read-only on GET so email-scanner prefetches never mark verified_at (moved to the explicit POST actions below). */
 export async function linkView(env: Env, tok: string) {
   const row = await byLink(env, tok), s = await getSettings(env);
-  // when the creator first opened the link: later visits keep it (review 2026-12-15)
-  await env.DB.prepare('UPDATE final_settlements SET verified_at = COALESCE(verified_at, ?) WHERE id = ?').bind(now(), row.id).run();
   const quote = await waiting(env, row.user_id);
   const busy = !quote && !!(await env.DB.prepare(`SELECT 1 FROM payouts WHERE user_id = ? AND status IN ${OPEN}`).bind(row.user_id).first());
   return { account: row.recipient_summary, until: row.link_expires_at, allocation: await allocation(env, s, row.user_id, row.recipient_id, now(), true), quote: quote ? disclosure(quote) : null, in_progress: busy };
@@ -264,6 +265,7 @@ export async function linkQuote(env: Env, tok: string, api: WiseApi = wise(env))
   if (prof?.wise_recipient_id !== row.recipient_id) throw new AppError(409, 'Your payout account changed after the settlement started. Contact support.', 'recipient_changed');
   const a = await allocation(env, s, row.user_id, row.recipient_id);
   if (a.hold || a.payable_now <= 0) throw new AppError(409, 'Nothing can be paid right now.', 'payout_amount');
+  await env.DB.prepare('UPDATE final_settlements SET verified_at = COALESCE(verified_at, ?) WHERE id = ?').bind(now(), row.id).run();
   return requestPayout(env, s, row.user_id, a.payable_now, api, { final: true });
 }
 
@@ -273,6 +275,7 @@ export async function linkAuthorize(env: Env, tok: string, payoutId: string, api
   const p = await env.DB.prepare("SELECT recipient_id FROM payouts WHERE id = ? AND user_id = ? AND final = 1").bind(String(payoutId || ''), row.user_id).first<{ recipient_id: string }>();
   if (!p) throw new AppError(404, 'No payment waits for your authorisation.', 'not_found');
   if (p.recipient_id !== row.recipient_id) throw new AppError(409, 'Your payout account changed after the settlement started. Contact support.', 'recipient_changed');
+  await env.DB.prepare('UPDATE final_settlements SET verified_at = COALESCE(verified_at, ?) WHERE id = ?').bind(now(), row.id).run();
   const r = await authorizePayout(env, row.user_id, String(payoutId), api, s, seen);
   if (r.authorized) await env.DB.prepare('UPDATE final_settlements SET link_hash = NULL, link_expires_at = NULL WHERE id = ?').bind(row.id).run();
   return r;

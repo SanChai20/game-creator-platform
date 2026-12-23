@@ -358,12 +358,12 @@ export async function alipayYearFen(env: Env, recipientId: string, t: number, ex
 /** The refusal when a CNY quote would take this creator past the yearly cap: with the most that still fits, in GBP. */
 function alipayYearRefusal(used: number, q: { targetAmount: number }, gbpAmount: number): AppError {
   const left = Math.max(0, ALIPAY_YEAR_FEN - used), most = q.targetAmount > 0 ? Math.floor(gbpAmount * left / q.targetAmount / 100) * 100 : 0;
-  return new AppError(409, `For Alipay, you can receive at most 300,000 CNY a year from us. About ${gbp(most)} is left this year; withdraw that much or less.`, 'alipay_year_limit', gbp(most));
+  return new AppError(409, `For CNY wallet payouts, you can receive at most 300,000 CNY a year from us. About ${gbp(most)} is left this year; withdraw that much or less.`, 'alipay_year_limit', gbp(most));
 }
 export const PINYIN_NAME = /^[A-Za-zÜü]+(?:['.-]?[A-Za-zÜü]+)*(?: [A-Za-zÜü]+(?:['.-]?[A-Za-zÜü]+)*)+$/;
 export function alipayPayee(country: string, legalName: string) {
-  if (!ALIPAY_COUNTRIES.includes(String(country).toUpperCase())) throw new AppError(409, 'Alipay payouts (CNY) are for residents of mainland China, Hong Kong or Macau.', 'alipay_country');
-  if (!PINYIN_NAME.test(String(legalName).trim())) throw new AppError(400, 'For Alipay, enter your full name in Pinyin (Latin letters) as on your ID, with a space between surname and given name, for example ZHANG San.', 'alipay_pinyin_name');
+  if (!ALIPAY_COUNTRIES.includes(String(country).toUpperCase())) throw new AppError(409, 'CNY wallet payouts are for residents of mainland China, Hong Kong or Macau.', 'alipay_country');
+  if (!PINYIN_NAME.test(String(legalName).trim())) throw new AppError(400, 'For CNY wallet payouts, enter your full name in Pinyin (Latin letters) as on your ID, with a space between surname and given name, for example ZHANG San.', 'alipay_pinyin_name');
 }
 
 /** Whether the owner allows paying out in this currency (payout_recipient_currencies; empty allows every route). */
@@ -523,7 +523,7 @@ export async function prepareRecipient(env: Env, s: RecipientSettings, userId: s
   if (type.toLowerCase() === 'email') throw new AppError(409, 'This payout account cannot be paid automatically yet. Choose another payout account or currency.', 'payout_route_unsupported');
   // WeChat Pay takes personal senders only; HearthCade pays from a business account (Wise help, 2026-12-13)
   if (/wechat/i.test(type)) throw new AppError(409, 'This payout account cannot be paid automatically yet. Choose another payout account or currency.', 'payout_route_unsupported');
-  if (!typeAllowed(s, type)) throw new AppError(409, 'Alipay payouts are not available yet.', 'alipay_off');
+  if (!typeAllowed(s, type)) throw new AppError(409, 'CNY wallet payouts are not available yet.', 'alipay_off');
   if (!typeAllowed(s, type, currency)) throw new AppError(409, 'This payout account cannot be paid automatically yet. Choose another payout account or currency.', 'payout_route_unsupported');
   if (/alipay/i.test(type)) alipayPayee(p!.country, p!.legal_name);
   const typed = cleanDetails(b.details);
@@ -855,7 +855,7 @@ export async function requestPayout(env: Env, s: RequestSettings, userId: string
   // most that fits at this quote's rate, rather than funded and refused later
   if (String(q.targetCurrency).toUpperCase() === 'CNY' && q.targetAmount > ALIPAY_MAX_FEN) {
     const most = Math.floor(amount * ALIPAY_MAX_FEN / q.targetAmount / 100) * 100;
-    throw new AppError(409, `For Alipay, one withdrawal can be at most 50,000 CNY, about ${gbp(most)} now. Withdraw a smaller amount.`, 'alipay_over_limit', gbp(most));
+    throw new AppError(409, `For CNY wallet payouts, one withdrawal can be at most 50,000 CNY, about ${gbp(most)} now. Withdraw a smaller amount.`, 'alipay_over_limit', gbp(most));
   }
   if (String(q.targetCurrency).toUpperCase() === 'CNY') {
     const used = await alipayYearFen(env, prof!.wise_recipient_id!, t);
@@ -911,7 +911,7 @@ export async function authorizePayout(env: Env, userId: string, payoutId: string
     const q = await quoteFor(api, p.net_pence, p.target_currency, p.recipient_id);
     const lim = s ? quoteLimit(s, p, q) : null;
     if (lim === 'route_cost') throw new AppError(409, 'This payout route costs more than HearthCade can cover for this amount. Try a larger amount or another payout account.', 'payout_route_cost');
-    if (lim === 'alipay_over_limit') { const most = Math.floor(p.amount_pence * ALIPAY_MAX_FEN / q.targetAmount / 100) * 100; throw new AppError(409, `For Alipay, one withdrawal can be at most 50,000 CNY, about ${gbp(most)} now. Withdraw a smaller amount.`, 'alipay_over_limit', gbp(most)); }
+    if (lim === 'alipay_over_limit') { const most = Math.floor(p.amount_pence * ALIPAY_MAX_FEN / q.targetAmount / 100) * 100; throw new AppError(409, `For CNY wallet payouts, one withdrawal can be at most 50,000 CNY, about ${gbp(most)} now. Withdraw a smaller amount.`, 'alipay_over_limit', gbp(most)); }
     if (String(q.targetCurrency || '').toUpperCase() === 'CNY') {
       const used = await alipayYearFen(env, p.recipient_id, t, p.id);
       if (used + q.targetAmount > ALIPAY_YEAR_FEN) throw alipayYearRefusal(used, q, p.amount_pence);
@@ -1129,7 +1129,16 @@ async function runQueue(env: Env, s: RunSettings, api: WiseApi, max: number, lea
       }
       bump(r);
       if (p.status === 'sent' || p.status === 'delivered') await schedulePoll(env, p.id);
-    } catch (e) { console.error('payout step failed', p.id, (e as Error).message); bump('error'); }
+    } catch (e) {
+      console.error('payout step failed', p.id, (e as Error).message);
+      bump('error');
+      // Move a stuck unfunded authorized payout out of 'authorized' so it does not block newer creators' fundings
+      // through olderWaiting while still being retried on future runs.
+      if (p.status === 'authorized' && !p.wise_transfer_id && !p.funded_at) {
+        await env.DB.prepare("UPDATE payouts SET status = 'held', hold_reason = 'step_error', updated_at = ?1 WHERE id = ?2 AND status = 'authorized' AND wise_transfer_id IS NULL AND funded_at IS NULL")
+          .bind(now(), p.id).run().catch(() => null);
+      }
+    }
   }
   // New funding goes oldest request first. Requests that cannot go yet (a check, a changed account, a new quote) are
   // skipped; when the oldest fundable one does not fit in the spendable cash, it and every later one wait.
@@ -1149,7 +1158,16 @@ async function runQueue(env: Env, s: RunSettings, api: WiseApi, max: number, lea
       if (r === 'insufficient_cash' || r === 'reserve_floor_unset') blocked = true;
       if (r === 'insufficient_cash') await waitAlert(env, s, p).catch((e) => console.error('payout wait alert failed', (e as Error).message));
       bump(r);
-    } catch (e) { console.error('payout step failed', p.id, (e as Error).message); bump('error'); }
+    } catch (e) {
+      console.error('payout step failed', p.id, (e as Error).message);
+      bump('error');
+      // Move a stuck unfunded authorized payout out of 'authorized' so it does not block newer creators' fundings
+      // through olderWaiting while still being retried on future runs.
+      if (p.status === 'authorized' && !p.wise_transfer_id && !p.funded_at) {
+        await env.DB.prepare("UPDATE payouts SET status = 'held', hold_reason = 'step_error', updated_at = ?1 WHERE id = ?2 AND status = 'authorized' AND wise_transfer_id IS NULL AND funded_at IS NULL")
+          .bind(now(), p.id).run().catch(() => null);
+      }
+    }
   }
   // housekeeping: replaced recipients are deactivated at Wise, and W-8 forms close to expiry are renewed
   await retireRecipients(env, api).then((n) => { if (n) out.recipients_retired = n; }).catch((e) => console.error('recipient retire failed', (e as Error).message));
@@ -1243,6 +1261,23 @@ async function needsFirstReview(env: Env, s: Pick<Settings, 'payout_first_review
   return false;
 }
 
+/** Total GBP cash floor that cannot be spent on new withdrawals: owner-approved operating reserve, open disputes/EFWs,
+ *  unremitted GBP tax withholding held in the balance, and pending/refunding GBP Stripe refunds. */
+export async function reserveFloor(env: Env, s: Pick<Settings, 'payout_reserve_floor_cents' | 'dispute_fee_cents'>): Promise<number> {
+  const [disputes, wRow, srRow, rrRow] = await Promise.all([
+    disputeExposure(env, s),
+    env.DB.prepare("SELECT COALESCE(-SUM(amount), 0) AS n FROM finance_journal WHERE account = 'withholding' AND currency = ?1").bind(CURRENCY).first<{ n: number }>(),
+    env.DB.prepare(`SELECT COALESCE(SUM(COALESCE(sr.gbp_debit, sr.amount)), 0) AS n FROM stripe_refunds sr
+      WHERE sr.status IN ('pending', 'requires_action') AND COALESCE(LOWER(sr.currency), ?1) = ?1
+        AND NOT EXISTS (SELECT 1 FROM purchases p WHERE p.id = sr.purchase_id AND p.dispute_open_at IS NOT NULL)`).bind(CURRENCY).first<{ n: number }>(),
+    env.DB.prepare(`SELECT COALESCE(SUM(rr.price_cents), 0) AS n FROM refund_requests rr
+      WHERE rr.status = 'refunding'
+        AND NOT EXISTS (SELECT 1 FROM stripe_refunds sr WHERE sr.purchase_id = rr.purchase_id)
+        AND NOT EXISTS (SELECT 1 FROM purchases p WHERE p.id = rr.purchase_id AND p.dispute_open_at IS NOT NULL)`).first<{ n: number }>(),
+  ]);
+  return Math.max(0, s.payout_reserve_floor_cents) + disputes + Math.max(0, wRow?.n || 0) + Math.max(0, srRow?.n || 0) + Math.max(0, rrRow?.n || 0);
+}
+
 /** Reasons that need the creator to act (or Horylo, for its own Wise profile): the attempt waits payout_action_days. */
 const ACTION_REASONS = new Set(['safety_hold', 'payout_review_pending', 'agreement_required', 'payout_profile_required', 'payout_ineligible', 'recipient_changed', 'recipient_invalid', 'security_action', 'tax_form_expired', 'identity_check']);
 /** Reasons the creator cannot act on that still end: the unfunded attempt is cancelled after payout_action_days and its
@@ -1324,7 +1359,7 @@ async function overAlipayYear(env: Env, p: PayoutRow, target = p.target_estimate
   if (String(p.target_currency).toUpperCase() !== 'CNY') return false;
   return (await alipayYearFen(env, p.recipient_id, now(), p.id)) + (target || 0) > ALIPAY_YEAR_FEN;
 }
-const ALIPAY_YEAR_NOTE = 'Stopped before sending: for Alipay you can receive at most 300,000 CNY a year from us, and this withdrawal would go past it. Ask for a smaller withdrawal.';
+const ALIPAY_YEAR_NOTE = 'Stopped before sending: for CNY wallet payouts you can receive at most 300,000 CNY a year from us, and this withdrawal would go past it. Ask for a smaller withdrawal.';
 
 /** The withholding the creator's tax status calls for now differs from the one worked out at the request (external
  *  review 2026-12-13: a W-9 TIN that stopped matching after the authorisation was still funded with nothing withheld). */
@@ -1354,9 +1389,15 @@ async function transferBelowAuthorized(api: WiseApi, p: PayoutRow, tr: WiseTrans
     const q = await api.getQuote(p.quote_id).catch((err) => { if (err instanceof WiseUnknown) throw err; console.warn('payout quote read failed', p.id, (err as Error)?.message); return null; });
     if (!q) return 'unreadable';
     if (q.targetAmount < min) return 'below';
+    // On a floating-rate corridor (e.g. TRY, PR #715 TRY 6), Wise can lock a slightly lower rate on the transfer than
+    // the live BALANCE quote returns. Scale the BALANCE quote receipt by tr.rate / q.rate (never raw tr.targetValue,
+    // which Wise provisionally computes with BANK_TRANSFER's higher fee on unfunded transfers, eb6efe21).
+    const cross = String(q.sourceCurrency || CURRENCY).toUpperCase() !== String(q.targetCurrency || p.target_currency || CURRENCY).toUpperCase();
+    if (cross && tr.rate != null && Number.isFinite(tr.rate) && tr.rate > 0 && q.rate > 0 && tr.rate < q.rate) {
+      if (Math.floor((q.targetAmount * tr.rate) / q.rate) < min) return 'below';
+    }
     const st = q.status ? q.status.toUpperCase() : '';
     if (st === 'EXPIRED' || st === 'CANCELLED') return 'expired';
-    const cross = String(q.sourceCurrency || CURRENCY).toUpperCase() !== String(q.targetCurrency || p.target_currency || CURRENCY).toUpperCase();
     if (cross) {
       const rt = q.rateType ? q.rateType.toUpperCase() : '';
       if (rt !== 'FLOATING' && q.rateExpiresAt != null && Number.isFinite(q.rateExpiresAt) && q.rateExpiresAt <= now()) return 'expired';
@@ -1379,7 +1420,13 @@ async function requote(env: Env, p: PayoutRow): Promise<string> {
 /** The quote of an unfunded transfer could not be read: it stays unfunded, the admins are told once, and the next run
  *  reads it again (a transfer Wise leaves unfunded is cancelled by Wise after 14 days, which the follow-up returns). */
 async function quoteUnreadable(env: Env, p: PayoutRow): Promise<string> {
-  await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: 'prefund:quote_unreadable' });
+  // Never overwrite an existing fund_created:* / fund_unknown / cancel_fund_unknown marker: those prove a funding call
+  // was sent or may have succeeded (issue #678).
+  const hr = String((p as PayoutRow & { hold_reason?: string | null }).hold_reason || '');
+  const hasFundingMarker = hr.startsWith('fund_created:') || hr === 'fund_unknown' || hr === 'cancel_fund_unknown';
+  if (!hasFundingMarker) {
+    await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: 'prefund:quote_unreadable' });
+  }
   await alertOnce(env, p, 'quote_unreadable', 'a withdrawal waits: its Wise quote could not be read', [`Withdrawal ${p.id} (Wise transfer ${p.wise_transfer_id}): reading quote ${p.quote_id} back from Wise failed, so what it delivers cannot be checked against what the creator authorised.`,
     'It is not funded and the read is repeated each run. Check the quote in Wise, or cancel the withdrawal in Admin, Payouts.']);
   return 'quote_unreadable';
@@ -1476,7 +1523,7 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
     const quote = { quote_id: q.id, quote_expires_at: q.expiresAt, rate: q.rate, wise_fee_pence: q.fee, source_debit_pence: q.sourceAmount, target_estimate: q.targetAmount };
     // the limits checked at the request hold for the refreshed quote too (risk review v1, P0-07; audit A-11)
     const lim = quoteLimit(s as Partial<Pick<Settings, 'payout_fee_cap_percent'>>, p, q);
-    if (lim) return (await restore(env, p, 'canceled', lim === 'route_cost' ? ROUTE_COST_NOTE : 'Stopped before sending: for Alipay one withdrawal can be at most 50,000 CNY at today\'s rate. Ask for a smaller withdrawal.', { unfunded: true })) ? lim : 'raced';
+    if (lim) return (await restore(env, p, 'canceled', lim === 'route_cost' ? ROUTE_COST_NOTE : 'Stopped before sending: for CNY wallet payouts one withdrawal can be at most 50,000 CNY at today\'s rate. Ask for a smaller withdrawal.', { unfunded: true })) ? lim : 'raced';
     if (await overAlipayYear(env, p, q.targetAmount)) return (await restore(env, p, 'canceled', ALIPAY_YEAR_NOTE, { unfunded: true })) ? 'alipay_year_limit' : 'raced';
     if (q.targetAmount < (p.min_receipt || 0)) {
       // the creator would receive less than they authorised: it waits for them to confirm the new amount, with the action
@@ -1495,7 +1542,7 @@ async function step(env: Env, s: RunSettings, api: WiseApi, p: PayoutRow, _fifo:
   // claimed but Wise has not debited yet. Without an approved floor nothing is funded.
   if (!s.payout_reserve_floor_set) { await hold(env, p, 'reserve_floor_unset', s); return 'reserve_floor_unset'; }
   const claimed = await claimedCash(env, p.id);
-  const floor = Math.max(0, s.payout_reserve_floor_cents) + await disputeExposure(env, s);
+  const floor = await reserveFloor(env, s);
   if ((await api.gbpBalance()) - floor - claimed < debit) { await hold(env, p, 'insufficient_cash', s); return 'insufficient_cash'; }
   // Wise: always call the transfer requirements before creating a transfer (W3). The reference already fits the
   // strictest route; a route that needs details HearthCade cannot fill on its own (a transfer purpose, a source of funds)
@@ -2095,7 +2142,7 @@ async function fundGate(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings): P
   }
   if (!s.payout_reserve_floor_set) { await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: 'reserve_floor_unset' }); return 'reserve_floor_unset'; }
   const claimed = await claimedCash(env, p.id) + await olderWaiting(env, p);
-  const floor = Math.max(0, s.payout_reserve_floor_cents) + await disputeExposure(env, s);
+  const floor = await reserveFloor(env, s);
   if ((await api.gbpBalance()) - floor - claimed < (cur.source_debit_pence || p.source_debit_pence || p.net_pence)) {
     await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: 'insufficient_cash' });
     return 'insufficient_cash';

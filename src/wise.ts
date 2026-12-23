@@ -39,7 +39,7 @@ export interface WiseRecipient { id: string; currency: string; type: string; cou
 export interface WiseTransferField { key: string; required: boolean; maxLength?: number; refresh?: boolean; values?: { key: string; name: string }[] }
 /** The reference on every payout transfer: short enough for the strictest route (ACH allows 10 characters). */
 export const TRANSFER_REFERENCE = 'HearthCade';
-export interface WiseTransfer { id: string; status: string; customerTransactionId?: string; targetValue?: number; targetCurrency?: string }
+export interface WiseTransfer { id: string; status: string; customerTransactionId?: string; targetValue?: number; targetCurrency?: string; rate?: number }
 /** Wise's answer to a funding call (POST /v3/profiles/{profileId}/transfers/{transferId}/payments): COMPLETED, CREATED (a
  *  payment exists and is being processed: not a refusal) or REJECTED with an errorCode. */
 export type FundResult = { status: 'COMPLETED' } | { status: 'CREATED' } | { status: 'REJECTED'; errorCode: string };
@@ -427,7 +427,7 @@ export function wise(env: Env): WiseApi {
       const r = await call<any>('POST', '/v1/transfers', { targetAccount: Number(a.recipientId), quoteUuid: a.quoteId, customerTransactionId: a.customerTransactionId, details: { ...(a.details || {}), reference: a.reference } });
       // what the transfer delivers is kept (retest 2026-12-14: it was dropped here, so a transfer below what the creator
       // authorised was funded; the in-memory Wise returned it, so the tests did not see it)
-      return { id: String(r.id), status: String(r.status), customerTransactionId: r.customerTransactionId, targetValue: r.targetValue != null ? toMinor(r.targetValue, String(r.targetCurrency)) : undefined, targetCurrency: r.targetCurrency };
+      return { id: String(r.id), status: String(r.status), customerTransactionId: r.customerTransactionId, targetValue: r.targetValue != null ? toMinor(r.targetValue, String(r.targetCurrency)) : undefined, targetCurrency: r.targetCurrency, rate: r.rate != null && Number.isFinite(Number(r.rate)) ? Number(r.rate) : undefined };
     },
     async transferRequirements(a) {
       const list = await call<any[]>('POST', '/v1/transfer-requirements', { targetAccount: Number(a.recipientId), quoteUuid: a.quoteId, details: a.details });
@@ -452,7 +452,7 @@ export function wise(env: Env): WiseApi {
     },
     async getTransfer(id) {
       const r = await call<any>('GET', `/v1/transfers/${id}`);
-      return { id: String(r.id), status: String(r.status), customerTransactionId: r.customerTransactionId, targetValue: r.targetValue != null ? toMinor(r.targetValue, String(r.targetCurrency)) : undefined, targetCurrency: r.targetCurrency };
+      return { id: String(r.id), status: String(r.status), customerTransactionId: r.customerTransactionId, targetValue: r.targetValue != null ? toMinor(r.targetValue, String(r.targetCurrency)) : undefined, targetCurrency: r.targetCurrency, rate: r.rate != null && Number.isFinite(Number(r.rate)) ? Number(r.rate) : undefined };
     },
     async findTransfer(a) {
       // Wise's transfer list has no filter by customerTransactionId: the transfers created since the payout was
@@ -465,7 +465,7 @@ export function wise(env: Env): WiseApi {
         const list = await call<any[]>('GET', `/v1/transfers?profile=${profile}&createdDateStart=${start}&limit=100&offset=${offset}`);
         for (const r of list || []) {
           if ((r.customerTransactionId && r.customerTransactionId === a.customerTransactionId) || (a.quoteId && r.quoteUuid === a.quoteId))
-            return { id: String(r.id), status: String(r.status), customerTransactionId: r.customerTransactionId, targetValue: r.targetValue != null ? toMinor(r.targetValue, String(r.targetCurrency)) : undefined, targetCurrency: r.targetCurrency };
+            return { id: String(r.id), status: String(r.status), customerTransactionId: r.customerTransactionId, targetValue: r.targetValue != null ? toMinor(r.targetValue, String(r.targetCurrency)) : undefined, targetCurrency: r.targetCurrency, rate: r.rate != null && Number.isFinite(Number(r.rate)) ? Number(r.rate) : undefined };
         }
         if (!list || list.length < 100) return null;
       }
@@ -586,7 +586,7 @@ export function mockWise(fresh = false): MockWise {
       const q = m.quotes.get(a.quoteId);
       if (!q) throw new AppError(400, 'Payout service: quote not found', 'wise_error');
       if (q.expiresAt < Date.now()) throw new AppError(400, 'Payout service: quote expired', 'wise_error', 'quote.expired');
-      const t = { id: String(++seq), status: 'incoming_payment_waiting', customerTransactionId: a.customerTransactionId, funded: false, quoteId: q.id, source: q.sourceAmount, targetValue: q.targetAmount, targetCurrency: q.targetCurrency, details: { ...(a.details || {}), reference: a.reference } };
+      const t = { id: String(++seq), status: 'incoming_payment_waiting', customerTransactionId: a.customerTransactionId, funded: false, quoteId: q.id, source: q.sourceAmount, targetValue: q.targetAmount, targetCurrency: q.targetCurrency, rate: q.rate, details: { ...(a.details || {}), reference: a.reference } };
       m.transfers.set(t.id, t);
       if (m.failNext.createTransfer === 'unknown') { delete m.failNext.createTransfer; throw new WiseUnknown('Wise: timeout'); }   // created, answer lost
       return t;
