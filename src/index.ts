@@ -854,7 +854,7 @@ async function pageMeta(env: Env, sites: SiteOrigins, siteKind: Site, path: stri
   const site = siteJsonLd(origin, brand, OPERATOR, siteKind === 'creator' ? 'creator' : 'play');
   if (siteKind === 'creator') {
     if (path === '/' || path === '/create') return { ...creatorHomePage(origin, brand, path), jsonld: site };
-    const st = staticPage(origin, brand, path);
+    const st = staticPage(origin, brand, path, sites.play);
     return st ? { ...st, jsonld: site } : null;
   }
   if (path === '/') {

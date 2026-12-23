@@ -230,7 +230,7 @@ export function creatorPage(origin: string, brand: string, c: { id: string; name
 }
 
 /** The other public pages: a title and description each, so a shared or crawled link says what it is. */
-export function staticPage(origin: string, brand: string, path: string): PageMeta | null {
+export function staticPage(origin: string, brand: string, path: string, playOrigin?: string): PageMeta | null {
   const p: Record<string, [string, string]> = {
     '/browse': [`Browse web games | ${brand}`, 'Search and filter every live game by genre, tag, price and rating. All of them run in the browser.'],
     '/categories': [`Game categories | ${brand}`, 'Every genre and tag in the store: action, puzzle, strategy, multiplayer, cozy, pixel art and more.'],
@@ -250,5 +250,15 @@ export function staticPage(origin: string, brand: string, path: string): PageMet
     '/legal/copyright': [`Copyright | ${brand}`, `How to report copyright infringement on ${brand}.`],
   };
   const hit = p[path];
-  return hit ? { title: hit[0], description: hit[1], path } : null;
+  if (!hit) return null;
+  if (path === '/docs') {
+    const apiOrigin = playOrigin || origin.replace(/^(https?:\/\/)creator\./i, '$1');
+    return {
+      title: hit[0],
+      description: hit[1],
+      path,
+      noscript: `<article><h1>${h(brand)} Docs</h1><p>Connect any MCP client (Claude, ChatGPT, Codex, Claude Code, Cursor, OpenCode) to the ${h(brand)} MCP server at <code>${h(apiOrigin)}/mcp</code> over Streamable HTTP with OAuth 2.1 (PKCE and dynamic client registration; no API keys). Headless agents can use device sign-in at <code>${h(apiOrigin)}/oauth/device</code>.</p><p>Build, preview, verify in a real browser, and publish HTML5/WebGL web games, or upload web engine exports with the <code>hearthcade</code> CLI. Read <a href="${h(apiOrigin)}/llms.txt">llms.txt</a> or the <a href="${h(apiOrigin)}/guides/about.md">platform guides</a>.</p></article>`,
+    };
+  }
+  return { title: hit[0], description: hit[1], path };
 }

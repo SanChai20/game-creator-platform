@@ -108,3 +108,12 @@ test('R23: a title or description with replacement patterns ($&, $\', $1) is kep
   assert.equal(out.match(/<\/head>/g).length, 1);
   assert.ok(!out.includes('<title>HearthCade</title>'));
 });
+
+test('/docs includes pre-rendered noscript MCP connection summary', () => {
+  const m = S.staticPage('https://creator.hearthcade.test', 'HearthCade', '/docs', 'https://hearthcade.test');
+  assert.ok(m?.noscript);
+  const out = S.injectMeta(INDEX, 'https://creator.hearthcade.test', m);
+  assert.match(out, /<noscript><article><h1>HearthCade Docs<\/h1>/);
+  assert.match(out, /https:\/\/hearthcade\.test\/mcp/);
+  assert.match(out, /Streamable HTTP with OAuth 2\.1/);
+});
