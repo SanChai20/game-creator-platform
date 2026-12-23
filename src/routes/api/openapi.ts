@@ -330,6 +330,9 @@ export function registerV1OpenApiRoutes(): void {
   reg('post', '/api/v1/jams/:slug/entries', 'Submit a game entry to a jam', 'Social');
   reg('delete', '/api/v1/jams/:slug/entries/:pid', 'Withdraw a game entry from a jam', 'Social');
   reg('put', '/api/v1/jams/:slug/votes/:pid', 'Vote on a jam entry', 'Social');
+  reg('get', '/api/v1/jams/:slug/judge', 'Get judge workspace and saved scores/rankings', 'Social');
+  reg('post', '/api/v1/jams/:slug/judge/scores', 'Save jury rubric scores as signed-in judge', 'Social');
+  reg('post', '/api/v1/jams/:slug/judge/rankings', 'Save jury batch rankings as signed-in judge', 'Social');
   reg('put', '/api/v1/games/:slug/reviews/:uid/reply', 'Reply to a player review', 'Social');
   reg('delete', '/api/v1/games/:slug/reviews/:uid/reply', 'Delete review reply', 'Social');
   reg('get', '/api/v1/games/:slug/board', 'List community board threads for a game', 'Social', 'none', { query: PaginationQuery });

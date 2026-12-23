@@ -89,6 +89,7 @@ const ClipPage = lazyNamed(() => import('./clip-ui'), 'ClipPage');
 const MyClipsPage = lazyNamed(() => import('./clip-ui'), 'MyClipsPage');
 const JamPage = lazyNamed(() => import('./jam-ui'), 'JamPage');
 const JamsPage = lazyNamed(() => import('./jam-ui'), 'JamsPage');
+const JamJudgePage = lazyNamed(() => import('./pages/JamJudge'), 'JamJudgePage');
 const BigScreenPage = lazyNamed(() => import('./bigscreen'), 'BigScreenPage');
 
 // Creator pages
@@ -1057,6 +1058,7 @@ function PlayRoutes({ user }: { user: Me | null }) {
   if ((m = path.match(/^\/collections\/([a-z0-9-]{1,60})$/))) return <CollectionPage key={m[1]} slug={m[1]} />;
   if ((m = path.match(/^\/bundles\/([a-z0-9-]{1,60})$/))) return <BundlePage key={m[1]} slug={m[1]} />;
   if (path === '/jams') return <JamsPage />;
+  if ((m = path.match(/^\/jams\/([a-z0-9-]{3,60})\/judge$/))) return <JamJudgePage key={m[1]} slug={m[1]} />;
   if ((m = path.match(/^\/jams\/([a-z0-9-]{3,60})$/))) return <JamPage key={m[1]} slug={m[1]} />;
   if (path === '/library') return <Library />;
   if (path === '/purchases') return <Purchases />;

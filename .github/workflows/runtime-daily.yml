@@ -1,0 +1,28 @@
+# Once a day, the tests that run rooms, matches and test bots in the real Workers runtime (each starts its own wrangler dev
+# and needs nothing else). Too slow for every pull request.
+name: runtime-daily
+on:
+  schedule:
+    - cron: '40 4 * * *'
+  pull_request:
+    paths: ['.github/workflows/runtime-daily.yml', 'tests/rt/**', 'tests/room-live.mjs', 'tests/match-live.mjs', 'tests/matchmaker-live.mjs', 'tests/bots-live.mjs']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  runtime:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [rooms, matches, bots]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: node scripts/prepare.mjs
+      - run: npm run test:${{ matrix.suite }}

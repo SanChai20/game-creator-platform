@@ -402,11 +402,13 @@ test('safety track: the emergency stop from the email locks the way in, signs ev
   assert.deepEqual(await Sf.emergencyStopSafety(env, c.id, sig), { ok: true, userId: 'u_maker', already: true });
 });
 
-test('the answer through the site locks the way in and ends the other sessions, not this one', async () => {
+test('the answer through the site locks the way in and ends the other sessions, not this one from before the changes', async () => {
   const env = await world();
   takeover(env);
   await Sf.safetyGate(env, 'u_maker');
   const here = await mountApi(env, 'u_maker');
+  // a session from before the takeover stays; one opened after is ended too (PR #714 / ACC-2)
+  env.DB.sql.prepare("UPDATE sessions SET created_at = created_at - 3 * 86400000 WHERE user_id = 'u_maker'").run();
   await mountApi(env, 'u_maker', { site: 'play', factor: 5 });
   const c = await Sf.openSafetyCheck(env, 'u_maker');
   const r = await here('POST', `/console/safety/${c.id}`, { yes: false });

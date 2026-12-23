@@ -7,6 +7,7 @@ import type { Env } from './env';
 import { forgetAdStmts } from './ads';
 import { hmacHex, now } from './util';
 import { canonicalEmailKey } from './email-auth';
+import { revokeAllGrants } from './safety';
 import { revokeWorkbenchGrants } from './norulo';
 // @ts-ignore plain JS module
 import { deleteAccountStmts as socialDeleteStmts } from './social-rules.js';
@@ -153,12 +154,7 @@ export async function deleteAccount(env: Env, userId: string): Promise<void> {
   // revoke every OAuth grant (the workbench's among them) before the account's rows go
   await revokeWorkbenchGrants(env, userId).catch(() => false);
   try {
-    let cursor: string | undefined;
-    do {
-      const r = await env.OAUTH_PROVIDER.listUserGrants(userId, cursor ? { cursor } : undefined);
-      for (const g of r.items) await env.OAUTH_PROVIDER.revokeGrant(g.id, userId);
-      cursor = r.cursor;
-    } while (cursor);
+    await revokeAllGrants(env, userId);
   } catch (e) {
     console.error('grants not revoked for deleted account', userId, (e as Error).message);
   }

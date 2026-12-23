@@ -130,6 +130,7 @@ export function RouteSkeleton({ path, brand = '', site = currentSite(), user, no
     if (/^\/creator\/[^/]+$/.test(path)) return <L from={Creator} to={(x) => <x.CreatorPageSkeleton />} />;
     if (/^\/u\/[^/]+$/.test(path)) return <L from={Profile} to={(x) => <x.ProfileSkeleton />} />;
     if (path === '/jams') return <L from={Jam} to={(x) => <x.JamsSkeleton canHost={!!user && (user.creator || user.role === 'admin')} />} />;
+    if (/^\/jams\/[a-z0-9-]{3,60}\/judge$/.test(path)) return <L from={Jam} to={(x) => <x.JamSkeleton />} />;
     if (/^\/jams\/[a-z0-9-]{3,60}$/.test(path)) return <L from={Jam} to={(x) => <x.JamSkeleton />} />;
     if (path === '/collections') return <L from={Collection} to={(x) => <x.CollectionsSkeleton />} />;
     if (/^\/collections\/[a-z0-9-]{1,60}$/.test(path)) return <L from={Collection} to={(x) => <x.CollectionSkeleton />} />;
