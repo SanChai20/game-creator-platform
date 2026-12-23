@@ -239,8 +239,8 @@ const READ_HEADERS = ['range', 'if-none-match', 'if-match', 'if-modified-since',
 /**
  * Reads one file of this version's bundle (path relative to the bundle root). Returns an object shaped like an R2
  * object (body, size, httpEtag, httpMetadata, range, text()), an object without a body for a conditional request that
- * matched (304), or null when there is no such file. A FILES binding is only ever present in the local driver and tests;
- * a deployed game Worker reads through the platform, which only opens this game's own files.
+ * matched (304) or failed a precondition (412), or null when there is no such file. A FILES binding is only ever present
+ * in the local driver and tests; a deployed game Worker reads through the platform, which only opens this game's own files.
  */
 // Debug source maps (<name>.js.map, .css.map, precompressed too) are the original source when they carry sourcesContent:
 // never served to players, only to the game's owner in the preview (src/player-build.js keeps the same pattern).
@@ -268,6 +268,36 @@ function playerCopies(env) {
   return copiesOf.set;
 }
 
+function parseHttpDate(v) {
+  const s = String(v || '').trim();
+  if (!s || /^\d+$/.test(s)) return undefined;
+  const ms = Date.parse(s);
+  return Number.isFinite(ms) ? new Date(ms) : undefined;
+}
+
+function preconditionStatus(h, obj) {
+  const ifMatch = String(I.hGet(h, 'if-match') || '').trim();
+  if (ifMatch) {
+    const items = ifMatch.match(/(?:[Ww]\/)?"[^"]*"|\*|[^,\s]+/g) || [];
+    if (items.includes('*')) return 304;
+    const curRaw = String(obj.httpEtag ?? obj.etag ?? '').trim();
+    const isWeak = (s) => /^[Ww]\//.test(s);
+    if (!curRaw || isWeak(curRaw)) return 412;
+    const cur = curRaw.replace(/^"|"$/g, '');
+    const matched = items.some((item) => !isWeak(item) && item.replace(/^"|"$/g, '') === cur);
+    return matched ? 304 : 412;
+  }
+  const unmod = parseHttpDate(I.hGet(h, 'if-unmodified-since'));
+  if (unmod) {
+    const uploaded = obj.uploaded instanceof Date ? obj.uploaded.getTime()
+      : typeof obj.uploaded === 'number' ? obj.uploaded
+      : typeof obj.uploaded === 'string' ? Date.parse(obj.uploaded)
+      : NaN;
+    if (Number.isFinite(uploaded) && uploaded > unmod.getTime()) return 412;
+  }
+  return 304;
+}
+
 async function readFile(env, path, request, copy = false) {
   if (I.hasOwn(env, 'FILES') && env.FILES) {
     const key = (copy ? String(env.PREFIX).replace(/^v\//, 'pv/') : env.PREFIX) + path;
@@ -280,7 +310,7 @@ async function readFile(env, path, request, copy = false) {
   if (r.status === 404) return null;
   const etag = r.headers.get('etag') || '', size = Number(r.headers.get('x-gcp-size')) || 0;
   const base = { size, httpEtag: etag, httpMetadata: { contentType: r.headers.get('x-gcp-type') || undefined } };
-  if (r.status === 304 || r.status === 412) return base;
+  if (r.status === 304 || r.status === 412) return { ...base, status: r.status };
   if (!r.ok) throw new Error(`file read failed: ${r.status}`);
   const cr = /^bytes (\d+)-(\d+)\//.exec(r.headers.get('content-range') || '');
   return { ...base, body: r.body, range: cr ? { offset: Number(cr[1]), length: Number(cr[2]) - Number(cr[1]) + 1 } : undefined, text: () => r.text() };
@@ -687,7 +717,10 @@ export async function handle(request, env, ctx, base = '') {
   });
   if (asset.encoding) headers.set('content-encoding', asset.encoding);
   else headers.set('accept-ranges', 'bytes');
-  if (!('body' in obj) || !obj.body) return new Response(null, { status: 304, headers });
+  if (!('body' in obj) || !obj.body) {
+    const status = obj.status === 412 || obj.status === 304 ? obj.status : preconditionStatus(request.headers, obj);
+    return new Response(null, { status, headers });
+  }
   // encodeBody "manual": the bytes are already encoded, so Cloudflare must pass them on as they are instead of encoding
   // them again (or decoding them) on the way out. Ignored outside Workers.
   const init = (status) => (asset.encoding ? { status, headers, encodeBody: 'manual' } : { status, headers });
