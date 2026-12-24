@@ -13,7 +13,7 @@ const isTransientNetErr = (err) => {
   return err instanceof TypeError || err?.cause instanceof TypeError || code === 'ECONNRESET' || code === 'UND_ERR_SOCKET' || code === 'UND_ERR_CONNECT_TIMEOUT' || code === 'EPIPE' || code === 'ETIMEDOUT';
 };
 
-const MAX_INFLIGHT = 6;
+const MAX_INFLIGHT = 3;
 let inflight = 0;
 const waiters = [];
 async function withSlot(fn) {
@@ -32,20 +32,20 @@ export async function t(method, path, body, headers = {}) {
   const cleanPath = path.replace(/^\//, '');
   const m = String(method).toUpperCase();
   const canRetryNet = m === 'GET'
-    || (cleanPath === 'sql' && /^\s*(?:select\b|delete\s+from\s+(?:wise_events|settings)\b|insert\s+into\s+settings\b[\s\S]*\bon\s+conflict\b)/i.test(body?.sql || ''))
-    || (m === 'PUT' && /^as\/[^/]+\/api\/(?:admin\/settings|console\/payout-profile|console\/payout-recipient)$/.test(cleanPath))
+    || (cleanPath === 'sql' && /^\s*(?:select\b|delete\s+from\s+|insert\s+into\s+settings\b[\s\S]*\bon\s+conflict\b)/i.test(body?.sql || ''))
+    || (m === 'PUT' && /^as\/[^/]+\/api\/(?:admin\/settings|console\/payout-recipient)$/.test(cleanPath))
     || (m === 'POST' && (
       cleanPath === 'lease'
-      || cleanPath === 'job'
-      || cleanPath === 'cron'
       || cleanPath === 'mature'
-      || /^as\/[^/]+\/api\/(?:admin\/payouts\/.+\/checks|console\/projects\/[^/]+\/coupons)$/.test(cleanPath)
+      || cleanPath === 'pay'
+      || (cleanPath === 'wise-event' && !!body?.delivery)
+      || /^as\/[^/]+\/api\/admin\/payouts\/.+\/checks$/.test(cleanPath)
     ));
   for (let tries = 0; ; tries++) {
     let r, text;
     try {
       ({ r, text } = await withSlot(async () => {
-        const res = await fetch(BASE + '/t/' + cleanPath, { method, redirect: 'manual', headers: { 'x-paytest-key': KEY, ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...headers }, body: body !== undefined ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined });
+        const res = await fetch(BASE + '/t/' + cleanPath, { method, redirect: 'manual', headers: { ...(canRetryNet ? {} : { connection: 'close' }), 'x-paytest-key': KEY, ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...headers }, body: body !== undefined ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined });
         return { r: res, text: await res.text() };
       }));
     } catch (err) {
@@ -53,10 +53,11 @@ export async function t(method, path, body, headers = {}) {
       const preConnect = code === 'UND_ERR_CONNECT_TIMEOUT'
         || (code === 'ECONNRESET' && /before secure TLS/i.test(String(err?.cause?.message || err?.message || '')))
         || (code === 'UND_ERR_SOCKET' && (err?.cause?.socket?.bytesRead ?? 0) === 0);
-      if ((canRetryNet || preConnect) && tries < 15 && isTransientNetErr(err)) {
+      if ((canRetryNet || preConnect) && tries < 20 && isTransientNetErr(err)) {
         await sleep(1000 * Math.min(tries + 1, 5));
         continue;
       }
+      console.error('[paytest net fail]', m, cleanPath, code, err?.cause?.message || err?.message, err?.cause?.socket ? { bytesRead: err.cause.socket.bytesRead, bytesWritten: err.cause.socket.bytesWritten } : null);
       throw err;
     }
     let json = null; try { json = JSON.parse(text); } catch { /* not JSON */ }
@@ -73,7 +74,7 @@ export async function user(role = 'buyer', o = {}) {
       r = await t('POST', 'user', { role, ...o });
       break;
     } catch (err) {
-      if (tries < 3 && isTransientNetErr(err)) { await sleep(1500); continue; }
+      if (tries < 8 && isTransientNetErr(err)) { await sleep(1000 * Math.min(tries + 1, 5)); continue; }
       throw err;
     }
   }
@@ -108,16 +109,7 @@ export const settings = async () => Object.fromEntries((await sql('SELECT key, v
 
 /** Buys a game as a buyer (the real route, with consent): { order, url } or { error, status }. */
 export async function buy(b, g, body = {}) {
-  let r;
-  for (let tries = 0; ; tries++) {
-    try {
-      r = await b.post(`/api/games/${g.slug}/buy`, { consent: true, ...body });
-      break;
-    } catch (err) {
-      if (tries < 3 && isTransientNetErr(err)) { await sleep(1500); continue; }
-      throw err;
-    }
-  }
+  const r = await b.post(`/api/games/${g.slug}/buy`, { consent: true, ...body });
   if (r.status !== 200) return { error: r.json?.code || r.status, status: r.status, text: r.text.slice(0, 200) };
   const o = (await sql('SELECT * FROM orders WHERE user_id = ? AND project_id = ? ORDER BY created_at DESC LIMIT 1', [b.id, g.id]))[0];
   return { order: o, url: r.json.url };

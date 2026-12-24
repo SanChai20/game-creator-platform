@@ -1,13 +1,11 @@
 // TaxBandits API 1.7.3 client (src/taxbandits.ts): the sign-in JWS, the webhook signature, retries that never repeat a
 // create, and webhook summaries that keep no TIN, name or form data. TaxBandits is faked with a fetch stub.
 import { test } from 'node:test';
+import { createHmac } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { register } from 'node:module';
-import { createHmac } from 'node:crypto';
-
-register('./ts-hook.mjs', import.meta.url);
+import { load } from './audit-harness.mjs';
 const T = await import('../src/taxbandits.ts');
 
 const env = { TAXBANDITS_CLIENT_ID: 'cid', TAXBANDITS_CLIENT_SECRET: 'secret', TAXBANDITS_USER_TOKEN: 'utok' };
@@ -150,6 +148,11 @@ test('individuals only: entity W-8s and entity or EIN W-9s are flagged, and form
   assert.equal((await T.tb.whUrl(env, { Recipient: { FedTaxClass: 'INDIVIDUAL' } }, s.f)).status, 200);
 });
 
-test('the webhook route is a machine path and answers 404 where TaxBandits is off', () => {
-  assert.match(readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8'), /(?:api\\\/taxbandits\\\/webhook\$|api\\\/\(\?:[^)]*taxbandits[^)]*\)\\\/webhook\$)/);
+test('the webhook route is a machine path and answers 404 where TaxBandits is off', async () => {
+  assert.match(readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8'), /(?:api\\\/(?:\(\?:v1\\\/\)\?)?taxbandits\\\/webhook\$|api\\\/(?:\(\?:v1\\\/\)\?)?\(\?:[^)]*taxbandits[^)]*\)\\\/webhook\$)/);
+  const { canonicalRedirect } = await load('src/index.ts');
+  const canonEnv = { PUBLIC_ORIGIN: 'https://hearthcade.com', CREATOR_ORIGIN: 'https://creator.hearthcade.com', ADMIN_ORIGIN: 'https://admin.hearthcade.com' };
+  for (const p of ['/api/taxbandits/webhook', '/api/v1/taxbandits/webhook']) {
+    assert.equal(canonicalRedirect(canonEnv, new URL(`https://other.workers.dev${p}`), 'POST'), null, p);
+  }
 });

@@ -20,7 +20,7 @@ import { wise, wiseMode, WiseNoBalanceOption, WiseRateLimited, WiseUnknown, type
 import { getSettings } from '../src/settings';
 import { write as aiWrite, decide as aiDecideTask, AI_TASKS, type TaskId } from '../src/ai';
 import { CRON_AI, runJob } from '../src/rankings';
-import { authorizePayout, balanceOf, bindRecipient, disputeExposure, fillProcessingFees, PAYOUT_LEASE, recordChecks, requestPayout, runPayouts, seedFixtureCreator, withdrawable } from '../src/payouts';
+import { authorizePayout, balanceOf, bindRecipient, disputeExposure, fillProcessingFees, PAYOUT_LEASE, recordChecks, requestPayout, reserveFloor, runPayouts, seedFixtureCreator, withdrawable } from '../src/payouts';
 import { acquire, release } from '../src/locks';
 import { retryStripeEvents } from '../src/routes/api';
 import { bookLicenseChange, bookLicenseRefunds } from '../src/license';
@@ -627,8 +627,8 @@ async function harness(req: Request, env: Env, ctx: Ctx, url: URL): Promise<Resp
     const l = await acquire(env, PAYOUT_LEASE, Math.min(600000, Number(b.ms) || 180000), holder);
     return J({ held: !!l, lock: await env.DB.prepare('SELECT holder, expires_at FROM job_locks WHERE name = ?').bind(PAYOUT_LEASE).first() });
   }
-  // what the payout run adds to the reserve floor for open disputes and early fraud warnings (src/payouts.ts disputeExposure)
-  if (p === 'exposure') return J({ exposure: await disputeExposure(env, await getSettings(env)) });
+  // what the payout run adds to the reserve floor for open disputes, early fraud warnings, unremitted withholding and pending refunds (src/payouts.ts reserveFloor)
+  if (p === 'exposure') return J({ exposure: await reserveFloor(env, { ...(await getSettings(env)), payout_reserve_floor_cents: 0 }) });
   if (p === 'state') return J(await state(env, url.searchParams));
   if (p === 'mail' && m === 'GET') {
     await env.DB.prepare(MAIL_TABLE).run();

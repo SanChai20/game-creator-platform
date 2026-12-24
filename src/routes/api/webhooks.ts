@@ -45,7 +45,7 @@ async function handleWiseWebhook(c: Ctx) {
   const state = String(e?.data?.current_state || '');
   if (c.req.header('x-test-notification') === 'true') return c.json({ received: true, ignored: 'test' });
   const profile = e?.data?.resource?.profile_id ?? e?.data?.profile_id;
-  if (c.env.WISE_PROFILE_ID && profile != null && String(profile) !== String(c.env.WISE_PROFILE_ID)) {
+  if (c.env.WISE_PROFILE_ID && (profile == null || String(profile) !== String(c.env.WISE_PROFILE_ID))) {
     return c.json({ received: true, ignored: 'profile' });
   }
   if (e?.event_type === 'balances#update') {

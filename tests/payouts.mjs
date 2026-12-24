@@ -13,7 +13,7 @@ import { register } from 'node:module';
 register('./ts-hook.mjs', import.meta.url);
 const { recordPurchase, splitSale, splitSkillSale, holdMs, setProcessingFee, refundPurchase, disputePurchase, disputeWon, partialRefund, owns } = await import('../src/earnings.ts');
 const P = await import('../src/payouts.ts');
-const { mockWise } = await import('../src/wise.ts');
+const { mockWise, WiseRateLimited } = await import('../src/wise.ts');
 const { devOutbox } = await import('../src/mail.ts');
 const M = await import('../src/money.ts');
 const { SETTING_DEFS, putSettings, applyCommissionChange } = await import('../src/settings.ts');
@@ -805,4 +805,62 @@ test('stripVendor takes out the vendor name as a word only', async () => {
   assert.equal(stripVendor("Wise's answer"), "the payout service's answer");
   assert.equal(stripVendor('otherwise likewise clockwise Wiseman'), 'otherwise likewise clockwise Wiseman');
   assert.equal(stripVendor('wise_error', 'provider'), 'provider_error');
+});
+
+test('#668: reserveFloor includes unremitted GBP withholding and pending/refunding GBP refunds', async () => {
+  const env = world();
+  const base = { payout_reserve_floor_cents: 5000, dispute_fee_cents: 1500 };
+  assert.equal(await P.reserveFloor(env, base), 5000);
+  // 2400p unremitted withholding liability (credit = negative in finance_journal)
+  env.DB.sql.prepare("INSERT INTO finance_journal (entry, ref, kind, account, amount, currency, created_at) VALUES ('e1', 'po_w1', 'payout_reserve', 'withholding', -2400, 'gbp', 1)").run();
+  // 1200p pending Stripe refund in GBP (USD pending refund excluded from GBP floor)
+  env.DB.sql.prepare("INSERT INTO stripe_refunds (id, payment_intent, purchase_id, amount, currency, status, requested_by, created_at, updated_at) VALUES ('re_p1', 'pi_p1', 'pur_p1', 1200, 'gbp', 'pending', 'buyer', 1, 1), ('re_usd', 'pi_u1', 'pur_u1', 900, 'usd', 'pending', 'buyer', 1, 1)").run();
+  // 800p refunding request with no stripe_refunds row yet
+  env.DB.sql.prepare("INSERT INTO refund_requests (id, purchase_id, user_id, project_id, owner_id, price_cents, status, played_seconds, bought_at, created_at, origin) VALUES ('rr_1', 'pur_r1', 'u_b', 'g1', 'u_maker', 800, 'refunding', 0, 0, 1, 'buyer')").run();
+  assert.equal(await P.reserveFloor(env, base), 5000 + 2400 + 1200 + 800);
+});
+
+test('#668: stuck authorized payout throwing in step() is held as step_error so newer fundings proceed', async () => {
+  const env = world(), wise = mockWise(true);
+  await ready(env, wise, 12, 'u_maker');
+  await ready(env, wise, 12, 'u_maker2');
+  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
+  const q1 = await P.requestPayout(env, S, 'u_maker', 10000, wise);
+  const q2 = await P.requestPayout(env, S, 'u_maker2', 10000, wise);
+  await P.authorizePayout(env, 'u_maker', q1.id, wise, S);
+  await P.authorizePayout(env, 'u_maker2', q2.id, wise, S);
+  // Force q1 older and make its transferRequirements throw; q2 fits only if q1 does NOT stay in olderWaiting
+  env.DB.sql.prepare('UPDATE payouts SET requested_at = requested_at - 10000, quote_expires_at = ? WHERE id = ?').run(Date.now() + 3600_000, q1.id);
+  wise.cash = S.payout_reserve_floor_cents + payout(env, q2.id).source_debit_pence;
+  const origReq = wise.transferRequirements.bind(wise);
+  const q1Quote = payout(env, q1.id).quote_id;
+  wise.transferRequirements = async (a) => {
+    if (a.quoteId === q1Quote) throw new Error('simulated route crash');
+    return origReq(a);
+  };
+  const res = await P.runPayouts(env, S, wise);
+  assert.equal(res.error, 1);
+  assert.equal(res.funded, 1, 'newer payout q2 must fund without being blocked by stuck q1');
+  assert.equal(payout(env, q1.id).status, 'held');
+  assert.equal(payout(env, q1.id).hold_reason, 'step_error');
+  assert.ok(payout(env, q2.id).funded_at != null);
+});
+
+test('FB13: WiseRateLimited in step() stops runPayouts cleanly and keeps authorized payouts authorized', async () => {
+  const env = world(), wise = mockWise(true);
+  await ready(env, wise, 12, 'u_maker');
+  await ready(env, wise, 12, 'u_maker2');
+  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
+  const q1 = await P.requestPayout(env, S, 'u_maker', 10000, wise);
+  const q2 = await P.requestPayout(env, S, 'u_maker2', 10000, wise);
+  await P.authorizePayout(env, 'u_maker', q1.id, wise, S);
+  await P.authorizePayout(env, 'u_maker2', q2.id, wise, S);
+  env.DB.sql.prepare('UPDATE payouts SET quote_expires_at = ? WHERE id IN (?, ?)').run(Date.now() - 1000, q1.id, q2.id);
+  wise.quote = async () => { wise.rateLimited = true; throw new WiseRateLimited('Rate limited.'); };
+  const res = await P.runPayouts(env, S, wise);
+  assert.equal(res.rate_limited, 1);
+  assert.equal(payout(env, q1.id).status, 'authorized');
+  assert.equal(payout(env, q1.id).hold_reason, null);
+  assert.equal(payout(env, q2.id).status, 'authorized');
+  assert.equal(payout(env, q2.id).hold_reason, null);
 });

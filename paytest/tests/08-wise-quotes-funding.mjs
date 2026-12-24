@@ -1169,12 +1169,16 @@ try {
       check(S, 'RQ1 (A2) a EUR withdrawal waits for the platform\'s cash with its transfer made at Wise', p1.status === 'funding' && !!p1.wise_transfer_id && !p1.funded_at, { run: r1, ...short(p1) });
       const r2 = await frun({ getQuote: 'rate_expired=' + p1.quote_id }), p2 = await payout(p0.id), w1 = await wiseTransfer(p1.wise_transfer_id);
       const back = (await ledger(p0.id)).filter((x) => x.kind === 'payout_returned');
-      // the same run may already quote it again and fund the new transfer (requoted, then picked up as authorized)
+      const reauthed = p2.status === 'reauth' && p2.hold_reason === 'quote_changed';
+      // the same run may already quote it again and fund the new transfer (requoted, then picked up as authorized),
+      // or pause in reauth/quote_changed when the sandbox's live EUR rate fell below what the creator authorised.
       check(S, 'RQ1 (A2) its quote\'s rate guarantee ran out while it waited: the transfer is cancelled at Wise and the withdrawal is quoted again (new idempotency key, reservation kept), not ended as "below authorised"',
-        ['authorized', 'funding'].includes(p2.status) && String(p2.wise_transfer_id || '') !== String(p1.wise_transfer_id) && p2.customer_transaction_id !== p1.customer_transaction_id && w1.status === 'cancelled' && back.length === 0,
+        (['authorized', 'funding'].includes(p2.status) || reauthed) && String(p2.wise_transfer_id || '') !== String(p1.wise_transfer_id) && p2.customer_transaction_id !== p1.customer_transaction_id && w1.status === 'cancelled' && back.length === 0,
         { run: r2, faults: r2._faults, ...short(p2), old_transfer: w1.status, returned: back.length });
       const r3 = await frun(), p3 = await payout(p0.id);
-      check(S, 'RQ1 (A2) the next run quotes it again and funds a new transfer, once', !!p3.funded_at && p3.wise_transfer_id && String(p3.wise_transfer_id) !== String(p1.wise_transfer_id) && p3.quote_id !== p1.quote_id && (await fundedRows(p0.id)).length === 1,
+      const reauthed3 = p3.status === 'reauth' && p3.hold_reason === 'quote_changed' && !p3.funded_at && (p3.target_estimate ?? 0) < (p3.min_receipt ?? 0) && (await fundedRows(p0.id)).length === 0;
+      check(S, 'RQ1 (A2) the next run quotes it again and funds a new transfer once (or waits in reauth/quote_changed when the new quote is lower)',
+        p3.quote_id !== p1.quote_id && ((!!p3.funded_at && !!p3.wise_transfer_id && String(p3.wise_transfer_id) !== String(p1.wise_transfer_id) && (await fundedRows(p0.id)).length === 1) || reauthed3),
         { run: r3, ...short(p3), quote: [p1.quote_id, p3.quote_id] });
       if (p3.funded_at) {
         for (const st of ['processing', 'funds_converted', 'outgoing_payment_sent']) await sim(p3.wise_transfer_id, st);

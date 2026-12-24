@@ -1760,3 +1760,73 @@ test('2026-12-19: the inbox keeps each event\'s payment, and confirming a checko
     assert.deepEqual(calls.filter((c) => c.u.includes('/v1/events/')).map((c) => c.u.split('/v1/events/')[1]), ['evt_mine'], 'one read, of this payment\'s own event');
   }, (u) => (u.includes('/v1/events/evt_mine') ? Response.json(ev('evt_mine', 'pi_c')) : Response.json({})));
 });
+
+test('PR #715 TRY 6: transferBelowAuthorized cancels when transfer.rate < quote.rate drops receipt below min_receipt', async () => {
+  const env = await wiseWorld(), wise = W.mockWise(true);
+  await P.seedFixtureCreator(env, 'admin', 'u_maker');
+  env.DB.sql.exec("UPDATE payout_profiles SET currency = 'EUR' WHERE user_id = 'u_maker'");
+  await P.bindRecipient(env, S, 'u_maker', { type: 'iban', details: { IBAN: 'DE89370400440532013000' } }, wise);
+  for (let i = 0; i < 12; i++) await sell(env);
+  env.DB.sql.exec('UPDATE creator_ledger SET available_at = 0');
+  const q0 = await P.requestPayout(env, S, 'u_maker', 10200, wise);
+  await P.authorizePayout(env, 'u_maker', q0.id, wise);
+  const id = q0.id, cash0 = wise.cash;
+  const realCreate = wise.createTransfer.bind(wise);
+  const api = Object.assign(Object.create(wise), {
+    async createTransfer(a) {
+      const tr = await realCreate(a);
+      const q = wise.quotes.get(a.quoteId);
+      // Mirror TRY 6: live BALANCE quote meets min_receipt, transfer carries slightly lower floating rate
+      return { ...tr, rate: q.rate * 0.9999 };
+    },
+    async getQuote(qid) {
+      const q = wise.quotes.get(qid);
+      return { ...q, status: 'ACCEPTED', rateType: 'FLOATING', rateExpiresAt: Date.now() + 60_000 };
+    },
+  });
+  const res = await P.runPayouts(env, S, api);
+  assert.equal(res.below_authorized, 1);
+  assert.equal(payout(env, id).status, 'canceled');
+  assert.equal(payout(env, id).funded_at, null);
+  assert.equal(wise.cash, cash0);
+  balanced(env);
+});
+
+test('#678: quoteUnreadable does not overwrite fund_created or fund_unknown markers', async () => {
+  for (const marker of [`fund_created:${Date.now() - 25 * 3600_000}`, 'fund_unknown']) {
+    const env = await wiseWorld(), wise = W.mockWise(true);
+    await P.seedFixtureCreator(env, 'admin', 'u_maker');
+    env.DB.sql.exec("UPDATE payout_profiles SET currency = 'EUR' WHERE user_id = 'u_maker'");
+    await P.bindRecipient(env, S, 'u_maker', { type: 'iban', details: { IBAN: 'DE89370400440532013000' } }, wise);
+    for (let i = 0; i < 12; i++) await sell(env);
+    env.DB.sql.exec('UPDATE creator_ledger SET available_at = 0');
+    const q0 = await P.requestPayout(env, S, 'u_maker', 10200, wise);
+    await P.authorizePayout(env, 'u_maker', q0.id, wise);
+    const id = q0.id;
+    wise.fundAnswer = { status: 'REJECTED', errorCode: 'balance.insufficient-funds' };
+    await P.runPayouts(env, S, wise);
+    const st = marker === 'fund_unknown' ? 'unknown' : 'funding';
+    env.DB.sql.prepare('UPDATE payouts SET status = ?, hold_reason = ? WHERE id = ?').run(st, marker, id);
+    const api = Object.assign(Object.create(wise), {
+      async getQuote() { throw new Error('Wise 500'); },
+    });
+    const res = await P.runPayouts(env, S, api);
+    assert.equal(res.quote_unreadable, 1);
+    const p = payout(env, id);
+    assert.equal(p.hold_reason, marker, `marker ${marker} must be preserved`);
+    assert.equal(p.status, st, `status ${st} must be preserved`);
+  }
+});
+
+test('#668: wiseBalanceUpdate ignores events missing profile_id when WISE_PROFILE_ID is set', async () => {
+  const { wiseBalanceUpdate } = await import('../src/cash.ts');
+  const env = { ...(await wiseWorld()), WISE_PROFILE_ID: '31972527' };
+  const out = await wiseBalanceUpdate(env, 'del_missing_prof', {
+    amount: 100,
+    currency: 'GBP',
+    transaction_type: 'CREDIT',
+    channel_name: 'TRANSFER',
+    step_id: 99,
+  });
+  assert.equal(out, 'ignored');
+});

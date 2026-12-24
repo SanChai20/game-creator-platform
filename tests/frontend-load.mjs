@@ -32,7 +32,7 @@ test('no regular expression literal with a lookbehind (Safari before 16.4 refuse
 });
 
 test('hashed build files are cached for a year', () => {
-  assert.match(read('web/public/_headers'), /\/assets\/\*\n\s+Cache-Control: public, max-age=31536000, immutable/);
+  assert.match(read('web/public/_headers'), /\/assets\/\*\r?\n\s+Cache-Control: public, max-age=31536000, immutable/);
 });
 
 test('each site loads its own part of a language file', () => {

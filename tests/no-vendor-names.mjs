@@ -37,3 +37,11 @@ test('agent guides, MCP text, checkout notes and llms.txt name no provider', () 
     assert.equal(hit, undefined, `${f}: ${hit?.slice(0, 120)}`);
   }
 });
+
+test('payouts.ts creator-facing error messages name no Alipay vendor', () => {
+  const src = read('src/payouts.ts');
+  const alipayErrors = [...src.matchAll(/new AppError\([^,]+,\s*([`'"][^`'"]*[`'"])|ALIPAY_YEAR_NOTE\s*=\s*([`'"].*[`'"])/g)]
+    .map((m) => m[1] || m[2] || '')
+    .filter((s) => /\bAlipay\b/.test(s));
+  assert.deepEqual(alipayErrors, []);
+});

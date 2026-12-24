@@ -739,12 +739,15 @@ test('PR-1B: isGhost ignores gifts, refunded, disputed, <= 7d age, and counted >
   assert.equal(R.isGhost(facts(), sale({ ...base, counted: 1 }), S), false);
 });
 
-test('PR-1B: value_transfer includes skill_purchases and enforces < 300s play grace', () => {
-  // skill_purchases laundering
-  const skillWash = many(4, { item: 'skill', payer: 'mule', recipient: 'mule', price: 9999, playS: 0 });
-  assert.ok(codes(facts({ sales: skillWash })).includes('value_transfer'));
+test('PR-1B / #668: value_transfer excludes build skills (no game play time) and enforces < 300s play grace on games', () => {
+  // skill-only sales have no game play time and must not trigger value_transfer
+  const skillOnly = many(4, { item: 'skill', payer: 'buyer1', recipient: 'buyer1', price: 9999, playS: 0 });
+  assert.ok(!codes(facts({ sales: skillOnly })).includes('value_transfer'));
+  // unrefunded game sales with < 300s play trigger value_transfer
+  const gameWash = many(4, { item: 'game', payer: 'mule', recipient: 'mule', price: 9999, playS: 0 });
+  assert.ok(codes(facts({ sales: gameWash })).includes('value_transfer'));
   // play grace: >= 300s played does not trigger value_transfer
-  const played = many(4, { payer: 'fan1', price: 9999, playS: 300 });
+  const played = many(4, { item: 'game', payer: 'fan1', price: 9999, playS: 300 });
   assert.ok(!codes(facts({ sales: played })).includes('value_transfer'));
 });
 

@@ -74,9 +74,18 @@ async function authAny(env: Env, token: unknown, graceS = 0): Promise<Tok> {
   // time it went on being used. Before this, a page could send its own last check-in 30 seconds in, play on with a
   // token good until the trial's end, and start the next session charged only those 30 seconds.
   if (tok.tr) await chargeTrialUse(env.DB, tok.s, tok.g, now(), (tok.x - 20) * 1000);
-  // A closed trial session is refused here (bindingProblem), as in rooms, matches and the game's files (/check).
-  const problem = await bindingProblem(env.DB, tok, now());
-  if (problem) throw new AppError(401, problem.message, problem.code, problem.reason);
+  // A closed live session (or trial session) is refused here (bindingProblem), as in rooms, matches and the game's files (/check).
+  const at = now();
+  const problem = await bindingProblem(env.DB, tok, at);
+  if (problem) {
+    // Late runtime activity well after a final check-in proves the session kept running past its reported close,
+    // so automatic refunds must defer to a person even when the call itself is rejected.
+    if (problem.reason === 'session_closed') {
+      await env.DB.prepare('UPDATE plays SET renewed_at = MAX(COALESCE(renewed_at, 0), ?1) WHERE id = ?2 AND closed = 1 AND ?1 > COALESCE(seen_at, started_at) + 90000')
+        .bind(at, tok.s).run().catch(() => null);
+    }
+    throw new AppError(401, problem.message, problem.code, problem.reason);
+  }
   await throttle(env.PLAY_RL, 'play:' + tok.s);
   return tok;
 }

@@ -844,9 +844,10 @@ export async function holdSale(env: Env, item: Item, id: string, reason: string,
   const where = force
     ? `(risk_hold IS NULL OR risk_hold NOT LIKE 'takedown:%')`
     : `(risk_hold IS NULL OR risk_hold LIKE 'resolved:%' OR risk_hold = '${RISK_PENDING}' OR risk_hold = 'charge risk check pending')`;
-  // A takedown over an earlier unresolved hold keeps that reason after its own (review 2026-12-15): when the takedown's
-  // hold is released (releaseTakedownHold), the earlier reason comes back instead of being lost.
-  const keepEarlier = force ? `CASE WHEN risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%' AND risk_hold NOT LIKE '${RISK_PENDING}' AND risk_hold != 'charge risk check pending' THEN ' ${TAKEDOWN_WAS}' || risk_hold ELSE '' END` : `''`;
+  // A takedown over an earlier unresolved hold (including a pending risk check) keeps that reason after its own
+  // (review 2026-12-15; #668): when the takedown's hold is released (releaseTakedownHold), the earlier reason comes back
+  // instead of being lost.
+  const keepEarlier = force ? `CASE WHEN risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%' THEN ' ${TAKEDOWN_WAS}' || risk_hold ELSE '' END` : `''`;
   await env.DB.batch([
     env.DB.prepare(`UPDATE ${it.table} SET risk_hold = substr(?, 1, 300) || ${keepEarlier}, hold_free_pence = ? WHERE id = ? AND ${where}`).bind(reason.slice(0, 300), Math.max(0, Math.floor(free)), id),
     env.DB.prepare('UPDATE creator_ledger SET evidence_hold = 1 WHERE ref = ? AND kind = ? AND amount_cents > 0').bind(id, it.kind),

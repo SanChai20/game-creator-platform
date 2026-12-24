@@ -273,6 +273,21 @@ Suites 10 to 14, final run of each (see each suite's section under "Cases" for t
 
 `npm test` (unit tests, local, once, 22:11 to 22:15 UTC): 1687 tests, 1687 passed, 0 failed, 0 skipped (188 s).
 
+Latest PR #717 run (`2026-12-24`, `gcp-staging` deployed from `fix/review-668-715` / `e247b61a`, Stripe test key `acct_1UljjyFQN3vs6qOu`): all 7 Stripe sandbox suites (`01-purchases`, `02-refunds`, `03-disputes`, `03b-partial-loss-takedown`, `10-purchase-kinds`, `12-risk-model`, `13-scheduled-jobs`) passed with **277 passed, 0 failed, 0 findings, 11 not testable**:
+
+| Suite | Passed | Failed | Findings | Not testable |
+| --- | --- | --- | --- | --- |
+| `01-purchases` | 41 | 0 | 0 | 0 |
+| `02-refunds` | 52 | 0 | 0 | 1 |
+| `03-disputes` | 23 | 0 | 0 | 0 |
+| `03b-partial-loss-takedown` | 16 | 0 | 0 | 1 |
+| `10-purchase-kinds` | 87 | 0 | 0 | 6 |
+| `12-risk-model` | 44 | 0 | 0 | 3 |
+| `13-scheduled-jobs` | 14 | 0 | 0 | 0 |
+| **Total** | **277** | **0** | **0** | **11** |
+
+Harness updates verified in this run: `01-purchases` (`A1`/`A12` `waitFor` polling past async purchase risk clearance) and `paytest/tests/lib.mjs` (`MAX_INFLIGHT = 3`, `connection: 'close'` on non-retryable `POST`/`DELETE`, idempotent network retries). Local `npm test` (full unit + mock suite): 2212 passed, 0 failed, 1 skipped.
+
 ## Cases
 
 Evidence is shortened to about 170 characters; the full lines are in `paytest/out/`. Notes that only name test accounts

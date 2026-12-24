@@ -242,25 +242,17 @@ export async function deleteAccount(env: Env, userId: string): Promise<void> {
     // the address is freed for a new account; the row stays so purchases keep their owner
     db.prepare(`UPDATE users SET email = ?1, name = 'Deleted account', pw_hash = '!', email_verified_at = NULL, status = 'deleted', role = 'user', stripe_customer = NULL, totp_secret = NULL, totp_enabled_at = NULL, totp_pending = NULL, last_seen_at = ?2 WHERE id = ?3`)
       .bind(`deleted-${userId}@deleted.invalid`, t, userId),
+    // Store salted HMAC hashes in the same atomic batch as anonymization so a partial failure can never lose them.
+    ...abuseEntries.map(([kind, hash]) =>
+      db.prepare(
+        `INSERT INTO deleted_abuse_hashes (kind, hash, deleted_at, refunds_30d, ban_flag) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(kind, hash) DO UPDATE SET
+           deleted_at = MAX(deleted_at, excluded.deleted_at),
+           refunds_30d = MAX(refunds_30d, excluded.refunds_30d),
+           ban_flag = MAX(ban_flag, excluded.ban_flag)`
+      ).bind(kind, hash, t, refunds30d, banFlag)
+    ),
   ]);
-  // Store salted HMAC hashes for cross-deletion abuse prevention (preserving 30d refund count & ban flag).
-  if (abuseEntries.length) {
-    try {
-      await db.batch(
-        abuseEntries.map(([kind, hash]) =>
-          db.prepare(
-            `INSERT INTO deleted_abuse_hashes (kind, hash, deleted_at, refunds_30d, ban_flag) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(kind, hash) DO UPDATE SET
-               deleted_at = MAX(deleted_at, excluded.deleted_at),
-               refunds_30d = MAX(refunds_30d, excluded.refunds_30d),
-               ban_flag = MAX(ban_flag, excluded.ban_flag)`
-          ).bind(kind, hash, t, refunds30d, banFlag)
-        )
-      );
-    } catch (e) {
-      if (!/no such table/i.test(String((e as Error)?.message))) throw e;
-    }
-  }
   // its PlayClock purges buffered state
   if (env.PLAY_CLOCK) {
     try { await (env.PLAY_CLOCK.get(env.PLAY_CLOCK.idFromName(userId)) as unknown as { purge(): Promise<void> }).purge(); }

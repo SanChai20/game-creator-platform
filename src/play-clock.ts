@@ -88,10 +88,13 @@ export type CheckinResult = { ok: true; counted: boolean; seconds: number } | { 
  */
 export async function checkIn(env: Env, s: Pick<Settings, 'play_min_seconds'>, sessionId: string, player: string, visibleMs: unknown, t: number, final = false): Promise<CheckinResult> {
   const db = env.DB;
-  const play = await db.prepare('SELECT id, project_id, version, env, user_id, kind, started_at, seen_at, seconds, counted, trial, trial_seconds, trial_until, login_id FROM plays WHERE id = ? AND user_id = ?').bind(sessionId, player).first<PlayRow & { login_id?: string | null }>();
+  const play = await db.prepare('SELECT id, project_id, version, env, user_id, kind, started_at, seen_at, seconds, counted, trial, trial_seconds, trial_until, login_id, closed FROM plays WHERE id = ? AND user_id = ?').bind(sessionId, player).first<PlayRow & { login_id?: string | null; closed?: number }>();
   if (!play || play.kind === 'verify') return { ok: false, reason: 'unknown' };
   // the game was refunded or disputed (earnings.ts reversePurchase): the page closes it
   if (play.login_id === 'revoked') return { ok: false, reason: 'ended', code: 'session_ended', message: 'This game was refunded, so this session ended.' };
+  if (play.closed && play.env === 'live' && (play.kind === 'player' || play.kind === 'guest_extra')) {
+    return { ok: false, reason: 'ended', code: 'session_ended', message: 'This play session ended. Reopen the game from its page.' };
+  }
   if (t - play.started_at > MAX_SESSION_MS) return { ok: false, reason: 'too_old' };
   const prev = play.seen_at ?? play.started_at;
   if (play.seen_at !== null && t - prev < MIN_GAP_MS) return { ok: false, reason: 'too_soon' };
