@@ -17,7 +17,7 @@ import { chargeRiskCheck, journal, refreshHoldFree, setProcessingFee, type Item 
 import { enqueueRisk, firstPayoutAutoPass, withdrawalsPaused, type RiskSettings } from './risk';
 import { safetyGate } from './safety';
 import { CURRENCY, gbp } from './money';
-import { TRANSFER_REFERENCE, isBusinessAccountType, transferDetails, WiseNoBalanceOption, WiseUnknown, WISE_CANCELLED, WISE_FINAL_RETURNED, WISE_SENT, last4Of, wise, wiseMode, type WiseAccountType, type WiseApi, type WiseRecipient, type WiseTransfer, type WiseVerification } from './wise';
+import { TRANSFER_REFERENCE, isBusinessAccountType, transferDetails, WiseNoBalanceOption, WiseRateLimited, WiseUnknown, WISE_CANCELLED, WISE_FINAL_RETURNED, WISE_SENT, last4Of, wise, wiseMode, type WiseAccountType, type WiseApi, type WiseRecipient, type WiseTransfer, type WiseVerification } from './wise';
 import { now, rid } from './util';
 import { moneyAlertMail, notifyAdmins, payoutActionMail, payoutWaitMail } from './mail';
 import { keyMode as stripeKeyMode } from './stripe-sandbox';
@@ -1130,11 +1130,15 @@ async function runQueue(env: Env, s: RunSettings, api: WiseApi, max: number, lea
       bump(r);
       if (p.status === 'sent' || p.status === 'delivered') await schedulePoll(env, p.id);
     } catch (e) {
+      if (e instanceof WiseRateLimited || api.rateLimited) {
+        out.rate_limited = 1;
+        return out;
+      }
       console.error('payout step failed', p.id, (e as Error).message);
       bump('error');
       // Move a stuck unfunded authorized payout out of 'authorized' so it does not block newer creators' fundings
-      // through olderWaiting while still being retried on future runs.
-      if (p.status === 'authorized' && !p.wise_transfer_id && !p.funded_at) {
+      // through olderWaiting while still being retried on future runs (never on transient Wise outages or rate limits).
+      if (!(e instanceof WiseUnknown) && p.status === 'authorized' && !p.wise_transfer_id && !p.funded_at) {
         await env.DB.prepare("UPDATE payouts SET status = 'held', hold_reason = 'step_error', updated_at = ?1 WHERE id = ?2 AND status = 'authorized' AND wise_transfer_id IS NULL AND funded_at IS NULL")
           .bind(now(), p.id).run().catch(() => null);
       }
@@ -1159,11 +1163,15 @@ async function runQueue(env: Env, s: RunSettings, api: WiseApi, max: number, lea
       if (r === 'insufficient_cash') await waitAlert(env, s, p).catch((e) => console.error('payout wait alert failed', (e as Error).message));
       bump(r);
     } catch (e) {
+      if (e instanceof WiseRateLimited || api.rateLimited) {
+        out.rate_limited = 1;
+        return out;
+      }
       console.error('payout step failed', p.id, (e as Error).message);
       bump('error');
       // Move a stuck unfunded authorized payout out of 'authorized' so it does not block newer creators' fundings
-      // through olderWaiting while still being retried on future runs.
-      if (p.status === 'authorized' && !p.wise_transfer_id && !p.funded_at) {
+      // through olderWaiting while still being retried on future runs (never on transient Wise outages or rate limits).
+      if (!(e instanceof WiseUnknown) && p.status === 'authorized' && !p.wise_transfer_id && !p.funded_at) {
         await env.DB.prepare("UPDATE payouts SET status = 'held', hold_reason = 'step_error', updated_at = ?1 WHERE id = ?2 AND status = 'authorized' AND wise_transfer_id IS NULL AND funded_at IS NULL")
           .bind(now(), p.id).run().catch(() => null);
       }

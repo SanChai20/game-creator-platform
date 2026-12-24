@@ -9,21 +9,13 @@ const MIN = Number(S0.payout_min_cents ?? 10000), CAP = Number(S0.payout_fee_cap
 // passed here (docs/wise-sandbox-test-results.md "Currencies open for payouts"); the test Worker keeps every candidate
 // switched on in its own settings so a closed currency can still be tested.
 const CANDIDATES = 'GBP,EUR,USD,CAD,AUD,NZD,JPY,HKD,SGD,CNY,KRW,MXN,INR,CHF,SEK,NOK,DKK,PLN,CZK,HUF,RON,TRY,ZAR,IDR,MYR,PHP,THB,VND,AED,ILS';
-if (S0.payout_recipient_currencies !== JSON.stringify(CANDIDATES)) {
-  await sql("INSERT INTO settings (key, value, updated_at) VALUES ('payout_recipient_currencies', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at", [JSON.stringify(CANDIDATES), Date.now()], true);
-  await sleep(16000); // settings are cached for 15 s per isolate
-}
-// The payout countries follow the open currencies since #516 (JP, MX, IN, ID and AE are out by default). The test
-// creators of the closed currencies live in those countries, so the candidate countries are opened for this suite and
-// the setting is put back as it was at the end.
 const COUNTRIES0 = S0.payout_countries;
-if (COUNTRIES0 !== JSON.stringify(CANDIDATE_COUNTRIES)) await putSettingRow('payout_countries', JSON.stringify(CANDIDATE_COUNTRIES));
-// CNY goes only to Alipay, behind its own switch (payout_alipay_enabled opens CN too): on for this run, put back after
 const ALIPAY0 = S0.payout_alipay_enabled;
-if (ALIPAY0 !== 'true') await putSettingRow('payout_alipay_enabled', 'true');
 const ENABLED = CANDIDATES.split(',');
 const PROFILE = Number((await t('GET', 'env')).json?.wise?.profile);
 const admin = await user('admin');
+const HOLDER = 'paytest-07-' + rid(4);
+const MAX = 4;   // run size for the suite's own runs: keeps every /t/job call well under runJob's 120s timeout
 const legal = () => 'Paytest ' + rid(5).replace(/\d/g, (d) => 'abcdefghij'[d]).replace(/^./, (c) => c.toUpperCase());
 const ADDR = (c, city, post, extra = {}) => ({ 'address.country': c, 'address.city': city, 'address.firstLine': '1 Test Street', 'address.postCode': post, ...extra });
 // The local recipient type and test details the Wise sandbox accepts, per currency. 'first' takes the first value Wise offers
@@ -68,7 +60,24 @@ for (const c of CURS) if (!P[c]) notTestable('Currencies', `${c} is enabled (pay
 const payout = async (id) => (await sql('SELECT * FROM payouts WHERE id = ?', [id]))[0];
 const journal = (id) => sql('SELECT kind, account, amount FROM finance_journal WHERE ref = ? ORDER BY id', [id]);
 const balanced = (rows) => { const by = {}; for (const r of rows) by[r.kind] = (by[r.kind] || 0) + r.amount; return rows.length > 0 && Object.values(by).every((v) => v === 0); };
-const run = async () => { for (let i = 0; ; i++) { const r = (await job('payouts')).result; if (!r?.locked || i >= 15) return r; await sleep(4000); } };
+// ---- the payouts lease (as in 08/09) ---------------------------------------------------------------------------------
+async function hold(ms = 300000) {
+  for (let i = 0; i < 165; i++) { const r = (await t('POST', 'lease', { action: 'take', holder: HOLDER, ms })).json; if (r?.held) return true; await sleep(2000); }
+  throw new Error('could not take the payouts lease in 5.5 minutes');
+}
+const drop = () => t('POST', 'lease', { action: 'drop', holder: HOLDER });
+let lostLease = 0;
+async function frun(plan = null, o = {}) {
+  await hold();
+  for (let i = 0; ; i++) {
+    const r = (await t('POST', 'job', { job: 'payouts', ...(plan ? { wise: plan } : {}), max: o.max || MAX, unhold: HOLDER, rehold: { holder: HOLDER, ms: 300000 } })).json;
+    if (!r?.result?.locked || i >= 5) {
+      if (!r || r.held === false || r.result?.lease_lost || r.error) { lostLease++; note('Lease', `the suite lost or timed out the lease after a run (${lostLease}); waiting to re-acquire`); await hold(); }
+      return r?.result || {};
+    }
+    await hold();
+  }
+}
 const gbpAtWise = async () => { const r = (await wise('GET', `/v4/profiles/${PROFILE}/balances?types=STANDARD`)).json; return Math.round((r.find((x) => x.currency === 'GBP')?.amount?.value || 0) * 100); };
 // identifiers that must never be kept: every digit run of 6 or more, and IBANs, from the details sent
 const secretsOf = (d) => Object.entries(d).filter(([k]) => /iban|accountNumber|clabe|abartn|sortCode|bsbCode|ifscCode/i.test(k)).map(([, v]) => String(v).replace(/[\s-]/g, '')).filter((v) => v.length >= 6);
@@ -80,7 +89,7 @@ async function prepare(cur) {
   const cr = await user('creator', { two_factor: true, games: { H: 8000 }, currency: cur, country: p.country, legal_name: legal() });
   x.cr = cr;
   const xs = await Promise.all([sale(cr.games.H), sale(cr.games.H)]);
-  for (const s of xs) if (!s.paid || !(await waitFor(() => purchaseOf(s.order.id), 30000, 1000))) throw new Error(cur + ': fixture sale failed ' + JSON.stringify(s.pay).slice(0, 200));
+  for (const s of xs) if (!s.paid || !(await waitFor(async () => { const pr = await purchaseOf(s.order.id); return pr && pr.risk_hold !== 'risk check pending' ? pr : null; }, 30000, 1000))) throw new Error(cur + ': fixture sale failed ' + JSON.stringify(s.pay).slice(0, 200));
   await t('POST', 'mature', { creator: cr.id });
   // 1. requirements
   const req = await cr.get('/api/console/payout-requirements');
@@ -166,118 +175,190 @@ async function prepare(cur) {
   return x;
 }
 
-// in threes: each creator needs two card payments and about eight Wise quotes
-for (let i = 0; i < CURS.length; i += 3) {
-  const batch = CURS.slice(i, i + 3).filter((c) => P[c]);
-  const got = await Promise.all(batch.map((c) => prepare(c).catch((e) => { check(c, `${c} could be prepared`, false, String(e).slice(0, 300)); return { cur: c }; })));
-  rows.push(...got);
-}
-const ready = rows.filter((r) => r.ready);
-note('Currencies', `prepared ${rows.length} currencies, ${ready.length} authorised: ${ready.map((r) => r.cur).join(' ')}`);
+try {
+  if (S0.payout_recipient_currencies !== JSON.stringify(CANDIDATES)) {
+    await sql("INSERT INTO settings (key, value, updated_at) VALUES ('payout_recipient_currencies', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at", [JSON.stringify(CANDIDATES), Date.now()], true);
+    await sleep(16000); // settings are cached for 15 s per isolate
+  }
+  // The payout countries follow the open currencies since #516 (JP, MX, IN, ID and AE are out by default). The test
+  // creators of the closed currencies live in those countries, so the candidate countries are opened for this suite and
+  // the setting is put back as it was at the end.
+  if (COUNTRIES0 !== JSON.stringify(CANDIDATE_COUNTRIES)) await putSettingRow('payout_countries', JSON.stringify(CANDIDATE_COUNTRIES));
+  // CNY goes only to Alipay, behind its own switch (payout_alipay_enabled opens CN too): on for this run, put back after
+  if (ALIPAY0 !== 'true') await putSettingRow('payout_alipay_enabled', 'true');
 
-// ---- funding: the scheduled run takes 20 withdrawals at a time, oldest first -----------------------------------------
-// the scheduled run (every minute) may fund withdrawals authorised in the first batches while later ones are prepared:
-// only those funded after the balance is read count against its fall
-const tBefore = Date.now(), before = await gbpAtWise();
-const runs = [];
-for (let i = 0; i < 24; i++) {
-  runs.push(await run());
-  const open = (await Promise.all(ready.map((r) => payout(r.po.id)))).filter((p) => p.status === 'authorized' || (p.status === 'funding' && !p.funded_at));
-  if (!open.length) break;
-  await sleep(4000);
-}
-note('Currencies', 'runs: ' + JSON.stringify(runs).slice(0, 900));
-let debits = 0; const early = [];
-for (const r of ready) {
-  const S = r.cur, cur = r.cur, p = await payout(r.po.id);
-  r.po = p;
-  let tr = p.wise_transfer_id ? (await wise('GET', '/v1/transfers/' + p.wise_transfer_id)).json : null;
-  for (let i = 0; p.funded_at && tr?.status === 'incoming_payment_waiting' && i < 6; i++) { await sleep(1000); tr = (await wise('GET', '/v1/transfers/' + p.wise_transfer_id)).json; }
-  const j = (await journal(p.id)).filter((y) => y.kind === 'payout_funded');
-  const fee = p.source_debit_pence - p.net_pence;
-  const ok = p.status === 'funding' && !!p.funded_at && !!tr && tr.targetCurrency === cur && tr.sourceCurrency === 'GBP' && Math.round(tr.sourceValue * 100) === p.source_debit_pence - p.wise_fee_pence
-    && tr.customerTransactionId === p.customer_transaction_id && tr.reference === 'HearthCade'
-    && balanced(j) && j.find((y) => y.account === 'payout_payable')?.amount === p.net_pence && j.find((y) => y.account === 'wise_cash')?.amount === -p.source_debit_pence && (j.find((y) => y.account === 'provider_expense')?.amount || 0) === fee;
-  if (ok && p.funded_at >= tBefore) debits += p.source_debit_pence; else if (ok) early.push(cur);
-  r.funded = ok;
-  if (cur === 'CNY') {
-    const det = JSON.parse(p.transfer_details || '{}');
-    check(S, "CNY 5b the transfer declares purpose SERVICES and the Alipay sub-purpose SOFTWARE_DEVELOPMENT_SERVICE (the owner's choice, 2026-12-13), kept on the withdrawal", det.transferPurpose === 'SERVICES' && det.transferPurposeToCnyAlipaySubTransferPurpose === 'SOFTWARE_DEVELOPMENT_SERVICE', { details: det });
+  // Hold the payouts lease and drain ALL earlier queued Wise events or open payouts before preparing this suite's batches
+  await hold();
+  for (let k = 0; k < 30; k++) {
+    await frun(null, { max: 4 });
+    const openPre = (await sql("SELECT COUNT(*) AS n FROM payouts WHERE status = 'authorized' OR (status = 'funding' AND funded_at IS NULL)"))[0].n;
+    const evPre = (await sql("SELECT COUNT(*) AS n FROM wise_events WHERE processed_at IS NULL AND dead_at IS NULL AND (retry_at IS NULL OR retry_at <= ?)", [Date.now()]))[0].n;
+    if (openPre === 0 && evPre === 0) break;
   }
-  check(S, `${cur} 5 funding: the run creates the transfer for the authorised quote and recipient and funds it from the GBP balance; the fee is booked as HearthCade's expense`, ok,
-    { status: p.status, hold: p.hold_reason, transfer: p.wise_transfer_id, wise_state: tr?.status, wise_source: tr?.sourceValue, wise_target: tr?.targetValue, target_currency: tr?.targetCurrency, details: p.transfer_details, journal: j.map((y) => `${y.account}:${y.amount}`).join(' ') });
-  if (!ok && p.status === 'held') finding(S, `${cur}: an authorised withdrawal to a ${P[cur].type} account was not funded: it is held with "${p.hold_reason}"${p.transfer_details ? ' (' + p.transfer_details + ')' : ''}`);
-}
-const after = await gbpAtWise();
-check('Currencies', `the GBP balance at Wise fell by exactly the sum of what the ${ready.filter((r) => r.funded).length - early.length} withdrawals funded after it was read were quoted to cost`, before - after === debits, { before, after, fell: before - after, quoted: debits, funded_earlier_by_the_scheduled_run: early });
 
-// ---- sent: Wise's simulation moves each transfer on; steps at least 5 s apart -----------------------------------------
-const funded = ready.filter((r) => r.funded);
-for (const step of ['processing', 'funds_converted', 'outgoing_payment_sent']) {
-  for (let i = 0; i < funded.length; i += 5) await Promise.all(funded.slice(i, i + 5).map(async (r) => { const s = await wise('GET', `/v1/simulation/transfers/${r.po.wise_transfer_id}/${step}`); r['sim_' + step] = s.status; }));
-  await sleep(5200);
-}
-// The sandbox does not treat every currency alike: it bounces some transfers by itself (before or after "sent"), and for
-// some it will not move the transfer at all. Each transfer is followed to where the sandbox lets it go: "sent", or sent
-// and then returned, or returned without being sent. A bounced transfer is refunded with Wise's simulation.
-const wiseOf = async (r) => (await wise('GET', '/v1/transfers/' + r.po.wise_transfer_id)).json;
-for (let i = 0; i < 14; i++) {
-  await sleep(6000);
-  let open = 0;
-  for (const r of funded) {
-    const tr = await wiseOf(r), p = await payout(r.po.id);
-    if (tr.status === 'bounced_back' && r.sim_refund !== 200) r.sim_refund = (await wise('GET', `/v1/simulation/transfers/${r.po.wise_transfer_id}/funds_refunded`)).status;
-    const settled = (p.status === 'sent' && tr.status === 'outgoing_payment_sent' && i >= 3) || p.status === 'returned' || (tr.status === 'processing' && r.sim_funds_converted !== 200);
-    if (!settled) open++;
+  // in threes: each creator needs two card payments and about eight Wise quotes (kept fast so quotes stay fresh)
+  for (let i = 0; i < CURS.length; i += 3) {
+    await hold();
+    const batch = CURS.slice(i, i + 3).filter((c) => P[c]);
+    const got = await Promise.all(batch.map((c) => prepare(c).catch((e) => { check(c, `${c} could be prepared`, false, String(e).slice(0, 300)); return { cur: c }; })));
+    rows.push(...got);
   }
-  await run();
-  if (!open) break;
-}
-for (const r of funded) {
-  const S = r.cur, cur = r.cur, p = await payout(r.po.id), tr = await wiseOf(r);
-  const bal = (await state({ creator: r.cr.id })).balance;
-  const sims = [r.sim_processing, r.sim_funds_converted, r.sim_outgoing_payment_sent];
-  const states = (await sql("SELECT state FROM wise_events WHERE transfer_id = ? AND event_type = 'transfers#state-change' ORDER BY received_at", [p.wise_transfer_id])).map((e) => e.state);
-  const unit = [1, 100].find((u) => Math.round(tr.targetValue * u) === p.target_sent);
-  if (p.status === 'sent' && tr.status === 'outgoing_payment_sent') {
-    check(S, `${cur} 6 sent: when Wise has sent the money the withdrawal is "sent" with the ${cur} amount Wise sent, no less than the creator authorised; the reservation is over`,
-      !!unit && p.target_sent >= p.min_receipt && bal.reserved === 0 && bal.total === 13600 - MIN,
-      { status: p.status, wise_state: tr.status, sent: p.target_sent, authorised_at_least: p.min_receipt, wise_target: tr.targetValue, minor_unit: unit === 1 ? 'none (whole units)' : '1/100', simulation: sims, balance: { total: bal.total, reserved: bal.reserved } });
-    continue;
+  const ready = rows.filter((r) => r.ready);
+  note('Currencies', `prepared ${rows.length} currencies, ${ready.length} authorised: ${ready.map((r) => r.cur).join(' ')}`);
+
+  // ---- funding: the suite holds the payouts lease and hands it to each run (max 3 per run to stay well under 120s) -
+  await hold();
+  const tBefore = Date.now(), before = await gbpAtWise();
+  const runs = [];
+  for (let i = 0; i < 30; i++) {
+    runs.push(await frun(null, { max: 3 }));
+    const open = (await Promise.all(ready.map((r) => payout(r.po.id)))).filter((p) => p.status === 'authorized' || (p.status === 'funding' && !p.funded_at));
+    if (!open.length) break;
+    await sleep(4000);
   }
-  if (p.status === 'returned') {
-    const ev = await sql('SELECT refund_amount, refund_currency FROM wise_events WHERE transfer_id = ? AND refund_amount IS NOT NULL', [p.wise_transfer_id]);
-    const wasSent = !!p.sent_at;
-    if (wasSent) check(S, `${cur} 6 sent: Wise sent the money and the withdrawal was "sent" with the ${cur} amount Wise sent`, states.includes('outgoing_payment_sent') && !!unit && p.target_sent >= p.min_receipt, { sent: p.target_sent, authorised_at_least: p.min_receipt, wise_target: tr.targetValue, simulation: sims });
-    else notTestable(S, `${cur} "sent": the Wise sandbox bounced this ${cur} transfer by itself before it was sent (simulation answers ${sims.join(', ')}; states ${states.join(' > ')}), so it cannot be taken to "sent" here`);
-    check(S, `${cur} 7 returned: the ${cur} transfer the sandbox bounced ${wasSent ? 'after it was sent' : 'before it was sent'}, once Wise refunds it, is "returned" and the creator has the whole amount back`,
-      tr.status === 'funds_refunded' && p.returned_pence === MIN && bal.reserved === 0 && bal.total === 13600 && balanced(await journal(p.id)),
-      { status: p.status, wise_states: states.join(' > '), returned: p.returned_pence, wise_refund: ev.map((e) => `${e.refund_amount} ${e.refund_currency}`), debit: p.source_debit_pence, balance: { total: bal.total, reserved: bal.reserved } });
-    if (ev[0] && ev[0].refund_amount > p.returned_pence) {
-      // F11 (fixed in #518, src/payouts.ts restore): the part of Wise's refund above the creator's net amount is Wise's fee
-      // coming back: Wise cash takes back what was refunded (at most what was debited) and the fee expense is reversed by
-      // the same amount; the creator still gets back their net amount only.
-      const jr = (await journal(p.id)).filter((y) => y.kind === 'payout_returned');
-      const cashBack = jr.filter((y) => y.account === 'wise_cash').reduce((a, y) => a + y.amount, 0);
-      const feeBack = -jr.filter((y) => y.account === 'provider_expense').reduce((a, y) => a + y.amount, 0);
-      const want = Math.min(ev[0].refund_amount, p.source_debit_pence), wantFee = Math.max(0, Math.min(p.source_debit_pence - p.net_pence, ev[0].refund_amount - p.net_pence));
-      const ok = cashBack === want && feeBack === wantFee && p.returned_pence === p.net_pence && balanced(await journal(p.id));
-      if (ok) check(S, `${cur} 7b (F11) Wise refunded ${ev[0].refund_amount}p (the amount and its own fee): Wise cash is booked up by ${cashBack}p and the refunded fee (${feeBack}p) is taken off the fee expense; the creator gets back ${p.returned_pence}p`, true, { wise_refund: ev[0].refund_amount, debit: p.source_debit_pence, returned_to_creator: p.returned_pence, journal_returned: jr.map((y) => `${y.account}:${y.amount}`).join(' ') });
-      else finding(S, `${cur}: Wise refunded ${ev[0].refund_amount}p (the amount and its own fee) for the bounced transfer; the platform books ${cashBack}p back to Wise cash and reverses ${feeBack}p of fee (expected ${want}p and ${wantFee}p), so Wise cash in the books differs from the real balance. ${JSON.stringify(jr)}`);
+  note('Currencies', 'runs: ' + JSON.stringify(runs).slice(0, 900));
+  let debits = 0; const early = [];
+  for (const r of ready) {
+    const S = r.cur, cur = r.cur, p = await payout(r.po.id);
+    r.po = p;
+    let tr = p.wise_transfer_id ? (await wise('GET', '/v1/transfers/' + p.wise_transfer_id)).json : null;
+    for (let i = 0; p.funded_at && tr?.status === 'incoming_payment_waiting' && i < 6; i++) { await sleep(1000); tr = (await wise('GET', '/v1/transfers/' + p.wise_transfer_id)).json; }
+    const j = (await journal(p.id)).filter((y) => y.kind === 'payout_funded');
+    const fee = p.source_debit_pence - p.net_pence;
+    const ok = p.status === 'funding' && !!p.funded_at && !!tr && tr.targetCurrency === cur && tr.sourceCurrency === 'GBP' && Math.round(tr.sourceValue * 100) === p.source_debit_pence - p.wise_fee_pence
+      && tr.customerTransactionId === p.customer_transaction_id && tr.reference === 'HearthCade'
+      && balanced(j) && j.find((y) => y.account === 'payout_payable')?.amount === p.net_pence && j.find((y) => y.account === 'wise_cash')?.amount === -p.source_debit_pence && (j.find((y) => y.account === 'provider_expense')?.amount || 0) === fee;
+    if (ok && p.funded_at >= tBefore) debits += p.source_debit_pence; else if (ok) early.push(cur);
+    r.funded = ok;
+    if (cur === 'CNY') {
+      const det = JSON.parse(p.transfer_details || '{}');
+      check(S, "CNY 5b the transfer declares purpose SERVICES and the Alipay sub-purpose SOFTWARE_DEVELOPMENT_SERVICE (the owner's choice, 2026-12-13), kept on the withdrawal", det.transferPurpose === 'SERVICES' && det.transferPurposeToCnyAlipaySubTransferPurpose === 'SOFTWARE_DEVELOPMENT_SERVICE', { details: det });
     }
-    continue;
+    check(S, `${cur} 5 funding: the run creates the transfer for the authorised quote and recipient and funds it from the GBP balance; the fee is booked as HearthCade's expense`, ok,
+      { status: p.status, hold: p.hold_reason, transfer: p.wise_transfer_id, wise_state: tr?.status, wise_source: tr?.sourceValue, wise_target: tr?.targetValue, target_currency: tr?.targetCurrency, details: p.transfer_details, journal: j.map((y) => `${y.account}:${y.amount}`).join(' ') });
+    if (!ok && p.status === 'held') finding(S, `${cur}: an authorised withdrawal to a ${P[cur].type} account was not funded: it is held with "${p.hold_reason}"${p.transfer_details ? ' (' + p.transfer_details + ')' : ''}`);
   }
-  if (tr.status === 'processing' && r.sim_funds_converted !== 200) {
-    const why = (await wise('GET', `/v1/simulation/transfers/${p.wise_transfer_id}/funds_converted`)).json?.errors?.[0]?.message || '';
-    notTestable(S, `${cur} "sent": the Wise sandbox will not move this ${cur} transfer past "processing" (simulation answers ${sims.join(', ')}: ${String(why).trim().slice(0, 160)}); the withdrawal stays "funding", funded once, which is what the platform should show while Wise processes`);
-    check(S, `${cur} 6 processing: while Wise holds the transfer in "processing" the withdrawal stays "funding" and reserved; nothing is sent, returned or funded twice`, p.status === 'funding' && !!p.funded_at && bal.reserved === MIN && (await journal(p.id)).filter((y) => y.kind === 'payout_funded' && y.account === 'wise_cash').length === 1, { status: p.status, wise_state: tr.status, reserved: bal.reserved });
-    continue;
+  const after = await gbpAtWise();
+  check('Currencies', `the GBP balance at Wise fell by exactly the sum of what the ${ready.filter((r) => r.funded).length - early.length} withdrawals funded after it was read were quoted to cost`, before - after === debits, { before, after, fell: before - after, quoted: debits, funded_earlier_by_the_scheduled_run: early });
+
+  // ---- sent: Wise's simulation moves each transfer on; steps at least 5 s apart -----------------------------------------
+  await hold();
+  const funded = ready.filter((r) => r.funded);
+  for (const step of ['processing', 'funds_converted', 'outgoing_payment_sent']) {
+    for (let i = 0; i < funded.length; i += 5) await Promise.all(funded.slice(i, i + 5).map(async (r) => { const s = await wise('GET', `/v1/simulation/transfers/${r.po.wise_transfer_id}/${step}`); r['sim_' + step] = s.status; }));
+    await sleep(5200);
   }
-  check(S, `${cur} 6 the transfer reached an end the suite knows (sent, returned, or held in processing by the sandbox)`, false, { status: p.status, wise_state: tr.status, states: states.join(' > '), simulation: sims, hold: p.hold_reason });
+  // The sandbox does not treat every currency alike: it bounces some transfers by itself (before or after "sent"), and for
+  // some it will not move the transfer at all. Each transfer is followed to where the sandbox lets it go: "sent", or sent
+  // and then returned, or returned without being sent. A bounced transfer is refunded with Wise's simulation.
+  const wiseOf = async (r) => (await wise('GET', '/v1/transfers/' + r.po.wise_transfer_id)).json;
+  for (let i = 0; i < 16; i++) {
+    await sleep(6000);
+    let refundedAny = false;
+    for (const r of funded) {
+      const tr = await wiseOf(r);
+      if (tr.status === 'bounced_back' && r.sim_refund !== 200) {
+        r.sim_refund = (await wise('GET', `/v1/simulation/transfers/${r.po.wise_transfer_id}/funds_refunded`)).status;
+        refundedAny = true;
+      }
+    }
+    await frun(null, { max: 12 });
+    let open = 0;
+    for (const r of funded) {
+      const tr = await wiseOf(r), p = await payout(r.po.id);
+      if (tr.status === 'bounced_back' && r.sim_refund !== 200) {
+        r.sim_refund = (await wise('GET', `/v1/simulation/transfers/${r.po.wise_transfer_id}/funds_refunded`)).status;
+        refundedAny = true;
+      }
+      const settled = (p.status === 'sent' && tr.status === 'outgoing_payment_sent' && i >= 5)
+        || p.status === 'returned'
+        || (tr.status === 'processing' && r.sim_funds_converted !== 200);
+      if (!settled) open++;
+    }
+    if (!open && !refundedAny) break;
+  }
+  // Catch-up pass: handle any late/post-"sent" bounced_back -> funds_refunded + transfers#refund webhook -> returned
+  for (let i = 0; i < 12; i++) {
+    let pendingReturn = false;
+    for (const r of funded) {
+      const tr = await wiseOf(r), p = await payout(r.po.id);
+      if ((tr.status === 'bounced_back' || tr.status === 'funds_refunded') && p.status !== 'returned') {
+        pendingReturn = true;
+        if (tr.status === 'bounced_back' && r.sim_refund !== 200) {
+          r.sim_refund = (await wise('GET', `/v1/simulation/transfers/${r.po.wise_transfer_id}/funds_refunded`)).status;
+        }
+      }
+    }
+    if (!pendingReturn) break;
+    await sleep(5000);
+    await frun(null, { max: 12 });
+  }
+  for (const r of funded) {
+    const S = r.cur, cur = r.cur;
+    let p = await payout(r.po.id), tr = await wiseOf(r);
+    if ((tr.status === 'bounced_back' || tr.status === 'funds_refunded') && p.status !== 'returned') {
+      for (let w = 0; w < 8 && p.status !== 'returned'; w++) {
+        if (tr.status === 'bounced_back' && r.sim_refund !== 200) {
+          r.sim_refund = (await wise('GET', `/v1/simulation/transfers/${r.po.wise_transfer_id}/funds_refunded`)).status;
+        }
+        await sleep(5000);
+        await frun(null, { max: 12 });
+        p = await payout(r.po.id);
+        tr = await wiseOf(r);
+      }
+    }
+    const bal = (await state({ creator: r.cr.id })).balance;
+    const sims = [r.sim_processing, r.sim_funds_converted, r.sim_outgoing_payment_sent];
+    const states = (await sql("SELECT state FROM wise_events WHERE transfer_id = ? AND event_type = 'transfers#state-change' ORDER BY received_at", [p.wise_transfer_id])).map((e) => e.state);
+    const unit = [1, 100].find((u) => Math.round(tr.targetValue * u) === p.target_sent);
+    if (p.status === 'sent' && tr.status === 'outgoing_payment_sent') {
+      check(S, `${cur} 6 sent: when Wise has sent the money the withdrawal is "sent" with the ${cur} amount Wise sent, no less than the creator authorised; the reservation is over`,
+        !!unit && p.target_sent >= p.min_receipt && bal.reserved === 0 && bal.total === 13600 - MIN,
+        { status: p.status, wise_state: tr.status, sent: p.target_sent, authorised_at_least: p.min_receipt, wise_target: tr.targetValue, minor_unit: unit === 1 ? 'none (whole units)' : '1/100', simulation: sims, balance: { total: bal.total, reserved: bal.reserved } });
+      continue;
+    }
+    if (p.status === 'returned') {
+      const ev = await sql('SELECT refund_amount, refund_currency FROM wise_events WHERE transfer_id = ? AND refund_amount IS NOT NULL', [p.wise_transfer_id]);
+      const wasSent = !!p.sent_at;
+      if (wasSent) {
+        check(S, `${cur} 6 sent: Wise sent the money and the withdrawal was "sent" with the ${cur} amount Wise sent`, states.includes('outgoing_payment_sent') && !!unit && p.target_sent >= p.min_receipt, { sent: p.target_sent, authorised_at_least: p.min_receipt, wise_target: tr.targetValue, simulation: sims });
+        notTestable(S, `${cur} "sent": the Wise sandbox bounced this ${cur} transfer after it was sent (simulation answers ${sims.join(', ')}; states ${states.join(' > ')}), so it did not stay delivered`);
+      } else {
+        notTestable(S, `${cur} "sent": the Wise sandbox bounced this ${cur} transfer by itself before it was sent (simulation answers ${sims.join(', ')}; states ${states.join(' > ')}), so it cannot be taken to "sent" here`);
+      }
+      check(S, `${cur} 7 returned: the ${cur} transfer the sandbox bounced ${wasSent ? 'after it was sent' : 'before it was sent'}, once Wise refunds it, is "returned" and the creator has the whole amount back`,
+        tr.status === 'funds_refunded' && p.returned_pence === MIN && bal.reserved === 0 && bal.total === 13600 && balanced(await journal(p.id)),
+        { status: p.status, wise_states: states.join(' > '), returned: p.returned_pence, wise_refund: ev.map((e) => `${e.refund_amount} ${e.refund_currency}`), debit: p.source_debit_pence, balance: { total: bal.total, reserved: bal.reserved } });
+      if (ev[0] && ev[0].refund_amount > p.returned_pence) {
+        // F11 (fixed in #518, src/payouts.ts restore): the part of Wise's refund above the creator's net amount is Wise's fee
+        // coming back: Wise cash takes back what was refunded (at most what was debited) and the fee expense is reversed by
+        // the same amount; the creator still gets back their net amount only.
+        const jr = (await journal(p.id)).filter((y) => y.kind === 'payout_returned');
+        const cashBack = jr.filter((y) => y.account === 'wise_cash').reduce((a, y) => a + y.amount, 0);
+        const feeBack = -jr.filter((y) => y.account === 'provider_expense').reduce((a, y) => a + y.amount, 0);
+        const want = Math.min(ev[0].refund_amount, p.source_debit_pence), wantFee = Math.max(0, Math.min(p.source_debit_pence - p.net_pence, ev[0].refund_amount - p.net_pence));
+        const ok = cashBack === want && feeBack === wantFee && p.returned_pence === p.net_pence && balanced(await journal(p.id));
+        if (ok) check(S, `${cur} 7b (F11) Wise refunded ${ev[0].refund_amount}p (the amount and its own fee): Wise cash is booked up by ${cashBack}p and the refunded fee (${feeBack}p) is taken off the fee expense; the creator gets back ${p.returned_pence}p`, true, { wise_refund: ev[0].refund_amount, debit: p.source_debit_pence, returned_to_creator: p.returned_pence, journal_returned: jr.map((y) => `${y.account}:${y.amount}`).join(' ') });
+        else finding(S, `${cur}: Wise refunded ${ev[0].refund_amount}p (the amount and its own fee) for the bounced transfer; the platform books ${cashBack}p back to Wise cash and reverses ${feeBack}p of fee (expected ${want}p and ${wantFee}p), so Wise cash in the books differs from the real balance. ${JSON.stringify(jr)}`);
+      }
+      continue;
+    }
+    if (tr.status === 'processing' && r.sim_funds_converted !== 200) {
+      const why = (await wise('GET', `/v1/simulation/transfers/${p.wise_transfer_id}/funds_converted`)).json?.errors?.[0]?.message || '';
+      notTestable(S, `${cur} "sent": the Wise sandbox will not move this ${cur} transfer past "processing" (simulation answers ${sims.join(', ')}: ${String(why).trim().slice(0, 160)}); the withdrawal stays "funding", funded once, which is what the platform should show while Wise processes`);
+      check(S, `${cur} 6 processing: while Wise holds the transfer in "processing" the withdrawal stays "funding" and reserved; nothing is sent, returned or funded twice`, p.status === 'funding' && !!p.funded_at && bal.reserved === MIN && (await journal(p.id)).filter((y) => y.kind === 'payout_funded' && y.account === 'wise_cash').length === 1, { status: p.status, wise_state: tr.status, reserved: bal.reserved });
+      continue;
+    }
+    check(S, `${cur} 6 the transfer reached an end the suite knows (sent, returned, or held in processing by the sandbox)`, false, { status: p.status, wise_state: tr.status, states: states.join(' > '), simulation: sims, hold: p.hold_reason });
+  }
+  const left = await sql("SELECT COUNT(*) AS n FROM wise_events WHERE processed_at IS NULL AND received_at < ?", [Date.now() - 120000]);
+  note('Currencies', `Wise events still waiting after two minutes: ${left[0].n}`);
+  note('Currencies', 'creators: ' + rows.map((r) => `${r.cur}=${r.cr?.id}`).join(' '));
+} catch (e) {
+  check('Currencies', 'the suite ran to the end', false, String(e?.stack || e).slice(0, 500));
+} finally {
+  await drop().catch(() => {});
+  if (COUNTRIES0 !== JSON.stringify(CANDIDATE_COUNTRIES)) await putSettingRow('payout_countries', COUNTRIES0).catch(() => {});
+  if (ALIPAY0 !== 'true') await putSettingRow('payout_alipay_enabled', ALIPAY0).catch(() => {});
 }
-const left = await sql("SELECT COUNT(*) AS n FROM wise_events WHERE processed_at IS NULL AND received_at < ?", [Date.now() - 120000]);
-note('Currencies', `Wise events still waiting after two minutes: ${left[0].n}`);
-note('Currencies', 'creators: ' + rows.map((r) => `${r.cur}=${r.cr?.id}`).join(' '));
-if (COUNTRIES0 !== JSON.stringify(CANDIDATE_COUNTRIES)) await putSettingRow('payout_countries', COUNTRIES0);
-if (ALIPAY0 !== 'true') await putSettingRow('payout_alipay_enabled', ALIPAY0);
 done();

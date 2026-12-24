@@ -44,7 +44,7 @@ check(S, 'W7 none of the refused deliveries recorded a sale', !(await purchaseOf
 S = 'Purchase';
 const a = await sale(G.A);
 check(S, 'A1 the paid event is answered 200', a.pay.webhook?.status === 200 && a.pay.webhook?.json?.received === true, a.pay.webhook);
-let p = await waitFor(() => purchaseOf(a.order.id), 20000, 1000);
+let p = (await waitFor(async () => { const r = await purchaseOf(a.order.id); return r && r.risk_hold !== 'risk check pending' ? r : null; }, 20000, 1000)) || await purchaseOf(a.order.id);
 check(S, 'A1 the sale is recorded as paid with the order split', p && p.status === 'paid' && p.price_cents === 499 && p.fee_cents === 75 && p.net_cents === 424 && p.payment_intent === a.pi && p.currency === 'gbp', p && { status: p.status, price: p.price_cents, fee: p.fee_cents, net: p.net_cents, bps: p.commission_bps });
 const led = p ? await ledgerOf(p.id) : [];
 const hold = Number((await sql("SELECT value FROM settings WHERE key = 'earnings_hold_days'"))[0]?.value || 14);
@@ -97,8 +97,8 @@ check(S, 'A11 an event that names an account is ignored', w11.json?.ignored === 
 // so sharing A10's payment would refund the sale A13 records
 const b12 = await user('buyer'), x12 = await buy(b12, G.B), p12 = await pay(x12.order, 'pm_card_visa', { deliver: false });
 const e12 = await sessionEvent(x12.order, { id: 'cs_test_none_' + rid(8), status: 'complete', payment_status: 'paid', payment_intent: p12.payment_intent, metadata: { kind: 'game', order_id: 'ord_none', project_id: 'p_none', user_id: b12.id } });
-const w12 = (await t('POST', 'event', e12)).json; await sleep(2500);
-const s12 = (await sql('SELECT processed_at, error, attempts FROM stripe_events WHERE id = ?', [e12.id]))[0];
+const w12 = (await t('POST', 'event', e12)).json;
+const s12 = (await waitFor(async () => { const r = (await sql('SELECT processed_at, error, attempts FROM stripe_events WHERE id = ?', [e12.id]))[0]; return r?.processed_at || r?.error ? r : null; }, 20000, 1000)) || (await sql('SELECT processed_at, error, attempts FROM stripe_events WHERE id = ?', [e12.id]))[0];
 const r12 = (await stripe('GET', '/refunds', { payment_intent: p12.payment_intent })).data || [];
 check(S, 'A12 a paid session for an unknown game is processed without an error, records nothing and is refunded once', w12.status === 200 && !!s12?.processed_at && !s12.error && (await sql("SELECT COUNT(*) AS n FROM purchases WHERE project_id = 'p_none'"))[0].n === 0 && r12.length === 1 && r12[0].amount === x12.order.amount_pence, { event: s12, refunds: r12.map((r) => [r.amount, r.status, r.metadata?.why]) });
 // A13 the paid event after all: delivered as it would have been

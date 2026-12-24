@@ -13,7 +13,7 @@ import { register } from 'node:module';
 register('./ts-hook.mjs', import.meta.url);
 const { recordPurchase, splitSale, splitSkillSale, holdMs, setProcessingFee, refundPurchase, disputePurchase, disputeWon, partialRefund, owns } = await import('../src/earnings.ts');
 const P = await import('../src/payouts.ts');
-const { mockWise } = await import('../src/wise.ts');
+const { mockWise, WiseRateLimited } = await import('../src/wise.ts');
 const { devOutbox } = await import('../src/mail.ts');
 const M = await import('../src/money.ts');
 const { SETTING_DEFS, putSettings, applyCommissionChange } = await import('../src/settings.ts');
@@ -844,4 +844,23 @@ test('#668: stuck authorized payout throwing in step() is held as step_error so 
   assert.equal(payout(env, q1.id).status, 'held');
   assert.equal(payout(env, q1.id).hold_reason, 'step_error');
   assert.ok(payout(env, q2.id).funded_at != null);
+});
+
+test('FB13: WiseRateLimited in step() stops runPayouts cleanly and keeps authorized payouts authorized', async () => {
+  const env = world(), wise = mockWise(true);
+  await ready(env, wise, 12, 'u_maker');
+  await ready(env, wise, 12, 'u_maker2');
+  env.DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
+  const q1 = await P.requestPayout(env, S, 'u_maker', 10000, wise);
+  const q2 = await P.requestPayout(env, S, 'u_maker2', 10000, wise);
+  await P.authorizePayout(env, 'u_maker', q1.id, wise, S);
+  await P.authorizePayout(env, 'u_maker2', q2.id, wise, S);
+  env.DB.sql.prepare('UPDATE payouts SET quote_expires_at = ? WHERE id IN (?, ?)').run(Date.now() - 1000, q1.id, q2.id);
+  wise.quote = async () => { wise.rateLimited = true; throw new WiseRateLimited('Rate limited.'); };
+  const res = await P.runPayouts(env, S, wise);
+  assert.equal(res.rate_limited, 1);
+  assert.equal(payout(env, q1.id).status, 'authorized');
+  assert.equal(payout(env, q1.id).hold_reason, null);
+  assert.equal(payout(env, q2.id).status, 'authorized');
+  assert.equal(payout(env, q2.id).hold_reason, null);
 });
