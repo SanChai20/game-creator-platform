@@ -32,17 +32,14 @@ export async function t(method, path, body, headers = {}) {
   const cleanPath = path.replace(/^\//, '');
   const m = String(method).toUpperCase();
   const canRetryNet = m === 'GET'
-    || (cleanPath === 'sql' && /^\s*(?:select\b|update\b|delete\s+from\s+|insert\s+into\s+settings\b[\s\S]*\bon\s+conflict\b)/i.test(body?.sql || ''))
-    || (m === 'PUT' && /^as\/[^/]+\/api\/(?:admin\/settings|console\/payout-profile|console\/payout-recipient)$/.test(cleanPath))
+    || (cleanPath === 'sql' && /^\s*(?:select\b|delete\s+from\s+|insert\s+into\s+settings\b[\s\S]*\bon\s+conflict\b)/i.test(body?.sql || ''))
+    || (m === 'PUT' && /^as\/[^/]+\/api\/(?:admin\/settings|console\/payout-recipient)$/.test(cleanPath))
     || (m === 'POST' && (
       cleanPath === 'lease'
-      || cleanPath === 'job'
-      || cleanPath === 'cron'
       || cleanPath === 'mature'
       || cleanPath === 'pay'
-      || (cleanPath === 'payout' && !!body?.id)
       || (cleanPath === 'wise-event' && !!body?.delivery)
-      || /^as\/[^/]+\/api\/(?:admin\/payouts\/.+\/checks|console\/payouts\/[^/]+\/(?:authorize|cancel)|console\/projects\/[^/]+\/coupons|games\/[^/]+\/buy)$/.test(cleanPath)
+      || /^as\/[^/]+\/api\/admin\/payouts\/.+\/checks$/.test(cleanPath)
     ));
   for (let tries = 0; ; tries++) {
     let r, text;
@@ -112,16 +109,7 @@ export const settings = async () => Object.fromEntries((await sql('SELECT key, v
 
 /** Buys a game as a buyer (the real route, with consent): { order, url } or { error, status }. */
 export async function buy(b, g, body = {}) {
-  let r;
-  for (let tries = 0; ; tries++) {
-    try {
-      r = await b.post(`/api/games/${g.slug}/buy`, { consent: true, ...body });
-      break;
-    } catch (err) {
-      if (tries < 8 && isTransientNetErr(err)) { await sleep(1000 * Math.min(tries + 1, 5)); continue; }
-      throw err;
-    }
-  }
+  const r = await b.post(`/api/games/${g.slug}/buy`, { consent: true, ...body });
   if (r.status !== 200) return { error: r.json?.code || r.status, status: r.status, text: r.text.slice(0, 200) };
   const o = (await sql('SELECT * FROM orders WHERE user_id = ? AND project_id = ? ORDER BY created_at DESC LIMIT 1', [b.id, g.id]))[0];
   return { order: o, url: r.json.url };

@@ -103,7 +103,7 @@ const r12 = (await stripe('GET', '/refunds', { payment_intent: p12.payment_inten
 check(S, 'A12 a paid session for an unknown game is processed without an error, records nothing and is refunded once', w12.status === 200 && !!s12?.processed_at && !s12.error && (await sql("SELECT COUNT(*) AS n FROM purchases WHERE project_id = 'p_none'"))[0].n === 0 && r12.length === 1 && r12[0].amount === x12.order.amount_pence, { event: s12, refunds: r12.map((r) => [r.amount, r.status, r.metadata?.why]) });
 // A13 the paid event after all: delivered as it would have been
 const w13 = (await t('POST', 'event', { ...w10.event, id: 'evt_paytest_' + rid(10), livemode: false })).json;
-const p13 = await waitFor(() => purchaseOf(x10.order.id), 20000, 1000);
+const p13 = (await waitFor(async () => { const r = await purchaseOf(x10.order.id); return r && r.risk_hold !== 'risk check pending' ? r : null; }, 20000, 1000)) || await purchaseOf(x10.order.id);
 check(S, 'A13 the genuine test-mode event for that payment records the sale, not held', w13.status === 200 && p13?.status === 'paid' && !p13.risk_hold, p13 && { status: p13.status, risk_hold: p13.risk_hold });
 
 // A14 the processing fee, card fingerprint and Radar level are filled by the scheduled job
