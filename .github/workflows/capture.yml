@@ -5,9 +5,6 @@ name: capture
 on:
   pull_request:
     paths: ['web/public/sdk/**', 'web/public/kits/**', 'web/public/templates/**', 'src/runtime/**', 'src/verify-core.js', 'src/player-build.js', 'src/html-scan.js', 'tests/player-copies-browser.mjs', 'tests/**capture**', 'tests/fixtures/sdk-capture/**', 'tests/token-renew-browser.mjs', '.github/workflows/capture.yml']
-  push:
-    branches: [main]
-    paths: ['web/public/sdk/**', 'web/public/kits/**', 'web/public/templates/**', 'src/runtime/**', 'src/verify-core.js', 'src/player-build.js', 'src/html-scan.js', 'tests/player-copies-browser.mjs', 'tests/**capture**', 'tests/fixtures/sdk-capture/**', 'tests/token-renew-browser.mjs', '.github/workflows/capture.yml']
   workflow_dispatch:
 permissions:
   contents: read
