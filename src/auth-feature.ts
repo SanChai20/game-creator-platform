@@ -3,7 +3,7 @@ import { listingLangs } from './listing';
 const FEATURE_KEY = '_auth_feature';
 const HOUR_MS = 3_600_000;
 // In production D1's clock timestamps each tally when it runs, even if the request was queued.
-const CLOCK = "COALESCE(?2, CAST(strftime('%s', 'now') AS INTEGER) * 1000 + CAST(substr(strftime('%f', 'now'), 4) AS INTEGER))";
+const CLOCK = "COALESCE(?2, CAST(unixepoch('now', 'subsec') * 1000 AS INTEGER))";
 const PUBLIC_GAME = "p.status = 'live' AND p.live_version IS NOT NULL AND p.hidden_at IS NULL";
 const DISPLAYABLE = `${PUBLIC_GAME} AND p.cover_key != '' AND COALESCE(p.age, 0) < 18 AND COALESCE(p.mature, '') = ''`;
 

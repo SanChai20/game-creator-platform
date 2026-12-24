@@ -3,11 +3,18 @@
 // of its script tag.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
 
+const shim = 'data:text/javascript,' + encodeURIComponent('export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }');
+register('data:text/javascript,' + encodeURIComponent(`import { readFile } from 'node:fs/promises';
+export async function resolve(s, c, n) { return s === 'cloudflare:workers' ? { url: ${JSON.stringify(shim)}, shortCircuit: true } : n(s, c); }
+export async function load(u, c, n) { return u.startsWith('file:') && u.endsWith('.json') && !c.importAttributes?.type ? { format: 'module', source: 'export default ' + await readFile(new URL(u), 'utf8'), shortCircuit: true } : n(u, c); }`));
 register('./ts-hook.mjs', import.meta.url);
+globalThis.Cloudflare ??= { compatibilityFlags: { global_fetch_strictly_public: true } };
 const S = await import('../src/seo.ts');
+const { default: worker } = await import('../src/index.ts');
 const O = 'https://hearthcade.test';
 
 test('robots.txt welcomes crawlers and keeps them off personal pages', () => {
@@ -107,4 +114,388 @@ test('R23: a title or description with replacement patterns ($&, $\', $1) is kep
   assert.ok(out.includes('"name":"Cash $\\u0026 Grab $\' $1 $$"'));
   assert.equal(out.match(/<\/head>/g).length, 1);
   assert.ok(!out.includes('<title>HearthCade</title>'));
+});
+
+test('/docs includes pre-rendered noscript MCP connection summary', () => {
+  const m = S.staticPage('https://creator.hearthcade.test', 'HearthCade', '/docs', 'https://hearthcade.test');
+  assert.ok(m?.noscript);
+  const out = S.injectMeta(INDEX, 'https://creator.hearthcade.test', m);
+  assert.match(out, /<noscript><article><h1>HearthCade Docs<\/h1>/);
+  assert.match(out, /https:\/\/hearthcade\.test\/mcp/);
+  assert.match(out, /Streamable HTTP with OAuth 2\.1/);
+});
+
+const REAL_INDEX = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
+
+test('web/index.html defaults to noindex and injectMeta sets exact robots & verification tags', () => {
+  assert.match(REAL_INDEX, /<meta name="robots" content="noindex">/);
+
+  // Public page replaces default noindex with a single index, follow tag
+  const pub = S.injectMeta(REAL_INDEX, O, S.homePage(O, 'HearthCade', []), { verificationTokens: ['metaTok_0123456789abcdef'] });
+  const robotsMatches = pub.match(/<meta\b[^>]*\bname\s*=\s*["']robots["'][^>]*>/gi) || [];
+  assert.equal(robotsMatches.length, 1);
+  assert.equal(robotsMatches[0], '<meta name="robots" content="index, follow">');
+  assert.doesNotMatch(pub, /content="noindex/i);
+  assert.match(pub, /<meta name="google-site-verification" content="metaTok_0123456789abcdef">/);
+
+  // Subpath omits google-site-verification even when verificationTokens is passed
+  const sub = S.injectMeta(REAL_INDEX, O, S.staticPage(O, 'HearthCade', '/browse'), { verificationTokens: ['metaTok_0123456789abcdef'] });
+  assert.doesNotMatch(sub, /google-site-verification/);
+  assert.match(sub, /<meta name="robots" content="index, follow">/);
+
+  // Private / noindex page sets noindex, nofollow and omits google-site-verification even on '/'
+  const priv = S.injectMeta(REAL_INDEX, O, { title: 'Admin', description: 'Admin', path: '/', noindex: true, verificationTokens: ['metaTok_0123456789abcdef'] });
+  const privRobots = priv.match(/<meta\b[^>]*\bname\s*=\s*["']robots["'][^>]*>/gi) || [];
+  assert.equal(privRobots.length, 1);
+  assert.equal(privRobots[0], '<meta name="robots" content="noindex, nofollow">');
+  assert.doesNotMatch(priv, /google-site-verification/);
+});
+
+test('staticPage emits <noscript><h1> summaries across all public static & legal routes', () => {
+  const paths = [
+    '/browse', '/categories', '/jams', '/collections', '/create', '/creator-store',
+    '/download', '/support', '/docs',
+    '/legal/terms', '/legal/privacy', '/legal/cookies', '/legal/refunds',
+    '/legal/purchases', '/legal/content', '/legal/creators', '/legal/payouts', '/legal/copyright',
+  ];
+  for (const p of paths) {
+    const origin = p === '/create' || p === '/creator-store' || p === '/docs' ? 'https://creator.hearthcade.test' : O;
+    const m = S.staticPage(origin, 'HearthCade', p, O);
+    assert.ok(m, `staticPage(${p})`);
+    assert.ok(m.noscript && /<h1>.*<\/h1>/.test(m.noscript), `${p} noscript has <h1>`);
+    const out = S.injectMeta(REAL_INDEX, origin, m);
+    assert.match(out, /<meta name="robots" content="index, follow">/);
+    assert.match(out, new RegExp(`<link rel="canonical" href="${origin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${p}">`));
+    assert.match(out, /<noscript>.*<h1>.*<\/h1>.*<\/noscript>/);
+  }
+});
+
+test('dynamic page builders emit valid metadata, canonical, JSON-LD, noscript, and redact upcoming jam themes', () => {
+  const future = Date.now() + 86_400_000;
+  const past = Date.now() - 86_400_000;
+  const secretTheme = 'TOP_SECRET_JAM_THEME_XYZ';
+
+  const upcomingJam = S.jamPage(O, 'HearthCade', {
+    slug: 'spring-jam', kind: 'jam', title: 'Spring Jam', theme: secretTheme,
+    description: null, starts_at: future, ends_at: future + 86_400_000, voting_ends_at: null, host_name: 'Alice',
+  }, Date.now());
+  const upcomingHtml = S.injectMeta(REAL_INDEX, O, upcomingJam);
+  assert.doesNotMatch(upcomingHtml, /TOP_SECRET_JAM_THEME_XYZ/, 'upcoming jam theme must be strictly redacted');
+  assert.match(upcomingHtml, /<link rel="canonical" href="https:\/\/hearthcade\.test\/jams\/spring-jam">/);
+  assert.match(upcomingHtml, /"@type":"Event"/);
+  assert.match(upcomingHtml, /<noscript><article><h1>Spring Jam<\/h1>/);
+
+  const startedJam = S.jamPage(O, 'HearthCade', {
+    slug: 'spring-jam', kind: 'jam', title: 'Spring Jam', theme: secretTheme,
+    description: null, starts_at: past, ends_at: future, voting_ends_at: null, host_name: 'Alice',
+  }, Date.now());
+  const startedHtml = S.injectMeta(REAL_INDEX, O, startedJam);
+  assert.match(startedHtml, /TOP_SECRET_JAM_THEME_XYZ/, 'started jam theme is shown');
+
+  const cases = [
+    [O, S.categoryPage(O, 'HearthCade', 'puzzle', 7, [{ slug: 'box-push', title: 'Box Push', tagline: 'Push boxes' }]), '/c/puzzle', 'CollectionPage'],
+    [O, S.collectionPage(O, 'HearthCade', { slug: 'staff-picks', title: 'Staff Picks', description: 'Best games', owner_name: 'Bob' }, [{ slug: 'box-push', title: 'Box Push', tagline: null }]), '/collections/staff-picks', 'CollectionPage'],
+    [O, S.bundlePage(O, 'HearthCade', { slug: 'indie-pack', title: 'Indie Pack', description: null, percent_off: 25, owner_name: 'Bob' }, [{ slug: 'g1', title: 'G1', price_cents: 299 }, { slug: 'g2', title: 'G2', price_cents: 399 }]), '/bundles/indie-pack', 'CollectionPage'],
+    ['https://creator.hearthcade.test', S.skillPage('https://creator.hearthcade.test', 'HearthCade', { slug: 'box-push', title: 'Box Push', tagline: 'Tag', skill_desc: 'How to build Box Push', skill_price_cents: 499, author: 'Bob', cover: null }), '/creator-store/box-push', 'SoftwareSourceCode'],
+    ['https://creator.hearthcade.test', S.guidePage('https://creator.hearthcade.test', 'HearthCade', 'github-action', 'CI workflow', O), '/docs/guide/github-action', 'TechArticle'],
+  ];
+  for (const [origin, meta, path, ldType] of cases) {
+    const out = S.injectMeta(REAL_INDEX, origin, meta);
+    assert.match(out, /<title>[^<]+<\/title>/);
+    assert.match(out, /<meta name="description" content="[^"]+">/);
+    assert.match(out, new RegExp(`<link rel="canonical" href="${origin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${path}">`));
+    assert.match(out, new RegExp(`"@type":"${ldType}"`));
+    assert.match(out, /"@type":"BreadcrumbList"/);
+    assert.match(out, /<noscript><article><h1>.*<\/h1>/);
+    if (path === '/bundles/indie-pack') assert.match(out, /\$2\.99/);
+    if (path === '/creator-store/box-push') {
+      assert.match(out, /"priceCurrency":"USD"/);
+      assert.match(out, /\$4\.99/);
+    }
+  }
+});
+
+test('isPrivatePath, isNoindexPath, robotsTxt/creatorRobotsTxt, and parseSiteVerification contracts', () => {
+  for (const p of ['/gifts', '/queue', '/workbench', '/workbench/p1', '/team', '/team/p1', '/projects', '/projects/p1']) {
+    assert.ok(S.isPrivatePath(p), `${p} should be private`);
+    assert.ok(S.isNoindexPath(p), `${p} should be noindex`);
+  }
+  for (const p of ['/clip/', '/clip/clp_123', '/tv', '/tv/live', '/jams/foo/judge', '/jams/foo/judge/score']) {
+    assert.ok(!S.isPrivatePath(p), `${p} must NOT be blocked in robots.txt`);
+    assert.ok(S.isNoindexPath(p), `${p} must be noindex`);
+  }
+  for (const r of [S.robotsTxt(O), S.creatorRobotsTxt('https://creator.hearthcade.test')]) {
+    for (const priv of ['/gifts', '/queue', '/workbench', '/team', '/projects']) {
+      assert.match(r, new RegExp(`^Disallow: ${priv}$`, 'm'));
+    }
+    for (const noindexOnly of ['/clip', '/tv']) {
+      assert.doesNotMatch(r, new RegExp(`^Disallow: ${noindexOnly}$`, 'm'));
+    }
+    const lines = r.split('\n').filter((l) => /^(User-agent|Allow|Disallow):/.test(l));
+    const firstRule = lines.findIndex((l) => !l.startsWith('User-agent'));
+    assert.ok(firstRule > 0 && lines.slice(firstRule).every((l) => !l.startsWith('User-agent')), 'single User-agent group');
+  }
+
+  assert.deepEqual(
+    S.parseSiteVerification(' google0123456789abcdef , google0123456789abcdef.html , metaToken_1234567890 , googlefedcba9876543210.html , bad!token , metaToken_1234567890 '),
+    {
+      files: ['google0123456789abcdef.html', 'googlefedcba9876543210.html'],
+      metas: ['metaToken_1234567890'],
+    },
+  );
+  assert.deepEqual(S.parseSiteVerification(''), { files: [], metas: [] });
+});
+
+function makeTestDb() {
+  const sql = new DatabaseSync(':memory:');
+  const dir = new URL('../migrations/', import.meta.url);
+  for (const f of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) sql.exec(readFileSync(new URL(f, dir), 'utf8'));
+  const stmt = (q, args = []) => ({
+    bind: (...a) => stmt(q, a),
+    first: async () => sql.prepare(q).get(...args) ?? null,
+    all: async () => ({ results: sql.prepare(q).all(...args) }),
+    run: async () => { const r = sql.prepare(q).run(...args); return { meta: { changes: Number(r.changes) } }; },
+  });
+  return { prepare: (q) => stmt(q), batch: async (list) => Promise.all(list.map((s) => s.run())), sql };
+}
+
+function makeWorkerEnv(DB, { verification = '', assetResponses = {} } = {}) {
+  const kv = new Map();
+  const noopDo = { idFromName: (n) => n, get: () => ({ fetch: async () => new Response('ok') }) };
+  const ASSETS = {
+    fetch: async (req) => {
+      const p = new URL(typeof req === 'string' ? req : req.url).pathname;
+      if (Object.prototype.hasOwnProperty.call(assetResponses, p)) {
+        const hit = assetResponses[p];
+        return new Response(hit.body ?? '', { status: hit.status ?? 200, headers: { 'content-type': hit.contentType ?? 'text/html; charset=utf-8' } });
+      }
+      return new Response(REAL_INDEX, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } });
+    },
+  };
+  return {
+    DB,
+    ASSETS,
+    FILES: { get: async () => null },
+    OAUTH_KV: { get: async (k) => kv.get(k) ?? null, put: async (k, v) => { kv.set(k, v); }, delete: async (k) => { kv.delete(k); }, list: async () => ({ keys: [], list_complete: true }) },
+    ROOMS: noopDo,
+    MATCHMAKER: noopDo,
+    PIPELINE: noopDo,
+    DEPLOY_DRIVER: 'shared',
+    GAME_HOST: 'hearthcade.app',
+    GAMES_BUCKET: 'gcp-games',
+    STRIPE_API_BASE: 'https://api.stripe.com',
+    SESSION_SECRET: 'test-session-secret-0123456789abcdef',
+    PUBLIC_ORIGIN: 'https://hearthcade.com',
+    CREATOR_ORIGIN: 'https://creator.hearthcade.com',
+    ADMIN_ORIGIN: 'https://admin.hearthcade.com',
+    ...(verification ? { GOOGLE_SITE_VERIFICATION: verification } : {}),
+  };
+}
+
+const CTX = { waitUntil: (p) => { Promise.resolve(p).catch(() => {}); }, passThroughOnException() {} };
+
+test('Worker fetch(): GSC ownership verification files across origins, methods, and fallbacks', async () => {
+  const DB = makeTestDb();
+  const file = 'google0123456789abcdef.html';
+  const expected = `google-site-verification: ${file}`;
+
+  // Env token configured: GET & HEAD on Play and Creator return 200 directly without redirect
+  const envWithToken = makeWorkerEnv(DB, { verification: file });
+  for (const origin of ['https://hearthcade.com', 'https://creator.hearthcade.com']) {
+    const getRes = await worker.fetch(new Request(`${origin}/${file}`), envWithToken, CTX);
+    assert.equal(getRes.status, 200);
+    assert.equal(getRes.headers.get('location'), null);
+    assert.match(getRes.headers.get('content-type') || '', /^text\/html; charset=utf-8/i);
+    assert.equal(await getRes.text(), expected);
+
+    const headRes = await worker.fetch(new Request(`${origin}/${file}`, { method: 'HEAD' }), envWithToken, CTX);
+    assert.equal(headRes.status, 200);
+    assert.equal(await headRes.text(), '');
+  }
+
+  // Admin returns 404 + noindex, nofollow; www redirects to canonical apex
+  const adminRes = await worker.fetch(new Request(`https://admin.hearthcade.com/${file}`), envWithToken, CTX);
+  assert.equal(adminRes.status, 404);
+  assert.equal(adminRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+
+  const wwwRes = await worker.fetch(new Request(`https://www.hearthcade.com/${file}`), envWithToken, CTX);
+  assert.ok(wwwRes.status === 301 || wwwRes.status === 308);
+  assert.equal(wwwRes.headers.get('location'), `https://hearthcade.com/${file}`);
+
+  // Fallback when GOOGLE_SITE_VERIFICATION is unset: reads extensionless path from ASSETS and validates exact body
+  const envStaticHit = makeWorkerEnv(DB, {
+    assetResponses: { '/google0123456789abcdef': { status: 200, body: `${expected}\n`, contentType: 'text/html; charset=utf-8' } },
+  });
+  const hitRes = await worker.fetch(new Request(`https://hearthcade.com/${file}`), envStaticHit, CTX);
+  assert.equal(hitRes.status, 200);
+  assert.equal(await hitRes.text(), expected);
+
+  // SPA index.html fallback or 404 from ASSETS must return 404 + noindex, nofollow
+  for (const envBad of [
+    makeWorkerEnv(DB),
+    makeWorkerEnv(DB, { assetResponses: { '/google0123456789abcdef': { status: 404, body: 'Not found', contentType: 'text/plain' } } }),
+  ]) {
+    const missRes = await worker.fetch(new Request(`https://hearthcade.com/${file}`), envBad, CTX);
+    assert.equal(missRes.status, 404);
+    assert.equal(missRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+  }
+});
+
+test('Worker fetch(): game host & plugin-ui isolation (robots.txt and gated root)', async () => {
+  const DB = makeTestDb();
+  const t = Date.now();
+  DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u1', 'u1@example.test', 'Creator One', '', 'user', 'active', ?)").run(t);
+  DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, live_version, created_at, updated_at, published_at) VALUES ('game01', 'u1', 'demo-game', 'Demo Game', 'live', 1, ?, ?, ?)").run(t, t, t);
+  DB.sql.prepare("INSERT INTO versions (project_id, n, status, created_at) VALUES ('game01', 1, 'verified', ?)").run(t);
+  const env = makeWorkerEnv(DB);
+
+  for (const host of ['https://plugin-ui.hearthcade.app', 'https://mygame.hearthcade.app', 'https://gcp-game01-live.hearthcade.app']) {
+    const r = await worker.fetch(new Request(`${host}/robots.txt`), env, CTX);
+    assert.equal(r.status, 200);
+    assert.equal(await r.text(), 'User-agent: *\nDisallow: /\n');
+    assert.equal(r.headers.get('x-robots-tag'), 'noindex, nofollow');
+  }
+
+  // Shared game host root without valid play token -> gate() 401 with x-robots-tag: noindex, nofollow
+  const gated = await worker.fetch(new Request('https://gcp-game01-live.hearthcade.app/'), env, CTX);
+  assert.equal(gated.status, 401);
+  assert.equal(gated.headers.get('x-robots-tag'), 'noindex, nofollow');
+
+  // Unknown host under *.hearthcade.app -> 404 with x-robots-tag: noindex, nofollow
+  const unknownGame = await worker.fetch(new Request('https://mygame.hearthcade.app/'), env, CTX);
+  assert.equal(unknownGame.status, 404);
+  assert.equal(unknownGame.headers.get('x-robots-tag'), 'noindex, nofollow');
+});
+
+test('Worker fetch(): dynamic SEO routes, noindex/404 handling, and Play/Creator sitemaps', async () => {
+  const DB = makeTestDb();
+  const t = Date.now();
+  const future = t + 86_400_000;
+  const q = (s, ...a) => DB.sql.prepare(s).run(...a);
+
+  q("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u1', 'u1@example.test', 'Alice', '', 'user', 'active', ?)", t);
+  q(
+    `INSERT INTO projects (id, owner_id, slug, title, tagline, tags, status, price_cents, live_version, open_implementation, skill_price_cents, hidden_at, created_at, updated_at, published_at)
+     VALUES
+       ('p_vis', 'u1', 'visible-puzzle', 'Visible Puzzle', 'A puzzle game', '["puzzle","2d"]', 'live', 299, 1, 1, 0, NULL, ?, ?, ?),
+       ('p_vis2', 'u1', 'paid-arcade', 'Paid Arcade', 'An arcade game', '["arcade"]', 'live', 499, 1, 0, 0, NULL, ?, ?, ?),
+       ('p_hid', 'u1', 'hidden-game', 'Hidden Game', 'Should be noindex', '["puzzle"]', 'live', 0, 1, 1, 0, ?, ?, ?, ?)`,
+    t, t, t, t, t, t, t, t, t, t,
+  );
+  q("INSERT INTO game_skills (project_id, version, description, content, created_at, updated_at) VALUES ('p_vis', 1, 'How Visible Puzzle works', '# Skill', ?, ?)", t, t);
+  q(
+    `INSERT INTO jams (id, slug, host_id, kind, title, theme, description, starts_at, ends_at, status, created_at)
+     VALUES ('j1', 'upcoming-jam', 'u1', 'jam', 'Upcoming Jam', 'SECRET_UNANNOUNCED_THEME', NULL, ?, ?, 'active', ?)`,
+    future, future + 86_400_000, t,
+  );
+  q(
+    `INSERT INTO collections (id, slug, owner_id, title, description, public, hidden_at, created_at, updated_at)
+     VALUES
+       ('c_pub', 'public-list', 'u1', 'Public List', 'Curated picks', 1, NULL, ?, ?),
+       ('c_empty', 'empty-public-list', 'u1', 'Empty List', 'No games', 1, NULL, ?, ?),
+       ('c_priv', 'private-list', 'u1', 'Private List', 'Secret notes', 0, NULL, ?, ?)`,
+    t, t, t, t, t, t,
+  );
+  q("INSERT INTO collection_games (collection_id, project_id, position, added_at) VALUES ('c_pub', 'p_vis', 0, ?)", t);
+  q("INSERT INTO bundles (id, slug, owner_id, title, description, percent_off, created_at, updated_at) VALUES ('b1', 'two-pack', 'u1', 'Two Pack', 'Bundle desc', 20, ?, ?)", t, t);
+  q("INSERT INTO bundle_games (bundle_id, project_id, position) VALUES ('b1', 'p_vis', 0), ('b1', 'p_vis2', 1)");
+
+  const env = makeWorkerEnv(DB, { verification: 'metaToken_verifyRootOnly' });
+
+  // Home emits meta verification token; subpath does not
+  const homeRes = await worker.fetch(new Request('https://hearthcade.com/'), env, CTX);
+  assert.equal(homeRes.status, 200);
+  const homeHtml = await homeRes.text();
+  assert.match(homeHtml, /<meta name="google-site-verification" content="metaToken_verifyRootOnly">/);
+  assert.match(homeHtml, /<meta name="robots" content="index, follow">/);
+
+  // /c/puzzle vs /c/nonexistent-tag
+  const catOk = await worker.fetch(new Request('https://hearthcade.com/c/puzzle'), env, CTX);
+  assert.equal(catOk.status, 200);
+  const catHtml = await catOk.text();
+  assert.match(catHtml, /<meta name="robots" content="index, follow">/);
+  assert.match(catHtml, /<link rel="canonical" href="https:\/\/hearthcade\.com\/c\/puzzle">/);
+  assert.doesNotMatch(catHtml, /google-site-verification/);
+
+  const catMiss = await worker.fetch(new Request('https://hearthcade.com/c/nonexistent-tag'), env, CTX);
+  assert.equal(catMiss.status, 404);
+  assert.equal(catMiss.headers.get('x-robots-tag'), 'noindex, nofollow');
+
+  // /jams/upcoming-jam redacts hidden theme
+  const jamRes = await worker.fetch(new Request('https://hearthcade.com/jams/upcoming-jam'), env, CTX);
+  assert.equal(jamRes.status, 200);
+  assert.doesNotMatch(await jamRes.text(), /SECRET_UNANNOUNCED_THEME/);
+
+  // /collections/private-list -> 200 noindex; /collections/missing -> 404 noindex
+  const privCol = await worker.fetch(new Request('https://hearthcade.com/collections/private-list'), env, CTX);
+  assert.equal(privCol.status, 200);
+  assert.equal(privCol.headers.get('x-robots-tag'), 'noindex, nofollow');
+  assert.match(await privCol.text(), /<meta name="robots" content="noindex, nofollow">/);
+
+  const missCol = await worker.fetch(new Request('https://hearthcade.com/collections/missing'), env, CTX);
+  assert.equal(missCol.status, 404);
+  assert.equal(missCol.headers.get('x-robots-tag'), 'noindex, nofollow');
+
+  // /docs/guide/github-action on creator.hearthcade.com
+  const guideRes = await worker.fetch(new Request('https://creator.hearthcade.com/docs/guide/github-action'), env, CTX);
+  assert.equal(guideRes.status, 200);
+  const guideHtml = await guideRes.text();
+  assert.match(guideHtml, /<meta name="robots" content="index, follow">/);
+  assert.match(guideHtml, /<link rel="canonical" href="https:\/\/creator\.hearthcade\.com\/docs\/guide\/github-action">/);
+
+  // /g/hidden-game -> 200 with noindex, nofollow
+  const hiddenGame = await worker.fetch(new Request('https://hearthcade.com/g/hidden-game'), env, CTX);
+  assert.equal(hiddenGame.status, 200);
+  assert.equal(hiddenGame.headers.get('x-robots-tag'), 'noindex, nofollow');
+  assert.match(await hiddenGame.text(), /<meta name="robots" content="noindex, nofollow">/);
+
+  // /sitemap.xml on Play & Creator
+  const playSmRes = await worker.fetch(new Request('https://hearthcade.com/sitemap.xml'), env, CTX);
+  assert.equal(playSmRes.status, 200);
+  assert.match(playSmRes.headers.get('content-type') || '', /application\/xml/);
+  const playSm = await playSmRes.text();
+  assert.match(playSm, /https:\/\/hearthcade\.com\/g\/visible-puzzle/);
+  assert.doesNotMatch(playSm, /hidden-game/, 'hidden games excluded from Play sitemap');
+  assert.match(playSm, /https:\/\/hearthcade\.com\/jams\/upcoming-jam/);
+  assert.match(playSm, /https:\/\/hearthcade\.com\/collections\/public-list/);
+  assert.doesNotMatch(playSm, /empty-public-list|private-list/, 'empty/private collections excluded');
+  assert.match(playSm, /https:\/\/hearthcade\.com\/bundles\/two-pack/);
+  assert.match(playSm, /https:\/\/hearthcade\.com\/guides\/about\.md/);
+  assert.doesNotMatch(playSm, /\/docs\/guide\//, 'Creator guide HTML routes belong only to Creator sitemap');
+  assert.match(playSm, /<loc>https:\/\/hearthcade\.com\/llms\.txt<\/loc><priority>/, 'llms.txt has no synthetic lastmod');
+
+  const creatorSmRes = await worker.fetch(new Request('https://creator.hearthcade.com/sitemap.xml'), env, CTX);
+  assert.equal(creatorSmRes.status, 200);
+  const creatorSm = await creatorSmRes.text();
+  assert.match(creatorSm, /https:\/\/creator\.hearthcade\.com\/creator-store\/visible-puzzle/);
+  assert.doesNotMatch(creatorSm, /hidden-game/, 'hidden skills excluded from Creator sitemap');
+  assert.match(creatorSm, /https:\/\/creator\.hearthcade\.com\/docs\/guide\/github-action/);
+  assert.doesNotMatch(creatorSm, /\/guides\/about\.md/, 'Play Markdown guides are not duplicated in Creator sitemap');
+});
+
+test('static config contracts for GSC & crawler isolation', () => {
+  const wrangler = readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8');
+  const wranglerSkel = readFileSync(new URL('../wrangler.skel.jsonc', import.meta.url), 'utf8');
+  for (const cfg of [wrangler, wranglerSkel]) {
+    assert.match(cfg, /"workers_dev"\s*:\s*false/);
+    assert.match(cfg, /"preview_urls"\s*:\s*false/);
+  }
+
+  const sw = readFileSync(new URL('../web/public/sw.js', import.meta.url), 'utf8');
+  const NEVER = eval(sw.match(/const NEVER = (\/.*\/);/)[1]);
+  assert.ok(NEVER.test('/google0123456789abcdef.html'));
+
+  const headers = readFileSync(new URL('../web/public/_headers', import.meta.url), 'utf8');
+  for (const prefix of ['/account*', '/library*', '/purchases*', '/gifts*', '/console*', '/workbench*', '/admin*', '/login*', '/verify*', '/authorize*']) {
+    assert.ok(headers.includes(prefix), `_headers includes ${prefix}`);
+  }
+  assert.match(headers, /X-Robots-Tag:\s*noindex,\s*nofollow/);
+
+  const waf = JSON.parse(readFileSync(new URL('../deploy/cloudflare-gsc-waf.json', import.meta.url), 'utf8'));
+  assert.equal(waf.phase, 'http_request_firewall_custom');
+  assert.ok(Array.isArray(waf.rules) && waf.rules.length > 0);
+
+  const redir = JSON.parse(readFileSync(new URL('../deploy/cloudflare-www-redirect.json', import.meta.url), 'utf8'));
+  assert.equal(redir.phase, 'http_request_dynamic_redirect');
+  assert.ok(Array.isArray(redir.rules) && redir.rules[0].action_parameters.from_value.status_code === 301);
 });

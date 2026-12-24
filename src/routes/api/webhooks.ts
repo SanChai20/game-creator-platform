@@ -5,9 +5,18 @@ import { knownSellerAccount, syncSeller } from '../../sellers';
 import { isAccountId, verifyWebhook } from '../../stripe';
 import { eventMatchesKey } from '../../stripe-sandbox';
 import { inboxStripeEvent, processStripeEvent, retryStripeEvents } from '../../services/orders';
+import { readCapped } from '../../util';
 import { createRouter } from './shared';
 
 export { processStripeEvent, retryStripeEvents };
+
+export const MAX_WEBHOOK_BYTES = 1024 * 1024;
+const dec = new TextDecoder();
+
+async function readWebhookText(c: Ctx): Promise<string | null> {
+  const raw = await readCapped(c.req.raw, MAX_WEBHOOK_BYTES);
+  return raw ? dec.decode(raw) : null;
+}
 
 /** Goes on after the answer, so a slow step never makes the sender time out; waits for it where there is no context. */
 async function after(c: Ctx, work: Promise<unknown>): Promise<void> {
@@ -23,7 +32,9 @@ async function after(c: Ctx, work: Promise<unknown>): Promise<void> {
  * (their sales) and creators' Accounts v2 changes. An event is acted on only when the endpoint it belongs to signed it.
  */
 async function handleStripeWebhook(c: Ctx) {
-  const { event, source } = await verifyWebhook(c.env, await c.req.text(), c.req.header('stripe-signature') || null);
+  const body = await readWebhookText(c);
+  if (body === null) return c.json({ error: 'Webhook payload too large.', code: 'too_large' }, 413);
+  const { event, source } = await verifyWebhook(c.env, body, c.req.header('stripe-signature') || null);
   // an event from the other mode than the key (a sandbox endpoint still pointing here after going live) changes nothing
   if (!eventMatchesKey(c.env, event)) return c.json({ received: true, ignored: 'mode' });
   // A creator's selling account changed: a thin event that carries only the account's id. The account is read back from

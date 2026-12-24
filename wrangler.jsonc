@@ -6,6 +6,7 @@
   "compatibility_date": "2026-10-01",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "workers_dev": false,   // the platform answers only on hearthcade.com (and www, which redirects)
+  "preview_urls": false,  // block *.workers.dev preview URLs from being crawled or bypassing WAF
   // The platform's own address. Games live on GAME_HOST (hearthcade.app), a different site, so a game page can never set
   // or read the platform's cookies. www redirects pages to PUBLIC_ORIGIN (src/index.ts).
   "routes": [
@@ -102,4 +103,5 @@
   //   STRIPE_WEBHOOK_SECRET   signing secret of the platform payments endpoint (snapshot events, "Your account")
   //   STRIPE_CONNECT_WEBHOOK_SECRET   signing secret of the creators' sales endpoint (snapshot events, "Connected accounts")
   //   STRIPE_ACCOUNTS_WEBHOOK_SECRET  signing secret of the selling accounts endpoint (thin events, Accounts v2)
+  //   GOOGLE_SITE_VERIFICATION  optional: comma-separated google<16-hex>.html file token and/or <meta> verification token (docs/gsc-setup.md)
 }

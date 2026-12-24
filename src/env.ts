@@ -57,6 +57,8 @@ export interface Env {
   CREATOR_ORIGIN?: string;          // set to pin the creator subdomain origin (e.g. https://creator.hearthcade.com)
   ADMIN_ORIGIN?: string;            // set to pin the admin subdomain origin (e.g. https://admin.hearthcade.com)
   VERIFY_ORIGIN?: string;           // dev only: origin the local verifier can reach
+  /** Optional Google Search Console verification tokens (comma-separated `google<16-hex>.html` file tokens and/or `<meta>` content tokens). */
+  GOOGLE_SITE_VERIFICATION?: string;
 }
 
 export interface User {

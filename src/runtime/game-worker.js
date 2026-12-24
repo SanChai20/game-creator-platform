@@ -239,8 +239,8 @@ const READ_HEADERS = ['range', 'if-none-match', 'if-match', 'if-modified-since',
 /**
  * Reads one file of this version's bundle (path relative to the bundle root). Returns an object shaped like an R2
  * object (body, size, httpEtag, httpMetadata, range, text()), an object without a body for a conditional request that
- * matched (304), or null when there is no such file. A FILES binding is only ever present in the local driver and tests;
- * a deployed game Worker reads through the platform, which only opens this game's own files.
+ * matched (304) or failed a precondition (412), or null when there is no such file. A FILES binding is only ever present
+ * in the local driver and tests; a deployed game Worker reads through the platform, which only opens this game's own files.
  */
 // Debug source maps (<name>.js.map, .css.map, precompressed too) are the original source when they carry sourcesContent:
 // never served to players, only to the game's owner in the preview (src/player-build.js keeps the same pattern).
@@ -268,10 +268,106 @@ function playerCopies(env) {
   return copiesOf.set;
 }
 
+function parseHttpDate(v) {
+  const s = String(v || '').trim();
+  if (!s || /^\d+$/.test(s)) return undefined;
+  const ms = Date.parse(s);
+  return Number.isFinite(ms) ? new Date(ms) : undefined;
+}
+
+function parseEtags(v) {
+  const s = String(v || '').trim();
+  if (!s) return [];
+  return s.match(/(?:[Ww]\/)?"[^"]*"|\*|[^\s,]+/g) || [];
+}
+
+function readOptions(h) {
+  const out = {};
+  const tag = (v) => { const t = String(v || '').trim(); return !t || t === '*' ? '' : t.replace(/^[Ww]\//, '').replace(/^"|"$/g, ''); };
+  const ifNoneMatch = I.hGet(h, 'if-none-match'), ifMatch = I.hGet(h, 'if-match');
+  const noneItems = parseEtags(ifNoneMatch), matchItems = parseEtags(ifMatch);
+  const none = noneItems.length === 1 && noneItems[0] !== '*' ? tag(noneItems[0]) : '';
+  const match = matchItems.length === 1 && matchItems[0] !== '*' && !/^[Ww]\//.test(matchItems[0]) ? tag(matchItems[0]) : '';
+  const hasNone = String(ifNoneMatch || '').trim() !== '', hasMatch = String(ifMatch || '').trim() !== '';
+  const modSince = hasNone ? undefined : parseHttpDate(I.hGet(h, 'if-modified-since'));
+  const unmodSince = hasMatch ? undefined : parseHttpDate(I.hGet(h, 'if-unmodified-since'));
+  if (none || match || modSince || unmodSince) {
+    out.onlyIf = {
+      ...(none ? { etagDoesNotMatch: none } : {}),
+      ...(match ? { etagMatches: match } : {}),
+      ...(modSince ? { uploadedAfter: modSince } : {}),
+      ...(unmodSince ? { uploadedBefore: unmodSince } : {}),
+      ...(modSince || unmodSince ? { secondsGranularity: true } : {}),
+    };
+  }
+  const m = /^bytes=(\d*)-(\d*)$/.exec(String(I.hGet(h, 'range') || '').trim());
+  if (m && (m[1] || m[2])) {
+    if (!m[1]) out.range = { suffix: Number(m[2]) };
+    else out.range = m[2] ? { offset: Number(m[1]), length: Math.max(0, Number(m[2]) - Number(m[1]) + 1) } : { offset: Number(m[1]) };
+  }
+  return out;
+}
+
+function conditionalStatus(h, obj) {
+  const curRaw = String(obj.httpEtag ?? obj.etag ?? '').trim();
+  const isWeak = (s) => /^[Ww]\//.test(s);
+  const strongTag = (s) => (isWeak(s) ? null : s.replace(/^"|"$/g, ''));
+  const weakTag = (s) => s.replace(/^[Ww]\//, '').replace(/^"|"$/g, '');
+  const uploadedMs = obj.uploaded instanceof Date ? obj.uploaded.getTime()
+    : typeof obj.uploaded === 'number' ? obj.uploaded
+    : typeof obj.uploaded === 'string' ? Date.parse(obj.uploaded)
+    : NaN;
+  const uploadedSec = Number.isFinite(uploadedMs) ? Math.floor(uploadedMs / 1000) : NaN;
+
+  const ifMatch = String(I.hGet(h, 'if-match') || '').trim();
+  if (ifMatch) {
+    const items = parseEtags(ifMatch);
+    if (!items.includes('*')) {
+      const cur = curRaw ? strongTag(curRaw) : null;
+      const matched = cur !== null && items.some((item) => strongTag(item) === cur);
+      if (!matched) return 412;
+    }
+  } else {
+    const unmod = parseHttpDate(I.hGet(h, 'if-unmodified-since'));
+    if (unmod && Number.isFinite(uploadedSec) && uploadedSec > Math.floor(unmod.getTime() / 1000)) {
+      return 412;
+    }
+  }
+
+  const ifNoneMatch = String(I.hGet(h, 'if-none-match') || '').trim();
+  if (ifNoneMatch) {
+    const items = parseEtags(ifNoneMatch);
+    if (items.includes('*')) return 304;
+    if (curRaw) {
+      const cur = weakTag(curRaw);
+      if (items.some((item) => weakTag(item) === cur)) return 304;
+    }
+    return null;
+  }
+
+  const mod = parseHttpDate(I.hGet(h, 'if-modified-since'));
+  if (mod && Number.isFinite(uploadedSec) && uploadedSec <= Math.floor(mod.getTime() / 1000)) {
+    return 304;
+  }
+
+  return null;
+}
+
+function preconditionStatus(h, obj) {
+  return conditionalStatus(h, obj) === 412 ? 412 : 304;
+}
+
 async function readFile(env, path, request, copy = false) {
   if (I.hasOwn(env, 'FILES') && env.FILES) {
     const key = (copy ? String(env.PREFIX).replace(/^v\//, 'pv/') : env.PREFIX) + path;
-    return request ? env.FILES.get(key, { range: request.headers, onlyIf: request.headers }) : env.FILES.get(key);
+    if (!request) return env.FILES.get(key);
+    const opts = readOptions(request.headers);
+    try { return await env.FILES.get(key, opts); }
+    catch (e) {
+      if (!opts.onlyIf && !opts.range) throw e;
+      console.warn('file read retried without conditions', key, String((e && e.message) || e));
+      return env.FILES.get(key);
+    }
   }
   const headers = I.own({ 'x-gcp-game': env.GAME_ID, 'x-gcp-env': env.ENV, 'x-gcp-key': env.STORE_KEY || '' });
   if (request) for (const h of READ_HEADERS) { const v = I.hGet(request.headers, h); if (v) headers[h] = v; }
@@ -280,7 +376,7 @@ async function readFile(env, path, request, copy = false) {
   if (r.status === 404) return null;
   const etag = r.headers.get('etag') || '', size = Number(r.headers.get('x-gcp-size')) || 0;
   const base = { size, httpEtag: etag, httpMetadata: { contentType: r.headers.get('x-gcp-type') || undefined } };
-  if (r.status === 304 || r.status === 412) return base;
+  if (r.status === 304 || r.status === 412) return { ...base, status: r.status };
   if (!r.ok) throw new Error(`file read failed: ${r.status}`);
   const cr = /^bytes (\d+)-(\d+)\//.exec(r.headers.get('content-range') || '');
   return { ...base, body: r.body, range: cr ? { offset: Number(cr[1]), length: Number(cr[2]) - Number(cr[1]) + 1 } : undefined, text: () => r.text() };
@@ -297,12 +393,12 @@ function gate(env) {
   // starts it at once for whoever is signed in there (or asks them to sign in first). Inside the platform's player, the page around the
   // game is told instead, so it can start a fresh session for the right account.
   const go = `try{if(window.top===window)location.replace(${JSON.stringify(link).replace(/</g, '\\u003c')});else parent.postMessage({gcp:'session_ended',reason:'expired'},'*')}catch(e){}`;
-  return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(env.TITLE)}</title>
+  return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex, nofollow"><title>${esc(env.TITLE)}</title>
 <style>html,body{height:100%;margin:0;background:#0b0d0f;color:#e8e4da;font:15px/1.5 system-ui,-apple-system,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif}
 main{height:100%;display:grid;place-items:center;text-align:center;padding:24px}h1{font-size:28px;margin:0 0 8px}p{color:rgba(232,228,218,.64);margin:0 0 20px}
 a{display:inline-block;background:#ffb347;color:#1b1203;font-weight:700;text-decoration:none;padding:11px 20px;border-radius:10px}</style>
 <main><div><h1>${esc(env.TITLE)}</h1><p>This game is played from its page on the platform.</p><a href="${esc(link)}" target="_top">Play on the game page</a></div></main><script>${go}</script>`,
-    { status: 401, headers: { 'content-type': TYPES.html, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', ...isolationHeaders(env, true) } });
+    { status: 401, headers: { 'content-type': TYPES.html, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', 'x-robots-tag': 'noindex, nofollow', ...isolationHeaders(env, true) } });
 }
 
 /**
@@ -524,6 +620,12 @@ export async function handle(request, env, ctx, base = '') {
   try { path = (decodeURIComponent(url.pathname.slice(base.length)) || '/').normalize('NFC'); } catch { return new Response('Bad path', { status: 400 }); }
   if (path.includes('..') || path.includes('\0')) return new Response('Bad path', { status: 400 });
   if (path === '/__gcp/health' || path === '/__gcp/match/health') return Response.json({ ok: true, game: env.GAME_ID, version: Number(env.VERSION), env: env.ENV });
+  if (path === '/robots.txt' && (request.method === 'GET' || request.method === 'HEAD')) {
+    return new Response(request.method === 'HEAD' ? null : 'User-agent: *\nDisallow: /\n', {
+      status: 200,
+      headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=3600', 'x-robots-tag': 'noindex, nofollow' },
+    });
+  }
 
   // The play token also travels in the path: /~t/<token>/index.html, and so in every relative address the page, its
   // scripts, workers and stylesheets resolve from there. The game is framed by the platform's page on another site, and
@@ -635,6 +737,7 @@ export async function handle(request, env, ctx, base = '') {
     if (!obj || typeof obj.text !== 'function') return new Response('Not found', { status: 404 });
     const headers = new Headers({
       'content-type': TYPES.html, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+      'x-robots-tag': 'noindex, nofollow',
       // Its own agent cluster, so Chrome gives the game a process of its own even though the platform page that frames it
       // is on the same site (both on <account>.workers.dev): a game busy loading no longer freezes the page around it.
       'origin-agent-cluster': '?1',
@@ -680,7 +783,13 @@ export async function handle(request, env, ctx, base = '') {
   });
   if (asset.encoding) headers.set('content-encoding', asset.encoding);
   else headers.set('accept-ranges', 'bytes');
-  if (!('body' in obj) || !obj.body) return new Response(null, { status: 304, headers });
+  if (obj.status === 412 || obj.status === 304) return new Response(null, { status: obj.status, headers });
+  if (!('body' in obj) || !obj.body) return new Response(null, { status: preconditionStatus(request.headers, obj), headers });
+  const cond = conditionalStatus(request.headers, obj);
+  if (cond !== null) {
+    if (typeof obj.body.cancel === 'function') Promise.resolve(obj.body.cancel()).catch(() => {});
+    return new Response(null, { status: cond, headers });
+  }
   // encodeBody "manual": the bytes are already encoded, so Cloudflare must pass them on as they are instead of encoding
   // them again (or decoding them) on the way out. Ignored outside Workers.
   const init = (status) => (asset.encoding ? { status, headers, encodeBody: 'manual' } : { status, headers });

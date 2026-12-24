@@ -13,8 +13,17 @@ type DispatchEnv = Pick<Env, 'GAME_OUTBOUND'> & { PUBLIC_ORIGIN?: string };
 type DispatchSettings = Pick<Settings, 'game_cpu_ms' | 'game_subrequests' | 'game_blocked_hosts'>;
 
 const page = (status: number, title: string, text: string) => new Response(
-  `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><body style="margin:0;height:100vh;display:grid;place-items:center;background:#0b0d0f;color:#e8e4da;font:15px/1.5 system-ui,sans-serif;text-align:center;padding:24px"><div><h1 style="font-size:22px;margin:0 0 6px">${title}</h1><p style="opacity:.7;margin:0">${text}</p></div>`,
-  { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+  `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex, nofollow"><title>${title}</title><body style="margin:0;height:100vh;display:grid;place-items:center;background:#0b0d0f;color:#e8e4da;font:15px/1.5 system-ui,sans-serif;text-align:center;padding:24px"><div><h1 style="font-size:22px;margin:0 0 6px">${title}</h1><p style="opacity:.7;margin:0">${text}</p></div>`,
+  { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': 'noindex, nofollow' } });
+
+function withNoindex(res: Response): Response {
+  if (res.status === 101 || res.headers.has('x-robots-tag')) return res;
+  // Mutate headers in place when possible so precompressed bodies preserve encodeBody: "manual".
+  try { res.headers.set('x-robots-tag', 'noindex, nofollow'); return res; } catch { /* immutable headers */ }
+  const h = new Headers(res.headers);
+  h.set('x-robots-tag', 'noindex, nofollow');
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
+}
 
 /** The options a game Worker is invoked with. The outbound params only go along when the namespace binding has an
     outbound Worker (GAME_OUTBOUND set), since the runtime refuses parameters the binding does not declare. */
@@ -29,15 +38,15 @@ export async function dispatchGame(req: Request, env: DispatchEnv, ns: Namespace
   if (!m.script) return page(404, 'Not found', 'There is no game at this address.');
   let worker;
   try { worker = ns.get(m.script, {}, dispatchOptions(env, s, m, platform)); }
-  catch (e) { return failure(e, m, req); }
-  try { return await worker.fetch(req); }
-  catch (e) { return failure(e, m, req); }
+  catch (e) { return withNoindex(failure(e, m, req)); }
+  try { return withNoindex(await worker.fetch(req)); }
+  catch (e) { return withNoindex(failure(e, m, req)); }
 }
 
 function failure(e: unknown, m: GameRoute, req: Request): Response {
   const msg = String((e as Error)?.message || e);
   const api = new URL(req.url).pathname.startsWith('/api/');
-  const out = (status: number, code: string, title: string, text: string) => api ? Response.json({ error: text, code }, { status, headers: { 'cache-control': 'no-store' } }) : page(status, title, text);
+  const out = (status: number, code: string, title: string, text: string) => api ? Response.json({ error: text, code }, { status, headers: { 'cache-control': 'no-store', 'x-robots-tag': 'noindex, nofollow' } }) : page(status, title, text);
   if (/worker not found/i.test(msg)) return out(404, 'not_deployed', 'This game is not deployed', 'It may have been taken offline. Open it again from its page on the platform.');
   const limit = /cpu|exceeded|too many subrequests|limit/i.test(msg);
   console.error(JSON.stringify({ dispatch: 'failed', script: m.script, limit, error: msg.slice(0, 300) }));

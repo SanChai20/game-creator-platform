@@ -1,0 +1,21 @@
+{
+  "name": "hearthcade-gsc-waf-skip",
+  "description": "Cloudflare Custom WAF Rule (http_request_firewall_custom) for hearthcade.com and creator.hearthcade.com: skips Browser Integrity Check (bic) and Security Level (securityLevel) on GET/HEAD requests to GSC verification files, crawler endpoints, public storefront/docs/game routes, and static assets.",
+  "kind": "zone",
+  "phase": "http_request_firewall_custom",
+  "rules": [
+    {
+      "ref": "gsc_crawlers_and_public_routes_skip",
+      "description": "Skip BIC and Security Level for GSC verification, crawler files, and public routes on hearthcade.com & creator.hearthcade.com",
+      "enabled": true,
+      "action": "skip",
+      "action_parameters": {
+        "products": [
+          "bic",
+          "securityLevel"
+        ]
+      },
+      "expression": "(http.host in {\"hearthcade.com\" \"creator.hearthcade.com\"}) and (http.request.method in {\"GET\" \"HEAD\"}) and ((http.request.uri.path in {\"/\" \"/robots.txt\" \"/sitemap.xml\" \"/llms.txt\" \"/llms-full.txt\" \"/browse\" \"/categories\" \"/jams\" \"/collections\" \"/download\" \"/support\" \"/create\" \"/creator-store\" \"/docs\"}) or (starts_with(http.request.uri.path, \"/google\") and ends_with(http.request.uri.path, \".html\")) or starts_with(http.request.uri.path, \"/c/\") or starts_with(http.request.uri.path, \"/g/\") or starts_with(http.request.uri.path, \"/creator/\") or starts_with(http.request.uri.path, \"/jams/\") or starts_with(http.request.uri.path, \"/collections/\") or starts_with(http.request.uri.path, \"/bundles/\") or starts_with(http.request.uri.path, \"/legal/\") or starts_with(http.request.uri.path, \"/creator-store/\") or starts_with(http.request.uri.path, \"/docs/\") or starts_with(http.request.uri.path, \"/guides/\") or starts_with(http.request.uri.path, \"/assets/\") or starts_with(http.request.uri.path, \"/icons/\") or starts_with(http.request.uri.path, \"/fonts/\"))"
+    }
+  ]
+}

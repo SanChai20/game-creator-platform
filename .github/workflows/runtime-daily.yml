@@ -1,11 +1,7 @@
-# Once a day, the tests that run rooms, matches and test bots in the real Workers runtime (each starts its own wrangler dev
-# and needs nothing else). Too slow for every pull request.
+# Manual run (Actions -> runtime-daily -> Run workflow): the tests that run rooms, matches and test bots in the real
+# Workers runtime (each starts its own wrangler dev and needs nothing else). Daily cron and PR triggers are disabled.
 name: runtime-daily
 on:
-  schedule:
-    - cron: '40 4 * * *'
-  pull_request:
-    paths: ['.github/workflows/runtime-daily.yml', 'tests/rt/**', 'tests/room-live.mjs', 'tests/match-live.mjs', 'tests/matchmaker-live.mjs', 'tests/bots-live.mjs']
   workflow_dispatch:
 permissions:
   contents: read

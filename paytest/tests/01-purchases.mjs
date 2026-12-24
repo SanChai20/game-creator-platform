@@ -142,8 +142,8 @@ check(S, 'A11c a platform event sent to the connected-accounts endpoint is ignor
 // A12 a paid session whose game does not exist (refunded on the creator's connected account)
 const b12 = await user('buyer'), x12 = await buy(b12, G.B), p12 = await pay(x12.order, 'pm_card_visa', { deliver: false });
 const e12 = await sessionEvent(x12.order, { id: 'cs_test_none_' + rid(8), status: 'complete', payment_status: 'paid', payment_intent: p12.payment_intent, metadata: { kind: 'game', order_id: 'ord_none', project_id: 'p_none', user_id: b12.id } });
-const w12 = (await t('POST', 'event', e12)).json; await sleep(2500);
-const s12 = (await sql('SELECT processed_at, error, attempts FROM stripe_events WHERE id = ?', [e12.id]))[0];
+const w12 = (await t('POST', 'event', e12)).json;
+const s12 = (await waitFor(async () => { const r = (await sql('SELECT processed_at, error, attempts FROM stripe_events WHERE id = ?', [e12.id]))[0]; return r?.processed_at || r?.error ? r : null; }, 20000, 1000)) || (await sql('SELECT processed_at, error, attempts FROM stripe_events WHERE id = ?', [e12.id]))[0];
 const r12 = await refundsOf(p12.payment_intent, ACCT);
 check(S, 'A12 a paid session for an unknown game is processed without an error, records nothing and is refunded once on the connected account',
   w12.status === 200 && !!s12?.processed_at && !s12.error && (await sql("SELECT COUNT(*) AS n FROM purchases WHERE project_id = 'p_none'"))[0].n === 0 && r12.length === 1 && r12[0].amount === x12.order.amount_cents,
