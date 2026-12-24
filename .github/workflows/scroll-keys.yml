@@ -4,9 +4,6 @@ name: scroll-keys
 on:
   pull_request:
     paths: ['web/public/sdk/**', 'tests/scroll-keys-browser.mjs', '.github/workflows/scroll-keys.yml']
-  push:
-    branches: [main]
-    paths: ['web/public/sdk/**', 'tests/scroll-keys-browser.mjs', '.github/workflows/scroll-keys.yml']
   workflow_dispatch:
 permissions:
   contents: read

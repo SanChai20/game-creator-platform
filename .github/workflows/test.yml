@@ -1,11 +1,12 @@
-# Every pull request and every push to main: the build, the type check, every test that needs only Node (npm test, in
-# four parts side by side) and the tests that need a browser. Make "tests" a required check of main in the repository's
-# settings to stop a merge that breaks one.
+# Every pull request, every non-main push, and manual workflow_dispatch: the build, the type check, every test that
+# needs only Node (npm test, in four parts side by side) and the tests that need a browser. Pushes to main are built,
+# tested, and deployed by Cloudflare Workers Builds (docs/ci-workers-builds.md). Make "tests" a required check of main
+# in the repository's settings to stop a merge that breaks one.
 name: test
 on:
   pull_request:
   push:
-    branches: [main]
+    branches-ignore: [main]
   workflow_dispatch:
 permissions:
   contents: read
