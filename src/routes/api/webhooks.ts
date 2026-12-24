@@ -8,14 +8,24 @@ import { wiseBalanceUpdate } from '../../cash';
 import { processWiseEvent, storeWiseEvent } from '../../payouts';
 import { refreshCheck, webhookSession } from '../../identity';
 import { recordEvent, taxbanditsMode, webhookValid } from '../../taxbandits';
-import { sha256 } from '../../util';
+import { readCapped, sha256 } from '../../util';
 import { inboxStripeEvent, processStripeEvent, retryStripeEvents } from '../../services/orders';
 import { createRouter } from './shared';
 
 export { processStripeEvent, retryStripeEvents };
 
+export const MAX_WEBHOOK_BYTES = 1024 * 1024;
+const dec = new TextDecoder();
+
+async function readWebhookText(c: Ctx): Promise<string | null> {
+  const raw = await readCapped(c.req.raw, MAX_WEBHOOK_BYTES);
+  return raw ? dec.decode(raw) : null;
+}
+
 async function handleStripeWebhook(c: Ctx) {
-  const { event } = await verifyWebhook(c.env, await c.req.text(), c.req.header('stripe-signature') || null);
+  const body = await readWebhookText(c);
+  if (body === null) return c.json({ error: 'Webhook payload too large.', code: 'too_large' }, 413);
+  const { event } = await verifyWebhook(c.env, body, c.req.header('stripe-signature') || null);
   if (!eventMatchesKey(c.env, event)) return c.json({ received: true, ignored: 'mode' });
   if (event.account) return c.json({ received: true, ignored: 'account' });
   if (!(await inboxStripeEvent(c.env, event))) return c.json({ received: true, duplicate: true });
@@ -31,7 +41,8 @@ async function handleStripeWebhook(c: Ctx) {
 }
 
 async function handleWiseWebhook(c: Ctx) {
-  const body = await c.req.text();
+  const body = await readWebhookText(c);
+  if (body === null) return c.json({ error: 'Webhook payload too large.', code: 'too_large' }, 413);
   if (!(await verifyWiseSignature(c.env.WISE_WEBHOOK_PUBLIC_KEY || '', body, c.req.header('x-signature-sha256') || null))) {
     return c.json({ error: 'bad signature' }, 400);
   }
@@ -83,7 +94,8 @@ async function handleWiseWebhook(c: Ctx) {
 
 async function handleDiditWebhook(c: Ctx) {
   if (!c.env.DIDIT_WEBHOOK_SECRET) return c.json({ error: 'webhook not configured' }, 503);
-  const raw = await c.req.text();
+  const raw = await readWebhookText(c);
+  if (raw === null) return c.json({ error: 'Webhook payload too large.', code: 'too_large' }, 413);
   const r = await webhookSession(c.env, raw, {
     signature: c.req.header('x-signature') || null,
     timestamp: c.req.header('x-timestamp') || null,
@@ -103,10 +115,12 @@ async function handleDiditWebhook(c: Ctx) {
 
 async function handleTaxBanditsWebhook(c: Ctx) {
   if (!taxbanditsMode(c.env)) return c.json({ error: 'not configured' }, 404);
+  const body = await readWebhookText(c);
+  if (body === null) return c.json({ error: 'Webhook payload too large.', code: 'too_large' }, 413);
   if (!(await webhookValid(c.env, c.req.header('signature') || null, c.req.header('timestamp') || null))) {
     return c.json({ error: 'bad signature' }, 401);
   }
-  const r = await recordEvent(c.env, await c.req.text(), fetch, (p) => {
+  const r = await recordEvent(c.env, body, fetch, (p) => {
     try {
       c.executionCtx.waitUntil(p);
     } catch {
