@@ -5,6 +5,7 @@ import { ago, dateTime, gbp, num, t } from '../lib';
 import { Badge, Button, Icon, Stat, StatusBadge, Table } from '../ui';
 import { ProjectIdentity } from './ProjectIdentity';
 import { AccessBadge, accessSummary, seesLine, type AccessView } from './TeamAccess';
+import { versionNumber } from '../ux-helpers';
 
 export function MemberOverview({ id, data }: { id: string; data: any }) {
   const p = data.project, access: AccessView = data.access;
@@ -45,14 +46,17 @@ export function MemberOverview({ id, data }: { id: string; data: any }) {
           {data.versions.length ? (
             <Table dense className="hc-table-cards">
               <thead><tr><th>{t('Version', '版本')}</th><th>{t('Status', '状态')}</th><th>{t('Note', '说明')}</th><th className="n">{t('Created', '创建时间')}</th></tr></thead>
-              <tbody>{data.versions.map((v: any) => (
-                <tr key={v.version}>
-                  <td>v{v.version}{p.live_version === v.version && <> <Badge tone="good">{t('Live', '线上')}</Badge></>}</td>
-                  <td>{v.status}</td>
+              <tbody>{data.versions.map((v: any, idx: number) => {
+                const ver = versionNumber(v);
+                return (
+                <tr key={ver ?? idx}>
+                  <td>{ver !== null ? `v${ver}` : 'v—'}{ver !== null && p.live_version === ver && <> <Badge tone="good">{t('Live', '线上')}</Badge></>}</td>
+                  <td><StatusBadge status={v.status} /></td>
                   <td className="clip">{v.note || ''}</td>
                   <td className="n" title={dateTime(v.created_at)}>{ago(v.created_at)}</td>
                 </tr>
-              ))}</tbody>
+                );
+              })}</tbody>
             </Table>
           ) : <p className="hc-mute">{t('No versions yet.', '还没有版本。')}</p>}
         </section>

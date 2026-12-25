@@ -486,7 +486,7 @@ export function QueueBand({ pool }: { pool: GameCard[] }) {
       <div className="copy">
         <span className="hc-badge hc-badge--solid" style={{ width: 'max-content' }}>{t('Discovery queue', '探索队列')}</span>
         <h2 className="hc-display">{t('Find something unexpected', '一次一款，发现新惊喜')}</h2>
-        <p style={{ fontSize: 'var(--fs-lg)', maxWidth: '40ch', opacity: 0.88 }}>
+        <p style={{ fontSize: 'var(--fs-lg)', maxWidth: '40ch' }}>
           {left.length
             ? t('{n} games you haven\'t opened yet. Skip what you do not fancy.', '还有 {n} 款你没打开过的游戏，不喜欢就跳过。', { n: left.length })
             : t('You have seen every pick. New ones arrive daily.', '推荐已全部看完，每天都有新游戏。')}

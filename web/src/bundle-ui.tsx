@@ -130,7 +130,8 @@ export function BundlesCard({ id, paid }: { id: string; paid: boolean }) {
   const [form, setForm] = useState<{ edit: string | null; title: string; description: string; pct: string; games: string[] } | null>(null);
   if (!paid) return null;
   if (!data) return <BundlesCardSkeleton />;
-  const here = data.bundles.filter((b) => b.games.some((g) => g.id === id));
+  const games = data.games || [];
+  const here = (data.bundles || []).filter((b) => b.games.some((g) => g.id === id));
   const save = () => form && act('bundle', async () => {
     const body = { title: form.title, description: form.description, percent_off: Number(form.pct), games: form.games };
     if (form.edit) await api(`/console/bundles/${form.edit}`, { method: 'PUT', body }); else await api('/console/bundles', { body });
@@ -145,7 +146,7 @@ export function BundlesCard({ id, paid }: { id: string; paid: boolean }) {
       <header>
         <h3>{t('Bundles', '合集')}</h3>
         <span className="hc-spacer" />
-        {!form && data.games.length >= 2 && (
+        {!form && games.length >= 2 && (
           <Button size="sm" variant="primary" onClick={() => setForm({ edit: null, title: '', description: '', pct: '20', games: [id] })}>
             {t('New bundle', '新建合集')}
           </Button>
@@ -171,7 +172,7 @@ export function BundlesCard({ id, paid }: { id: string; paid: boolean }) {
         </div>
       )}
 
-      {!form && data.games.length < 2 && (
+      {!form && games.length < 2 && (
         <p className="hc-small">{t('A bundle needs at least 2 of your paid games.', '合集至少需要 2 款你的付费游戏。')}</p>
       )}
 
@@ -185,7 +186,7 @@ export function BundlesCard({ id, paid }: { id: string; paid: boolean }) {
           </div>
           <Label help={t('Tick 2 to 10 of your paid games. Each one shows the bundle on its page.', '勾选 2 到 10 款你的付费游戏。每款游戏的页面上都会显示这个合集。')}><span className="hc-small">{t('Games in the bundle', '合集中的游戏')}</span></Label>
           <div className="hc-col" style={{ gap: 8 }}>
-            {data.games.map((g) => (
+            {games.map((g) => (
               <label key={g.id} className="hc-row hc-small" style={{ cursor: 'pointer' }}>
                 <input className="hc-check" type="checkbox" checked={form.games.includes(g.id)} onChange={() => toggle(g.id)} />
                 <span className="clip" style={{ flex: 1 }}>{g.title}</span>

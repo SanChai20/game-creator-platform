@@ -193,8 +193,8 @@ function OwnerConsole() {
           )}
         </header>
 
-        {proj.error && !proj.data && <Fail error={proj.error} retry={proj.reload} />}
-        {((proj.loading && !proj.data) || proj.stale) && <ProjectCardsSkeleton n={proj.stale && projects.length ? projects.length : lastProjectCount} />}
+        {proj.error && (!proj.data || proj.stale) && <Fail error={proj.error} retry={proj.reload} />}
+        {!proj.error && ((proj.loading && !proj.data) || proj.stale) && <ProjectCardsSkeleton n={proj.stale && projects.length ? projects.length : lastProjectCount} />}
 
         {proj.data && !proj.stale && totalOwned > 0 && !projects.length && (
           <div className="ap-panel"><p className="hc-mute">{t('No game matches that.', '没有符合条件的游戏。')}</p></div>

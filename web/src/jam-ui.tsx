@@ -2,6 +2,7 @@
 import { JAM_TEXT as JAM_LIMITS } from '../../src/public-text.js';
 import { useEffect, useState, type CSSProperties } from 'react';
 import { api, date, dateTime, Fail, GameTile, gbp, getLang, LANGS, Link, locale, loginUrl, navigate, num, t, useAct, useApp, useData, useLang, type GameCard } from './lib';
+import { ask } from './ask';
 import { Badge, Button, Card, EmptyState, Field, Icon, Input, Label, Modal, Notice, Segmented, Select, Switch, Textarea, keyStyle, setDocumentKeyColor, wordFit } from './ui';
 import { siteUrl } from './site';
 import { JamBadgePills, JamBadgesList, localizedLabel, prizeKindLabel, rankRangeLabel, trackLabel, type FrozenSnapshotRow, type JamBadge, type JamPass, type JamPrize, type WarmUpState } from './jam-badges';
@@ -97,7 +98,7 @@ function JamPosterCard({ j }: { j: Jam }) {
           <h3 style={{ fontSize: 'clamp(28px, 3vw, 42px)' }}>{j.title}</h3>
           <span className="round" aria-hidden="true"><Icon kind="arrow" /></span>
         </span>
-        <span style={{ opacity: 0.85, fontSize: 14, fontWeight: 600 }}>
+        <span style={{ fontSize: 14, fontWeight: 600, color: '#fff' }}>
           {j.theme ? `${t('Theme: {theme}', '主题：{theme}', { theme: j.theme })} · ` : ''}
           {t('Hosted by {name}', '主办：{name}', { name: j.host.name })} · {j.entries === 1 ? t('1 entry', '1 个参赛作品') : t('{n} entries', '{n} 个参赛作品', { n: num(j.entries || 0) })}
         </span>
@@ -279,7 +280,7 @@ export function JamsPage() {
               {!!lead.region?.length && <Badge style={{ background: 'rgb(0 0 0 / .16)', color: 'inherit' }}>{regionLabel(lead.region)}</Badge>}
             </span>
             <h1 className="hc-display" title={lead.title} style={wordFit(lead.title)}>{lead.title}</h1>
-            <p style={{ fontSize: 'var(--fs-lg)', maxWidth: '42ch', opacity: 0.9 }}>
+            <p style={{ fontSize: 'var(--fs-lg)', maxWidth: '42ch' }}>
               {lead.theme ? `${t('Theme: {theme}', '主题：{theme}', { theme: lead.theme })} · ` : ''}
               {lead.description || t('Make a game on a theme in a few days, or find new games together for a festival.', '在几天内围绕主题制作游戏，或在游戏节一起发现新游戏。')}
             </p>
@@ -352,9 +353,9 @@ function VoteBox({ slug, e, criteria, label: critLabel, onDone }: { slug: string
     onDone();
   }, t('Vote saved.', '投票已保存。'));
   return (
-    <div className="hc-surface hc-col" style={{ gap: 10, padding: 16 }}>
+    <div className="hc-surface hc-col pl-votebox" style={{ gap: 10, padding: 16 }}>
       {criteria.map((c) => (
-        <div key={c} className="hc-row" style={{ justifyContent: 'space-between' }}>
+        <div key={c} className="hc-row pl-vote-row" style={{ justifyContent: 'space-between' }}>
           <span className="hc-small" style={{ fontWeight: 650 }}>{critLabel(c)}</span>
           <span className="pl-star-pick" role="radiogroup" aria-label={critLabel(c)}>
             {[1, 2, 3, 4, 5].map((n) => (
@@ -762,7 +763,18 @@ export function JamPage({ slug }: { slug: string }) {
   const ks = keyStyle(j.slug);
   const leadCover = data.entries.find((e) => e.game.cover)?.game.cover;
   const leave = (pid: string) => act('leave', async () => { await api(`/jams/${slug}/entries/${pid}`, { method: 'DELETE' }); await reload(); }, t('Entry withdrawn.', '已撤回参赛。'));
-  const cancel = () => act('cancel', async () => { await api(`/jams/${slug}`, { method: 'DELETE' }); await reload(); }, t('The event is cancelled.', '活动已取消。'));
+  const cancel = async () => {
+    const ok = await ask({
+      title: t('Cancel "{title}"?', '取消活动“{title}”吗？', { title: j.title }),
+      body: t('This cannot be undone. Entries and voting stop, and the event cannot be restored.', '此操作无法撤销。参赛作品和投票都将停止，且活动无法恢复。'),
+      confirm: t('Cancel event', '取消活动'),
+      danger: true,
+      typed: j.title,
+      typedLabel: t('Type the event name ({title}) to confirm', '输入活动名称（{title}）以确认', { title: j.title }),
+    });
+    if (!ok) return;
+    void act('cancel', async () => { await api(`/jams/${slug}`, { method: 'DELETE' }); await reload(); }, t('The event is cancelled.', '活动已取消。'));
+  };
   const snapById = new Map((data.frozen_snapshot || []).map((r) => [r.project_id, r]));
   const badgesByProject = new Map<string, JamBadge[]>();
   const playerAwards: JamBadge[] = [];
@@ -790,7 +802,7 @@ export function JamPage({ slug }: { slug: string }) {
             {!!j.region?.length && <Badge style={{ background: 'rgb(0 0 0 / .16)', color: 'inherit' }}>{regionLabel(j.region)}</Badge>}
           </span>
           <h1 className="hc-display" title={j.title} style={wordFit(j.title)}>{j.title}</h1>
-          <p style={{ fontSize: 'var(--fs-lg)', maxWidth: '42ch', opacity: 0.9 }}>
+          <p style={{ fontSize: 'var(--fs-lg)', maxWidth: '42ch' }}>
             {t('Hosted by {name}', '主办：{name}', { name: j.host.name })}
             {j.kind === 'jam' ? ` · ${t('Theme', '主题')}: ${j.theme ?? t('Revealed when the jam starts', '活动开始时公布')}` : ''}
           </p>
@@ -875,7 +887,7 @@ export function JamPage({ slug }: { slug: string }) {
       <section className="pl-sec">
         <SectionHead title={resultsFrozen ? t('Results', '结果') : t('Entries', '参赛作品')} note={data.entries.length === 1 ? t('1 entry', '1 个参赛作品') : t('{n} entries', '{n} 个参赛作品', { n: num(data.entries.length) })} />
         {!data.entries.length ? <p className="hc-mute">{t('No entries yet.', '还没有参赛作品。')}</p> : (
-          <div className="pl-grid">
+          <div className={j.phase === 'voting' ? 'pl-grid pl-jam-entries is-voting' : 'pl-grid pl-jam-entries'}>
             {data.entries.map((e) => {
               const snap = resultsFrozen ? snapById.get(e.game.id) : undefined;
               const entryRank = resultsFrozen ? (e.rank ?? snap?.rank ?? null) : null;
@@ -962,7 +974,7 @@ export function JamShelf() {
           {j.featured && j.allow_free_entry && <Badge style={{ background: 'rgb(0 0 0 / .16)', color: 'inherit' }}>{t('Free entry pass', '免费参赛通行证')}</Badge>}
         </span>
         <h2 className="hc-display">{j.title}</h2>
-        <p style={{ fontSize: 'var(--fs-lg)', maxWidth: '40ch', opacity: 0.9 }}>
+        <p style={{ fontSize: 'var(--fs-lg)', maxWidth: '40ch' }}>
           {j.kind === 'jam'
             ? (j.theme ? t('Game jam · theme: {theme}', '游戏创作节 · 主题：{theme}', { theme: j.theme }) : j.phase === 'upcoming' ? t('Official game jam · theme revealed at start', '官方游戏创作节 · 开赛揭晓主题') : t('Game jam', '游戏创作节'))
             : t('Festival · until {date}', '游戏节 · 至 {date}', { date: date(j.ends_at) })}

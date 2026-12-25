@@ -54,12 +54,15 @@ export function ContinueCard({ g: raw, onHide }: { g: ContinueGame; onHide?: (sl
   );
 }
 
-export function useHide(setGames: (f: (l: ContinueGame[]) => ContinueGame[]) => void) {
+export function useHide(setGames: (f: (l: ContinueGame[]) => ContinueGame[]) => void, onDone?: () => void | Promise<void>) {
   const { act } = useAct();
   return useCallback((slug: string) => {
     setGames((l) => l.filter((g) => g.slug !== slug));
-    void act('hide' + slug, () => api(`/me/continue/${encodeURIComponent(slug)}`, { method: 'DELETE' }), t('Removed. It comes back when you play it again.', '已移除，再次游玩后会重新出现。'));
-  }, [act, setGames]);
+    void act('hide' + slug, async () => {
+      await api(`/me/continue/${encodeURIComponent(slug)}`, { method: 'DELETE' });
+      await onDone?.();
+    }, t('Removed. It comes back when you play it again.', '已移除，再次游玩后会重新出现。'));
+  }, [act, setGames, onDone]);
 }
 
 /** The store front's Continue section (.pl-continue: large main cover left + 2 side rows right). */
