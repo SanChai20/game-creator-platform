@@ -141,6 +141,8 @@ async function purgeSandboxState(
     await safeDel('DELETE FROM game_workers WHERE project_id = ?', pid);
     await safeDel('DELETE FROM feedback WHERE project_id = ?', pid);
     await safeDel('DELETE FROM reviews WHERE project_id = ?', pid);
+    await safeDel('DELETE FROM copyright_log WHERE project_id = ?', pid);
+    await safeDel('DELETE FROM copyright_notices WHERE project_id = ?', pid);
     await safeDel('DELETE FROM projects WHERE id = ?', pid);
   }
 
@@ -167,6 +169,9 @@ async function purgeSandboxState(
     await safeDel('DELETE FROM orders WHERE user_id = ?', uid);
     await safeDel('DELETE FROM plays WHERE user_id = ?', uid);
     await safeDel('DELETE FROM account_signins WHERE user_id = ?', uid);
+    await safeDel('DELETE FROM assistant_sessions WHERE user_id = ?', uid);
+    await safeDel('DELETE FROM copyright_log WHERE notice_id IN (SELECT id FROM copyright_notices WHERE user_id = ? OR owner_id = ?)', uid, uid);
+    await safeDel('DELETE FROM copyright_notices WHERE user_id = ? OR owner_id = ?', uid, uid);
     await safeDel('DELETE FROM paytest_sessions WHERE user_id = ?', uid);
     await safeDel('DELETE FROM paytest_users WHERE id = ?', uid);
     await safeDel('DELETE FROM users WHERE id = ?', uid);
@@ -176,6 +181,8 @@ async function purgeSandboxState(
     await safeDel('DELETE FROM signup_links WHERE LOWER(email) = ?', email);
     await safeDel('DELETE FROM email_codes WHERE LOWER(email) = ?', email);
     await safeDel('DELETE FROM email_outbox WHERE LOWER(recipient) = ?', email);
+    await safeDel('DELETE FROM copyright_log WHERE notice_id IN (SELECT id FROM copyright_notices WHERE LOWER(email) = ?)', email);
+    await safeDel('DELETE FROM copyright_notices WHERE LOWER(email) = ?', email);
     await safeDel('DELETE FROM rate_limits WHERE k LIKE ?', `%${email}%`);
   }
   if (prefix) {
@@ -183,7 +190,8 @@ async function purgeSandboxState(
     await safeDel("DELETE FROM signup_links WHERE email LIKE ?1 ESCAPE '\\'", lp);
     await safeDel("DELETE FROM email_codes WHERE email LIKE ?1 ESCAPE '\\'", lp);
     await safeDel("DELETE FROM email_outbox WHERE recipient LIKE ?1 ESCAPE '\\'", lp);
-    await safeDel("DELETE FROM copyright_notices WHERE claimant_email LIKE ?1 ESCAPE '\\' OR work_description LIKE ?1 ESCAPE '\\'", lp);
+    await safeDel("DELETE FROM copyright_log WHERE notice_id IN (SELECT id FROM copyright_notices WHERE email LIKE ?1 ESCAPE '\\' OR work LIKE ?1 ESCAPE '\\' OR name LIKE ?1 ESCAPE '\\')", lp);
+    await safeDel("DELETE FROM copyright_notices WHERE email LIKE ?1 ESCAPE '\\' OR work LIKE ?1 ESCAPE '\\' OR name LIKE ?1 ESCAPE '\\'", lp);
   }
 
   const clearedFaults = opts.clear_faults === false ? 0 : await clearSandboxFaults(env);

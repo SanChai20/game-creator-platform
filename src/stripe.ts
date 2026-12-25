@@ -105,9 +105,6 @@ export async function verifyWebhook(env: Env, payload: string, header: string | 
   const expect = await hmacHex(secret, `${t}.${payload}`);
   if (sigs.some((s) => safeEqual(s, expect))) {
     const event = JSON.parse(payload);
-    if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
-      (await import('./sandbox/guards')).assertSandboxStripeEvent(event);
-    }
     return { event };
   }
   throw new AppError(400, 'Bad signature.');

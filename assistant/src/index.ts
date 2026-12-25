@@ -7,6 +7,7 @@ import { renderMissing } from './docs';
 import * as store from './store';
 import type { AEnv, Origins } from './env';
 import type { Role } from './reads';
+import type {} from '../../src/sandbox/stage';
 
 const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
 const err = (status: number, code: string, error: string) => json({ error, code }, status);
@@ -125,7 +126,16 @@ async function handle(req: Request, env: AEnv, ctx: ExecutionContext): Promise<R
 
 export default {
   async fetch(req: Request, env: AEnv, ctx: ExecutionContext): Promise<Response> {
-    try { return await handle(req, env, ctx); }
+    try {
+      if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+        const aiFault = (req.headers.get('x-hc-sbx-ai-fault') || '').trim();
+        if (aiFault && /^[a-z0-9_.:-]{1,64}$/i.test(aiFault)) {
+          const { runWithSandboxFaults } = await import('../../src/sandbox/faults');
+          return await runWithSandboxFaults(new Map([['ai', aiFault]]), () => handle(req, env, ctx));
+        }
+      }
+      return await handle(req, env, ctx);
+    }
     catch (e) { console.error('assistant failed', String((e as Error)?.stack || e).slice(0, 800)); return err(500, 'internal', 'Something went wrong on our side.'); }
   },
   /** Keeps the rendered pages in step with the site: a deploy or settings change is picked up within the hour. */

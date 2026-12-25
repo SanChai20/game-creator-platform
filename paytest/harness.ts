@@ -19,7 +19,7 @@ import { settlementRounds } from '../src/settlement';
 import { fillRefundFx, removalRefunds } from '../src/refunds';
 import { dailyRisk, runRiskQueue } from '../src/risk';
 import { totpAt, unbase32 } from '../src/two-factor';
-import { now, rid } from '../src/util';
+import { now, rid, safeEqual } from '../src/util';
 import { resolveSiteOrigins } from '../src/sites';
 import { CONSOLE_HTML } from './console';
 import { tbRoute } from './taxbandits';
@@ -469,10 +469,12 @@ export async function handlePaytestRequest(req: Request, rawEnv: Env, ctx: Ctx, 
   const origin = url.origin, p = url.pathname.replace(/^\/t\/?/, ''), m = req.method;
   const k = paytestKey(env);
   const cookieKey = (req.headers.get('cookie') || '').match(/(?:^|;\s*)paytest=([^;]+)/)?.[1] || '';
-  if (url.searchParams.get('key') && url.searchParams.get('key') === k) {
+  const queryKey = url.searchParams.get('key') || '';
+  if (queryKey && safeEqual(queryKey, k)) {
     return new Response(null, { status: 302, headers: { location: '/t/', 'set-cookie': `paytest=${k}; Path=/t; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000`, 'x-robots-tag': 'noindex, nofollow' } });
   }
-  if ((req.headers.get('x-paytest-key') || cookieKey) !== k) {
+  const headerKey = req.headers.get('x-paytest-key') || '';
+  if (!safeEqual(headerKey, k) && !safeEqual(cookieKey, k)) {
     return J({ error: 'The payments test harness needs its key (x-paytest-key, or /t/?key=...).' }, 401);
   }
   await ready(env);

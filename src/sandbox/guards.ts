@@ -89,16 +89,19 @@ export function sandboxConfigProblems(env: Partial<Env>): string[] {
   return problems;
 }
 
-/** Constant-time check for SANDBOX_CONTROL_TOKEN (Authorization: Bearer <tok> or X-Sandbox-Token: <tok>). */
+function safeTokenMatch(expected: string, candidate: string): boolean {
+  if (!candidate || candidate.length !== expected.length) return false;
+  let diff = 0;
+  for (let i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ candidate.charCodeAt(i);
+  return diff === 0;
+}
+
+/** Constant-time check for SANDBOX_CONTROL_TOKEN (`X-Sandbox-Token` OR `Authorization: Bearer`, evaluated independently). */
 export function hasSandboxControlAuth(req: Request, env: Pick<Env, 'SANDBOX_CONTROL_TOKEN'>): boolean {
   const expected = String(env.SANDBOX_CONTROL_TOKEN || '');
   if (expected.length < 16) return false;
   const auth = req.headers.get('authorization') || '';
   const bearer = /^Bearer\s+(.+)$/i.exec(auth)?.[1]?.trim() || '';
   const header = (req.headers.get('x-sandbox-token') || '').trim();
-  const got = bearer || header;
-  if (!got || got.length !== expected.length) return false;
-  let diff = 0;
-  for (let i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ got.charCodeAt(i);
-  return diff === 0;
+  return safeTokenMatch(expected, header) || safeTokenMatch(expected, bearer);
 }

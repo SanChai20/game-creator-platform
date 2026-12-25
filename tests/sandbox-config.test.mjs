@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { register } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import {
@@ -11,6 +12,10 @@ import {
   assertSandboxUrl,
   readJsoncFile,
 } from '../scripts/sandbox-guard.mjs';
+import { SANDBOX_SEED_SETTINGS } from '../scripts/sandbox-seed.mjs';
+
+register('./ts-hook.mjs', import.meta.url);
+const { SETTING_DEFS } = await import('../src/settings.ts');
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const prodPlatform = readJsoncFile(join(root, 'wrangler.jsonc'));
@@ -169,4 +174,35 @@ test('package.json scripts, CI workflow dry-run + DCE gate, and paytest migratio
   assert.match(payRun, /REFUSED/);
   assert.match(payDeploy, /wrangler\.sandbox\.jsonc/);
   assert.match(payDeploy, /gcp-sandbox-db/);
+});
+
+test('sandbox-seed.mjs seeds only valid SETTING_DEFS keys with well-typed values and required launch switches', () => {
+  const keys = Object.keys(SANDBOX_SEED_SETTINGS);
+  assert.ok(keys.length >= 15);
+  for (const [k, raw] of Object.entries(SANDBOX_SEED_SETTINGS)) {
+    const def = SETTING_DEFS[k];
+    assert.ok(def, `sandbox-seed.mjs contains unknown setting key: ${k}`);
+    const parsed = JSON.parse(raw);
+    if (def.type === 'bool') assert.equal(typeof parsed, 'boolean', `${k} must be JSON boolean`);
+    else if (def.type === 'int' || def.type === 'cents' || def.type === 'number') assert.equal(typeof parsed, 'number', `${k} must be JSON number`);
+    else if (def.type === 'text') assert.equal(typeof parsed, 'string', `${k} must be JSON string`);
+  }
+  for (const required of [
+    'content_ai_daily',
+    'dup_ai_daily',
+    'open_impl_ai_daily',
+    'assistant_daily_messages',
+    'player_assistant_daily_messages',
+    'party_voice_enabled',
+    'gbp_prices_confirmed',
+    'min_paid_price_cents',
+    'payout_reserve_floor_set',
+    'payout_reserve_floor_cents',
+    'new_creator_reserve_set',
+    'new_creator_reserve_percent',
+  ]) {
+    assert.ok(Object.hasOwn(SANDBOX_SEED_SETTINGS, required), `sandbox-seed.mjs missing required setting: ${required}`);
+  }
+  assert.equal(Object.hasOwn(SANDBOX_SEED_SETTINGS, 'voice_enabled'), false);
+  assert.equal(Object.hasOwn(SANDBOX_SEED_SETTINGS, 'ai_daily_budget'), false);
 });

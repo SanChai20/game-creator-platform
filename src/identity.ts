@@ -480,7 +480,11 @@ export async function drainBlocklistRetries(env: Env, max = 20): Promise<number>
  * A Didit webhook delivery. Signed deliveries are checked against DIDIT_WEBHOOK_SECRET (X-Signature: HMAC-SHA256 of the
  * raw body, and X-Timestamp within 5 minutes). Fails closed when DIDIT_WEBHOOK_SECRET is missing.
  */
-export async function webhookSession(env: Env, raw: string, headers: { signature?: string | null; timestamp?: string | null }): Promise<{ ok: boolean; session: string | null }> {
+export async function webhookSession(
+  env: Env,
+  raw: string,
+  headers: { signature?: string | null; timestamp?: string | null },
+): Promise<{ ok: boolean; session: string | null; ignored?: 'session' | 'environment' }> {
   if (!env.DIDIT_WEBHOOK_SECRET) {
     console.error(JSON.stringify({ event: 'didit_webhook_secret_missing' }));
     return { ok: false, session: null };
@@ -492,6 +496,13 @@ export async function webhookSession(env: Env, raw: string, headers: { signature
   let e: any;
   try { e = JSON.parse(raw || '{}'); } catch { return { ok: false, session: null }; }
   const sid = String(e?.session_id || '');
+  if (!sid) return { ok: true, session: null };
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    if ((await import('./sandbox/guards')).isLiveDiditDecision(e)) {
+      console.error(JSON.stringify({ event: 'sandbox_live_guard', vendor: 'didit_webhook', session: sid.slice(0, 64) }));
+      return { ok: true, session: null, ignored: 'environment' };
+    }
+  }
   if (!/^[0-9a-f-]{36}$/i.test(sid)) return { ok: true, session: null };
   const known = await env.DB.prepare('SELECT 1 FROM identity_checks WHERE session_id = ?').bind(sid).first();
   return { ok: true, session: known ? sid : null };

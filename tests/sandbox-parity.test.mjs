@@ -34,8 +34,10 @@ const { applyDecision } = await import('../src/identity.ts');
 const { tbCall } = await import('../src/taxbandits.ts');
 const { putSettings } = await import('../src/settings.ts');
 const { default: worker } = await import('../src/index.ts');
-const { sha256 } = await import('../src/util.ts');
-const { clearSandboxFaults, clearSandboxInbox, readSandboxInbox, setSandboxFault, runWithSandboxContext } = await import('../src/sandbox/faults.ts');
+const { default: assistantWorker } = await import('../assistant/src/index.ts');
+const { sha256, hmacHex } = await import('../src/util.ts');
+const { clearSandboxFaults, clearSandboxInbox, readSandboxInbox, setSandboxFault, runWithSandboxContext, parseSandboxRequestContext } = await import('../src/sandbox/faults.ts');
+const { hasSandboxControlAuth } = await import('../src/sandbox/guards.ts');
 const { sandboxProblem } = await import('../paytest/harness.ts');
 
 afterEach(() => {
@@ -113,6 +115,7 @@ function makeSandboxEnv(over = {}) {
     STRIPE_API_BASE: 'https://api.stripe.com',
     STRIPE_SECRET_KEY: 'sk_test_sandbox_dummy_key',
     STRIPE_WEBHOOK_SECRET: 'whsec_sandbox_dummy_secret',
+    DIDIT_WEBHOOK_SECRET: 'didit_whsec_sandbox_dummy_secret',
     WISE_API_BASE: 'https://api.wise-sandbox.com',
     WISE_API_TOKEN: 'wise_sbx_token',
     WISE_PROFILE_ID: '99999',
@@ -348,6 +351,16 @@ test('Control plane (/__sandbox/*) auth, health, faults, inbox, state cleanup, n
   env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_e2e_1', ?, 'E2E User', '', 'user', 'active', ?)").run(`${runPrefix}_u1@sandbox-e2e.invalid`, nowMs);
   env.DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('p_e2e_1', 'u_e2e_1', ?, 'E2E Game', 'draft', 0, ?, ?)").run(`${runPrefix}-game`, nowMs, nowMs);
   await env.FILES.put('projects/p_e2e_1/index.html', '<h1>hi</h1>');
+  const tState = Date.now();
+  env.DB.sql.prepare(
+    "INSERT INTO copyright_notices (id, kind, project_id, owner_id, user_id, name, address, phone, email, work, material, signature, created_at) VALUES ('cn_e2e_1', 'notice', 'p_e2e_1', 'u_e2e_1', 'u_e2e_1', 'Owner', '1 Main St', '+15550100', ?, ?, 'https://sandbox.hearthcade.com/g/p_e2e_1', 'Owner', ?)",
+  ).run(`${runPrefix}_dmca@sandbox-e2e.invalid`, `${runPrefix} work`, tState);
+  env.DB.sql.prepare(
+    "INSERT INTO copyright_log (notice_id, project_id, action, detail, actor, created_at) VALUES ('cn_e2e_1', 'p_e2e_1', 'received', '', 'sender', ?)",
+  ).run(tState);
+  env.DB.sql.prepare(
+    "INSERT INTO assistant_sessions (id, user_id, title, created_at, updated_at) VALUES ('as_0123456789abcdef01234567', 'u_e2e_1', 'Test chat', ?, ?)",
+  ).run(tState, tState);
 
   const preState = await (await worker.fetch(new Request(`https://sandbox.hearthcade.com/__sandbox/state?prefix=${runPrefix}`, { headers: auth }), env, CTX)).json();
   assert.equal(preState.users, 1);
@@ -358,16 +371,37 @@ test('Control plane (/__sandbox/*) auth, health, faults, inbox, state cleanup, n
   assert.equal(delState.deleted_users, 1);
   assert.equal(delState.deleted_projects, 1);
   assert.equal(env.FILES._objs.size, 0);
+  assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM copyright_notices').get().n, 0, 'copyright_notices cleaned up');
+  assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM copyright_log').get().n, 0, 'copyright_log cleaned up');
+  assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM assistant_sessions').get().n, 0, 'assistant_sessions cleaned up');
 
   const postState = await (await worker.fetch(new Request(`https://sandbox.hearthcade.com/__sandbox/state?prefix=${runPrefix}`, { headers: auth }), env, CTX)).json();
   assert.equal(postState.users, 0);
   assert.equal(postState.projects, 0);
 
-  // Migrated /t/* paytest guard & auth check
+  // Dual Authorization: Bearer <oauth> + X-Sandbox-Token: <control> still authenticates sandbox control & faults
+  const dualReq = new Request('https://sandbox.hearthcade.com/mcp', {
+    headers: {
+      authorization: 'Bearer oauth_access_token_not_control',
+      'x-sandbox-token': SBX_CONTROL_TOKEN,
+      'x-sandbox-fault': 'email:429',
+    },
+  });
+  assert.equal(hasSandboxControlAuth(dualReq, env), true, 'X-Sandbox-Token succeeds alongside non-matching OAuth Bearer');
+  const dualCtx = parseSandboxRequestContext(dualReq, env);
+  assert.equal(dualCtx?.faults.get('email'), '429');
+  assert.equal(dualCtx?.bypassRateLimit, true);
+  const badDualReq = new Request('https://sandbox.hearthcade.com/mcp', {
+    headers: { authorization: 'Bearer wrong', 'x-sandbox-token': 'also-wrong' },
+  });
+  assert.equal(hasSandboxControlAuth(badDualReq, env), false);
+
+  // Migrated /t/* paytest guard & constant-time auth check
   assert.equal(sandboxProblem(env), null, 'sandboxProblem must allow sandbox.hearthcade.com');
   assert.match(sandboxProblem({ ...env, PUBLIC_ORIGIN: 'https://hearthcade.com' }) || '', /production hosts/);
   assert.match(sandboxProblem({ ...env, STRIPE_SECRET_KEY: 'sk_live_xxx' }) || '', /not a Stripe test key/);
   assert.equal((await worker.fetch(new Request('https://sandbox.hearthcade.com/t/env'), env, CTX)).status, 401);
+  assert.equal((await worker.fetch(new Request('https://sandbox.hearthcade.com/t/env', { headers: { 'x-paytest-key': SBX_PAYTEST_KEY.slice(0, -1) + '0' } }), env, CTX)).status, 401);
   assert.equal((await worker.fetch(new Request('https://sandbox.hearthcade.com/t/state', { headers: { 'x-paytest-key': SBX_PAYTEST_KEY } }), env, CTX)).status, 200);
 });
 
@@ -379,21 +413,46 @@ test('Tier 1 fail-closed live guards refuse live Stripe, live Wise, live Didit, 
   await assert.rejects(() => stripe({ ...env, STRIPE_SECRET_KEY: 'sk_live_forbidden' }, 'GET', '/balance'), /Sandbox refuses live Stripe/);
   await assert.rejects(() => stripe({ ...env, STRIPE_SECRET_KEY: 'rk_live_forbidden' }, 'GET', '/balance'), /Sandbox refuses live Stripe/);
 
-  // Stripe webhook livemode=true rejected
+  // Stripe webhook livemode=true ignored with 200 { received: true, ignored: 'mode' } and 0 DB writes
   const ts = Math.floor(Date.now() / 1000);
   const livePayload = JSON.stringify({ id: 'evt_live', livemode: true, type: 'checkout.session.completed' });
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(env.STRIPE_WEBHOOK_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const sig = [...new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${ts}.${livePayload}`)))].map((b) => b.toString(16).padStart(2, '0')).join('');
-  await assert.rejects(() => verifyWebhook(env, livePayload, `t=${ts},v1=${sig}`), /Sandbox refuses live-mode Stripe/);
+  assert.equal((await verifyWebhook(env, livePayload, `t=${ts},v1=${sig}`)).event.livemode, true);
+  const stripeHookRes = await worker.fetch(new Request('https://sandbox.hearthcade.com/webhooks/stripe', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'stripe-signature': `t=${ts},v1=${sig}` },
+    body: livePayload,
+  }), env, CTX);
+  assert.equal(stripeHookRes.status, 200);
+  assert.deepEqual(await stripeHookRes.json(), { received: true, ignored: 'mode' });
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM stripe_events WHERE id = 'evt_live'").get().n, 0, 'livemode=true writes zero rows');
 
   // Wise refuses live api.wise.com
   assert.throws(() => wise({ ...env, WISE_API_BASE: 'https://api.wise.com' }), /Sandbox refuses non-sandbox Wise/);
 
-  // Didit refuses environment=live decision
+  // Didit refuses environment=live at BOTH applyDecision AND webhook edge (for both unknown & known session_id)
   const t = Date.now();
   env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_kyc', 'kyc@example.com', 'KYC', '', 'user', 'active', ?)").run(t);
-  env.DB.sql.prepare("INSERT INTO identity_checks (session_id, user_id, status, payee, created_at, updated_at) VALUES ('sid-live-1', 'u_kyc', 'started', 'GB|KYC', ?, ?)").run(t, t);
-  await assert.rejects(() => applyDecision(env, { session_id: 'sid-live-1', vendor_data: 'u_kyc', environment: 'live', status: 'Approved' }), /Sandbox refuses live Didit/);
+  const knownSid = '11111111-1111-4111-8111-111111111111';
+  const unknownSid = '22222222-2222-4222-8222-222222222222';
+  env.DB.sql.prepare("INSERT INTO identity_checks (session_id, user_id, status, payee, created_at, updated_at) VALUES (?, 'u_kyc', 'started', 'GB|KYC', ?, ?)").run(knownSid, t, t);
+  await assert.rejects(() => applyDecision(env, { session_id: knownSid, vendor_data: 'u_kyc', environment: 'live', status: 'Approved' }), /Sandbox refuses live Didit/);
+
+  const sendDiditWebhook = async (payloadObj) => {
+    const raw = JSON.stringify(payloadObj);
+    const dSig = await hmacHex(env.DIDIT_WEBHOOK_SECRET, raw);
+    const r = await worker.fetch(new Request('https://sandbox.hearthcade.com/webhooks/didit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-signature': dSig, 'x-timestamp': String(ts) },
+      body: raw,
+    }), env, CTX);
+    return { status: r.status, body: await r.json() };
+  };
+  assert.deepEqual(await sendDiditWebhook({}), { status: 200, body: { received: true, ignored: 'session' } });
+  assert.deepEqual(await sendDiditWebhook({ session_id: unknownSid, environment: 'sandbox' }), { status: 200, body: { received: true, ignored: 'session' } });
+  assert.deepEqual(await sendDiditWebhook({ session_id: unknownSid, environment: 'live' }), { status: 200, body: { received: true, ignored: 'environment' } });
+  assert.deepEqual(await sendDiditWebhook({ session_id: knownSid, environment: 'live' }), { status: 200, body: { received: true, ignored: 'environment' } });
 
   // TaxBandits refuses TAXBANDITS_ENV=live
   await assert.rejects(() => tbCall({ ...env, TAXBANDITS_ENV: 'live' }, 'GET', 'Business/Get'), /Sandbox refuses live TaxBandits/);
@@ -538,4 +597,72 @@ test('Tier 2 Email, Ads, Turnstile (+ rate-limit bypass), TURN, Sanctions, Push,
 
   await setSandboxFault(aiEnv, { vendor: 'ai', scenario: '3040', remaining: 1 });
   await assert.rejects(() => runAi(aiEnv, '@cf/meta/llama-3', { messages: [] }), /3040/);
+
+  // #13b End-to-end ASSISTANT service binding: forwards x-hc-sbx-ai-fault & runs ai:ok_mock / ai:3040 fast (<3s) with SSE event:done
+  await putSettings(env, { player_assistant_enabled: true, player_assistant_daily_messages: 10 });
+  let assistantRealAiCalls = 0;
+  const assistantPending = [];
+  const assistantCtx = { waitUntil: (p) => assistantPending.push(p), passThroughOnException() {} };
+  const assistantEnv = {
+    DB: env.DB,
+    FILES: env.FILES,
+    PLAY_ORIGIN: 'https://sandbox.hearthcade.com',
+    CREATOR_ORIGIN: 'https://creator-sandbox.hearthcade.com',
+    ASSISTANT_THINKING: 'off',
+    AI_GATEWAY_ID: 'hearthcade-sandbox',
+    PLATFORM: { fetch: (r) => worker.fetch(r, env, CTX) },
+    AI: { run: async () => { assistantRealAiCalls++; throw new Error('real AI must not be invoked when sandbox ai fault is active'); } },
+  };
+  const wiredEnv = {
+    ...env,
+    ASSISTANT: { fetch: (r) => assistantWorker.fetch(r, assistantEnv, assistantCtx) },
+  };
+  const createSess = await worker.fetch(new Request('https://sandbox.hearthcade.com/api/assistant/sessions', {
+    method: 'POST',
+    headers: { origin: 'https://sandbox.hearthcade.com', cookie: '__Host-gcp_session=turn_tok', 'x-sandbox-token': SBX_CONTROL_TOKEN },
+  }), wiredEnv, CTX);
+  assert.equal(createSess.status, 200);
+  const { session: aSess } = await createSess.json();
+  assert.ok(aSess?.id);
+
+  // ok_mock via X-Sandbox-Fault -> SSE delta + done, 0 real AI calls
+  const okRes = await worker.fetch(new Request(`https://sandbox.hearthcade.com/api/assistant/sessions/${aSess.id}/messages`, {
+    method: 'POST',
+    headers: {
+      origin: 'https://sandbox.hearthcade.com',
+      'content-type': 'application/json',
+      cookie: '__Host-gcp_session=turn_tok',
+      'x-sandbox-token': SBX_CONTROL_TOKEN,
+      'x-sandbox-fault': 'ai:ok_mock',
+    },
+    body: JSON.stringify({ text: 'Hello sandbox assistant' }),
+  }), wiredEnv, CTX);
+  assert.equal(okRes.status, 200);
+  const okSse = await okRes.text();
+  await Promise.allSettled(assistantPending.splice(0));
+  assert.match(okSse, /event: delta/, 'ai:ok_mock streams assistant delta');
+  assert.match(okSse, /event: done/, 'ai:ok_mock finishes with SSE done');
+  assert.equal(assistantRealAiCalls, 0, 'ai:ok_mock invokes 0 real Workers AI calls');
+
+  // 3040 via X-Sandbox-Fault -> fast fallback (<5s), SSE error + done, 0 real AI calls
+  const t3040 = Date.now();
+  const busyRes = await worker.fetch(new Request(`https://sandbox.hearthcade.com/api/assistant/sessions/${aSess.id}/messages`, {
+    method: 'POST',
+    headers: {
+      origin: 'https://sandbox.hearthcade.com',
+      'content-type': 'application/json',
+      cookie: '__Host-gcp_session=turn_tok',
+      'x-sandbox-token': SBX_CONTROL_TOKEN,
+      'x-sandbox-fault': 'ai:3040',
+    },
+    body: JSON.stringify({ text: 'Trigger 3040 capacity' }),
+  }), wiredEnv, CTX);
+  assert.equal(busyRes.status, 200);
+  const busySse = await busyRes.text();
+  await Promise.allSettled(assistantPending.splice(0));
+  const elapsed3040 = Date.now() - t3040;
+  assert.ok(elapsed3040 < 5000, `ai:3040 must finish fast (<5s), took ${elapsed3040}ms`);
+  assert.match(busySse, /event: error/, 'ai:3040 emits SSE error');
+  assert.match(busySse, /event: done/, 'ai:3040 still emits SSE done');
+  assert.equal(assistantRealAiCalls, 0, 'ai:3040 invokes 0 real Workers AI calls');
 });
