@@ -109,7 +109,7 @@ api.get('/media/*', async (c) => {
     'SELECT owner_id, status, cover_key, portrait_key, cover_video_key, listing_i18n, coming_soon_at, published_at, hidden_at, owners_only, copyright_hold, live_version FROM projects WHERE id = ?',
   )
     .bind(m[2])
-    .first<Project>();
+    .first<Project & { hidden_at?: number | null }>();
   if (!p) throw notFound();
 
   const motion = m[1] === 'covers' && /\.(mp4|webm|gif)$/.test(key);
@@ -162,6 +162,9 @@ api.get('/media/*', async (c) => {
       ? { offset: obj.range.offset ?? 0, length: obj.range.length ?? obj.size - (obj.range.offset ?? 0) }
       : null;
 
+  // SEO-1: omit x-robots-tag on public visible cover/screenshot media so crawlers & social cards can fetch it;
+  // keep noindex on private/unpublished or hidden-game media.
+  const indexableMedia = published && p.hidden_at == null;
   return new Response(obj.body, {
     status: part ? 206 : 200,
     headers: {
@@ -171,6 +174,7 @@ api.get('/media/*', async (c) => {
       'cache-control': published ? (motion ? 'public, max-age=3600' : 'public, max-age=86400, stale-while-revalidate=604800') : 'private, no-store',
       etag: obj.httpEtag,
       'x-content-type-options': 'nosniff',
+      ...(!indexableMedia ? { 'x-robots-tag': 'noindex, nofollow' } : {}),
       'content-security-policy': "default-src 'none'; sandbox",
       'cross-origin-resource-policy': published ? 'cross-origin' : 'same-origin',
     },

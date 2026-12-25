@@ -139,8 +139,13 @@ export async function translateDue(db, ai, t = Date.now(), limit = 5) {
 export async function translationsOf(db, ids) {
   const out = new Map();
   if (!ids.length) return out;
-  const rows = (await db.prepare(`SELECT * FROM jam_i18n WHERE status = 'ready' AND jam_id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all()).results;
-  for (const r of rows) { if (!out.has(r.jam_id)) out.set(r.jam_id, new Map()); out.get(r.jam_id).set(r.lang, r); }
+  const uniq = [...new Set(ids)];
+  const IN_CHUNK = 80;
+  for (let i = 0; i < uniq.length; i += IN_CHUNK) {
+    const part = uniq.slice(i, i + IN_CHUNK);
+    const rows = (await db.prepare(`SELECT * FROM jam_i18n WHERE status = 'ready' AND jam_id IN (${part.map(() => '?').join(',')})`).bind(...part).all()).results;
+    for (const r of rows) { if (!out.has(r.jam_id)) out.set(r.jam_id, new Map()); out.get(r.jam_id).set(r.lang, r); }
+  }
   return out;
 }
 

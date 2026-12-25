@@ -136,6 +136,8 @@ export function canonicalRedirect(env: Pick<Env, 'PUBLIC_ORIGIN' | 'CREATOR_ORIG
   const origins = resolveSiteOrigins(env, url);
   const cur = siteOfUrl(url, origins);
   if (cur !== 'other' && ((method !== 'GET' && method !== 'HEAD') || NON_PAGE_PATHS.test(url.pathname))) return null;
+  // Admin SPA paths (including /jams and /helpdesk, OPS-7) stay on the admin site instead of redirecting to Play.
+  if (cur === 'admin' && ADMIN_PATHS.test(url.pathname.replace(/\/+$/, '') || '/')) return null;
   const to = siteRedirectUrl(url, origins);
   if (!to || to === url.href) return null;
   return new Response(null, { status: 308, headers: { location: to, 'cache-control': 'no-store' } });
@@ -708,8 +710,9 @@ app.get('/manifest.webmanifest', (c) => {
 app.get('/robots.txt', (c) => {
   const site = c.get('site'), sites = c.get('sites');
   if (site === 'admin') return c.text(adminRobotsTxt(), 200, PUBLIC_TXT);
-  if (site === 'creator') return c.text(creatorRobotsTxt(sites.creator), 200, PUBLIC_TXT);
-  return c.text(robotsTxt(sites.play), 200, PUBLIC_TXT);
+  const body = site === 'creator' ? creatorRobotsTxt(sites.creator) : robotsTxt(sites.play);
+  // SEO-1: allow crawlers and social unfurlers to fetch public cover/screenshot media under /api/media/ while still disallowing /api.
+  return c.text(body.replace(/^Disallow: \/api$/m, 'Allow: /api/media/\nDisallow: /api'), 200, PUBLIC_TXT);
 });
 app.get('/sitemap.xml', async (c) => {
   const site = c.get('site'), sites = c.get('sites');
@@ -881,7 +884,7 @@ app.get('/sitemap.xml', async (c) => {
 });
 async function llmsBody(c: { env: Env; get: { (k: 'origin'): string; (k: 'sites'): SiteOrigins } }) {
   const s = await getSettings(c.env), games = await liveGames(c.env, 200), sites = c.get('sites');
-  const stats = await c.env.DB.prepare("SELECT COUNT(*) AS games, COUNT(DISTINCT owner_id) AS creators FROM projects WHERE status = 'live'").first<{ games: number; creators: number }>();
+  const stats = await c.env.DB.prepare("SELECT COUNT(*) AS games, COUNT(DISTINCT owner_id) AS creators FROM projects WHERE status = 'live' AND hidden_at IS NULL").first<{ games: number; creators: number }>();
   return llmsTxt({ brand: s.brand_name || 'HearthCade', origin: sites.play, creatorOrigin: sites.creator, games: stats?.games || 0, creators: stats?.creators || 0, licenseTermCents: s.license_term_cents, licenseTermDays: s.license_term_days, licenseLifetimeCents: s.license_lifetime_cents, feePercent: s.platform_fee_percent, feeOpenPercent: s.platform_fee_open_percent },
     games.filter((g) => !((g.age || 0) >= 18)).slice(0, 100).map((g) => ({ slug: g.slug, title: g.title, tagline: g.tagline, genre: genreOf(g.tags), price_cents: g.price_cents, author: g.author, plays: g.plays })));
 }
@@ -1091,7 +1094,7 @@ async function pageMeta(env: Env, sites: SiteOrigins, siteKind: Site, path: stri
 /** The addresses the web app has a page for (web/src/main.tsx Routes); anything else is a not-found page. */
 const PLAY_PATHS = /^\/(?:|browse|categories|queue|redeem|collections|clips|tv|jams|login|signup|verify|forgot|reset|account|library|purchases|gifts|create|creator-store|docs|download|license|team|console|device|legal|support|offline|authorize|playtest|clip|bundles|u|c|g|creator)(?:\/.*)?$/;
 const CREATOR_PATHS = /^\/(?:|console|create|creator-store|docs|team|license|workbench|settle|login|signup|verify|forgot|reset|account|device|offline)(?:\/.*)?$/;
-const ADMIN_PATHS = /^\/(?:|overview|settings|users|games|money|risk|reports|admin|claim-admin|login|forgot|reset|account|offline)(?:\/.*)?$/;
+const ADMIN_PATHS = /^\/(?:|overview|settings|users|games|jams|money|risk|reports|helpdesk|admin|claim-admin|login|forgot|reset|account|offline)(?:\/.*)?$/;
 const knownAppPath = (path: string, site: Site = 'play') =>
   site === 'creator' ? CREATOR_PATHS.test(path) : site === 'admin' ? ADMIN_PATHS.test(path) : PLAY_PATHS.test(path);
 const DYNAMIC_ENTITY_PATH = /^\/(?:g|creator|c|jams|collections|bundles|creator-store|docs\/guide)\//;
@@ -1210,8 +1213,12 @@ function isolated(res: Response): Response {
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
 }
 
+const PUBLIC_MEDIA_PATH = /^\/api(?:\/v1)?\/media\/(?:covers|shots)\//;
 /** Personal pages, sign-in, the API and MCP are never indexed, whatever answers them (src/seo.ts). */
 function unlisted(path: string, res: Response): Response {
+  // SEO-1: public cover and screenshot media stay indexable for social cards and search thumbnails;
+  // private/unpublished or hidden-game media sets its own x-robots-tag in src/routes/api/storage.ts.
+  if (PUBLIC_MEDIA_PATH.test(path) && (res.status === 200 || res.status === 206) && (res.headers.get('cache-control') || '').startsWith('public')) return res;
   if (!isNoindexPath(path) || res.status === 101 || res.headers.has('x-robots-tag')) return res;
   // set in place where the headers can be changed: a new Response would lose encodeBody "manual" (a precompressed game
   // file would be compressed a second time)

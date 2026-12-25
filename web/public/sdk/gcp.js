@@ -679,7 +679,11 @@
 
   // The offline copy is kept per game, environment and player, so two people who share a browser never see each other's saves.
   function lsKey(k) { return 'gcp:' + cfg.gameId + ':' + cfg.env + ':' + (cfg.player && cfg.player.id || 'anon') + ':' + k; }
-  var LS = { get: function (k) { try { var v = localStorage.getItem(lsKey(k)); return v == null ? null : JSON.parse(v); } catch (e) { return null; } }, set: function (k, v) { try { localStorage.setItem(lsKey(k), JSON.stringify(v)); } catch (e) { /* private mode */ } }, del: function (k) { try { localStorage.removeItem(lsKey(k)); } catch (e) { /* ignore */ } } };
+  function dirtyKey(k) { return lsKey(k) + ':__dirty'; }
+  var LS = { has: function (k) { try { return localStorage.getItem(lsKey(k)) != null; } catch (e) { return false; } }, get: function (k) { try { var v = localStorage.getItem(lsKey(k)); return v == null ? null : JSON.parse(v); } catch (e) { return null; } }, set: function (k, v) { try { localStorage.setItem(lsKey(k), JSON.stringify(v)); } catch (e) { /* private mode */ } }, del: function (k) { try { localStorage.removeItem(lsKey(k)); } catch (e) { /* ignore */ } } };
+  var LD = { get: function (k) { try { return localStorage.getItem(dirtyKey(k)); } catch (e) { return null; } }, set: function (k, op) { try { localStorage.setItem(dirtyKey(k), op + ':' + Date.now()); } catch (e) { /* private mode */ } }, del: function (k) { try { localStorage.removeItem(dirtyKey(k)); } catch (e) { /* ignore */ } } };
+  var saveGen = Object.create(null);
+  function bumpSaveGen(k) { return (saveGen[k] = (saveGen[k] || 0) + 1); }
   // YouTube Playables: saves are one cloud blob (ytgame.game.loadData / saveData, at most 3 MiB), loaded once at start
   // (YouTube refuses a save before the load) and written a second after the last change.
   var ytReady = Promise.resolve();
@@ -808,7 +812,7 @@
     /** Host only: store a snapshot that late joiners receive in their 'open' event (max 256 KB). */
     this.setState = function (data) { if (self.spectator) return; self.state = data; if (ws && ws.readyState === 1) ws.send(JSON.stringify({ t: 'state', d: data })); };
     this.leave = function () { closed = true; clearInterval(pingTimer); if (ws) ws.close(1000); };
-    function retry() { if (!closed && tries < 6) setTimeout(connect, Math.min(8000, 500 * Math.pow(2, tries++))); }
+    function retry() { if (!closed && tries < 6) setTimeout(connect, Math.round(Math.min(8000, 500 * Math.pow(2, tries++)) * (0.5 + Math.random()))); }
     // A spectator connects with a single-use watch ticket: the one it was launched with, or a fresh one for each try.
     function connect() {
       if (standalone) { setTimeout(function () { self.id = 'local'; self.hostId = 'local'; self.connected = true; emit('open', { id: 'local', host: true, peers: [], state: null }); }, 0); return; }
@@ -1007,7 +1011,7 @@
       ws.onclose = function (ev) {
         clearInterval(timer); clearInterval(pingTimer); seen.closes++;
         var final = closed || self.phase === 'ended' || ev.code === 1000 || ev.code === 4001 || ev.code === 4002 || ev.code === 4003 || ev.code === 4004 || ev.code === 4009 || ev.code === 4500;   // 4009: removed from the match
-        if (!final && tries < 5) { self.phase = self.phase === 'running' ? 'reconnecting' : self.phase; emit('reconnecting', tries + 1); setTimeout(connectMatch, Math.min(4000, 300 * Math.pow(2, tries++))); return; }
+        if (!final && tries < 5) { self.phase = self.phase === 'running' ? 'reconnecting' : self.phase; emit('reconnecting', tries + 1); setTimeout(connectMatch, Math.round(Math.min(4000, 300 * Math.pow(2, tries++)) * (0.5 + Math.random()))); return; }
         if (self.phase !== 'ended') {
           self.phase = 'closed';
           if (rejoin && !started && !closed) emit('none');   // the match ended meanwhile, or this place in it is gone
@@ -2312,11 +2316,42 @@
       if (r.score != null && isFinite(+r.score)) { S.outcome.scores++; S.outcome.score = +r.score; }
       if (YT && r.score != null) ytScore(r.score);
     },
-    /** Per-player cloud saves (JSON, 256 KB per key). Falls back to localStorage offline. */
+    /** Per-player cloud saves (JSON, 256 KB per key). Falls back to localStorage offline and reconciles unsynced offline edits on reconnect (FE-42). */
     save: {
-      get: function (key) { return api('save', { op: 'get', key: key }).then(function (r) { if (r.value != null) LS.set(key, r.value); return r.value; }).catch(function () { return ytReady.then(function () { return LS.get(key); }); }); },
-      set: function (key, value) { LS.set(key, value); return api('save', { op: 'set', key: key, value: value }).then(function () { return true; }).catch(function () { return !!YT; }); },
-      remove: function (key) { LS.del(key); return api('save', { op: 'delete', key: key }).then(function () { return true; }).catch(function () { return !!YT; }); },
+      get: function (key) {
+        if (!YT && !standalone) {
+          var dirty = LD.get(key);
+          if (dirty) {
+            if (dirty.indexOf('del:') === 0) {
+              var gd = bumpSaveGen(key);
+              return api('save', { op: 'delete', key: key }).then(function () { if (saveGen[key] === gd) LD.del(key); return null; }).catch(function () { return null; });
+            }
+            if (LS.has(key)) {
+              var localVal = LS.get(key), gs = bumpSaveGen(key);
+              return api('save', { op: 'set', key: key, value: localVal }).then(function () { if (saveGen[key] === gs) LD.del(key); return localVal; }).catch(function () { return localVal; });
+            }
+            LD.del(key);
+          }
+        }
+        var gg = saveGen[key] || 0;
+        return api('save', { op: 'get', key: key }).then(function (r) {
+          if ((saveGen[key] || 0) !== gg || (!YT && !standalone && LD.get(key))) return LS.get(key);
+          if (r.value != null) LS.set(key, r.value);
+          return r.value;
+        }).catch(function () { return ytReady.then(function () { return LS.get(key); }); });
+      },
+      set: function (key, value) {
+        var g = bumpSaveGen(key);
+        LS.set(key, value);
+        if (!YT && !standalone) LD.set(key, 'set');
+        return api('save', { op: 'set', key: key, value: value }).then(function () { if (saveGen[key] === g) LD.del(key); return true; }).catch(function () { return !!YT; });
+      },
+      remove: function (key) {
+        var g = bumpSaveGen(key);
+        LS.del(key);
+        if (!YT && !standalone) LD.set(key, 'del');
+        return api('save', { op: 'delete', key: key }).then(function () { if (saveGen[key] === g) LD.del(key); return true; }).catch(function () { return !!YT; });
+      },
     },
     /** Named numbers kept per player and game: add (default +1), max, min, set. Each resolves to the stored value, or null offline. */
     playerStats: {

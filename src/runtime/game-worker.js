@@ -26,25 +26,73 @@ const getUserMatch = () => (userMatchPromise ??= import('./server/match.js').the
 // The Content-Type of each logical extension: the same map as src/asset-path.js (tests/asset-path.mjs checks it), with
 // a charset on text. Kept here because this module runs on its own in a game's Worker.
 const TEXT_TYPE = (t) => t + '; charset=utf-8';
-function validExternalOrigin(o) {
+const MAX_DECLARED_ORIGINS = 16;
+function isPrivateHost(rawHost) {
+  const h = String(rawHost || '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (!h) return true;
+  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal') || h.endsWith('.home.arpa')) return true;
+  if (h.includes(':')) {
+    const v4m = h.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i);
+    if (v4m) return isPrivateHost(v4m[1]);
+    return true;
+  }
+  const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const a = Number(ipv4[1]), b = Number(ipv4[2]);
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+  return !h.includes('.');
+}
+
+function validExternalOrigin(o, env) {
   try {
     const u = new URL(String(o || '').trim());
-    return (u.protocol === 'https:' || u.protocol === 'wss:') ? u.origin : '';
+    if (u.protocol !== 'https:' && u.protocol !== 'wss:') return '';
+    if (u.username || u.password || (u.pathname && u.pathname !== '/') || u.search || u.hash) return '';
+    const host = u.hostname.toLowerCase().replace(/\.+$/, '');
+    if (isPrivateHost(host)) return '';
+    const platHosts = [];
+    for (const raw of [env && env.PLATFORM, ...String((env && env.FRAMERS) || '').split(/\s+/)]) {
+      if (!raw) continue;
+      try {
+        const ph = new URL(raw).hostname.toLowerCase().replace(/\.+$/, '');
+        if (ph) {
+          platHosts.push(ph);
+          const bare = ph.replace(/^(?:www|creator|admin)\./, '');
+          if (bare.includes('.')) platHosts.push(bare);
+          if (bare === 'hearthcade.com') platHosts.push('hearthcade.app');
+        }
+      } catch {}
+    }
+    for (const ph of platHosts) {
+      if (host === ph || host.endsWith('.' + ph)) return '';
+    }
+    return u.origin;
   } catch { return ''; }
 }
 
 function gameCsp(env) {
   let manifest = {};
   try { manifest = JSON.parse(env.MANIFEST || '{}'); } catch {}
-  const declared = [
+  const declared = [...new Set([
+    ...(Array.isArray(manifest.network?.connect) ? manifest.network.connect : []),
+    ...(Array.isArray(manifest.network?.origins) ? manifest.network.origins : []),
     ...(Array.isArray(manifest.externalOrigins) ? manifest.externalOrigins : []),
     ...(Array.isArray(manifest.connectOrigins) ? manifest.connectOrigins : []),
-    ...(Array.isArray(manifest.network?.origins) ? manifest.network.origins : []),
-  ].map(validExternalOrigin).filter(Boolean);
+  ].map((o) => validExternalOrigin(o, env)).filter(Boolean))].slice(0, MAX_DECLARED_ORIGINS);
   const platform = String(env.PLATFORM || '').trim();
   const wsPlatform = /^https?:\/\//i.test(platform) ? platform.replace(/^http/i, 'ws') : '';
   const connectSrc = [...new Set(["'self'", platform, wsPlatform, 'blob:', 'data:', ...declared].filter(Boolean))];
-  return `frame-ancestors 'self' ${framers(env).join(' ')}; form-action 'self'; connect-src ${connectSrc.join(' ')}`;
+  const httpsDeclared = declared.filter((o) => o.startsWith('https://'));
+  const mediaDirectives = httpsDeclared.length
+    ? `; img-src ${[...new Set(["'self'", platform, 'blob:', 'data:', ...httpsDeclared].filter(Boolean))].join(' ')}; media-src ${[...new Set(["'self'", platform, 'blob:', 'data:', ...httpsDeclared].filter(Boolean))].join(' ')}`
+    : '';
+  return `frame-ancestors 'self' ${framers(env).join(' ')}; form-action 'self'; connect-src ${connectSrc.join(' ')}${mediaDirectives}`;
 }
 
 const TYPES = {
@@ -858,8 +906,38 @@ async function matchRoute(request, env, url) {
 /** One server-run match. Plain Durable Object class (no imports), so the runtime stays loadable in Node for tests. */
 export class GameMatch {
   constructor(state, env) {
-    this.state = state; this.env = I.own(env); this.core = null; this.sockets = new Map(); this.timer = 0; this.checkTimer = 0;
+    this.state = state; this.env = I.own(env); this.core = null; this.coreInit = null; this.sockets = new Map(); this.timer = 0; this.checkTimer = 0;
     this.banned = new Map(); this.ended = false;   // banned: player -> the play session of theirs that ended
+  }
+
+  /** Single-flight cold-start initialization so concurrent first joins never construct duplicate MatchCore instances (RUN-3). */
+  async ensureCore(p) {
+    if (this.core) return { ok: true };
+    // A ticket for coming back (GCP.match.rejoin, signed by /api/rt/match-current) leads only into a match that is
+    // running here (or currently starting). It never starts a new match on its own.
+    if (!this.coreInit && p.rj) return { ok: false, code: 4004, reason: 'This match is over.' };
+    if (!this.coreInit) {
+      const init = async () => {
+        if (this.core) return;
+        const userMatch = await getUserMatch();
+        const def = normalizeDef(userMatch);
+        if (this.core) return;
+        this.core = new MatchCore(def, { id: p.m, roster: p.r, seed: p.seed, queue: p.q, options: p.o, minPlayers: p.min }, {
+          now: () => Date.now(),
+          send: (id, text) => { const ws = this.sockets.get(id); if (ws) try { ws.send(text); } catch { /* closing */ } },
+          close: (id, code, reason) => { const ws = this.sockets.get(id); if (ws) try { ws.close(code, reason); } catch { /* closed */ } },
+          report: (result) => this.report(result),
+          log: (msg) => console.log(I.stringify(I.nullObj({ match: p.m, log: msg }))),
+        });
+        this.sessions = new Map();
+      };
+      const run = typeof this.state?.blockConcurrencyWhile === 'function'
+        ? this.state.blockConcurrencyWhile(init)
+        : init();
+      this.coreInit = Promise.resolve(run).finally(() => { this.coreInit = null; });
+    }
+    try { await this.coreInit; } catch (e) { return { ok: false, code: 4500, reason: String(e && e.message || e) }; }
+    return this.core ? { ok: true } : { ok: false, code: 4004, reason: 'This match is over.' };
   }
 
   async fetch(request) {
@@ -870,23 +948,9 @@ export class GameMatch {
     // A play session that ended stays out. The same player with a new session (they opened the game again, and the
     // platform signed a ticket for that session after checking it: GCP.match.rejoin) is welcome back.
     if (this.banned.has(p.u)) { if (this.banned.get(p.u) === p.s || !p.rj) return this.refuse(4001, 'Your play session ended.'); this.banned.delete(p.u); }
-    if (!this.core) {
-      // A ticket for coming back (GCP.match.rejoin, signed by /api/rt/match-current) leads only into a match that is
-      // running here. It never starts one: should this object have lost the match (the Worker was deployed again), the
-      // match is over for whoever comes back.
-      if (p.rj) return this.refuse(4004, 'This match is over.');
-      const userMatch = await getUserMatch();
-      let def;
-      try { def = normalizeDef(userMatch); } catch (e) { return this.refuse(4500, String(e.message || e)); }
-      this.core = new MatchCore(def, { id: p.m, roster: p.r, seed: p.seed, queue: p.q, options: p.o, minPlayers: p.min }, {
-        now: () => Date.now(),
-        send: (id, text) => { const ws = this.sockets.get(id); if (ws) try { ws.send(text); } catch { /* closing */ } },
-        close: (id, code, reason) => { const ws = this.sockets.get(id); if (ws) try { ws.close(code, reason); } catch { /* closed */ } },
-        report: (result) => this.report(result),
-        log: (msg) => console.log(I.stringify(I.nullObj({ match: p.m, log: msg }))),
-      });
-      this.sessions = new Map();
-    } else if (this.core.id !== p.m) return this.refuse(4004, 'This match is over.');
+    const init = await this.ensureCore(p);
+    if (!init.ok) return this.refuse(init.code, init.reason);
+    if (this.ended || !this.core || this.core.id !== p.m) return this.refuse(4004, 'This match is over.');
     const pair = new WebSocketPair(), ws = pair[1];
     ws.accept();
     const old = this.sockets.get(p.u);
