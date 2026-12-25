@@ -43,7 +43,7 @@ test('detection finds features and input', () => {
   assert.deepEqual(r.devices, ['desktop', 'tablet', 'mobile']);
   assert.deepEqual(detect({ 'main.js': 'addEventListener("keydown", f)' }).devices, ['desktop', 'tablet', 'mobile'], 'every game plays on every device: the platform controls stand in for keys');
   const sab = detectRequirements({ texts: new Map([['main.js', 'if (typeof SharedArrayBuffer !== "undefined") {}']]), paths: ['main.js'] });
-  assert.equal(sab.warnings.length, 1);
+  assert.equal(sab.warnings.length, 0, 'no stale cross-origin isolated warning for SharedArrayBuffer checks (A099)');
   assert.ok(!sab.requirements.features.includes('wasm-threads'));
 });
 

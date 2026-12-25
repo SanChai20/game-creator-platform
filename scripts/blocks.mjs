@@ -26,12 +26,13 @@ const GROUPS = [
   { id: 'recipe', title: 'Recipes: seed + parameters as plain data, built on demand and cached', files: ['procgen/recipe.js'], from: '@gcp/procgen.js' },
 ];
 
-const clean = (doc) => doc.replace(/^\s*\/\*\*+/, '').replace(/\*+\/\s*$/, '').split('\n').map((l) => l.replace(/^\s*\* ?/, '').trimEnd()).join('\n').trim();
+const clean = (doc) => doc.replace(/\r\n?/g, '\n').replace(/^\s*\/\*\*+/, '').replace(/\*+\/\s*$/, '').split('\n').map((l) => l.replace(/^\s*\* ?/, '').trimEnd()).join('\n').trim();
 
-function parse(src) {
-  const out = [], re = /\/\*\*((?:(?!\*\/)[\s\S])*)\*\/[ \t]*\n[ \t]*export\s+(async\s+)?(function\*?|const|class|let)\s+([A-Za-z0-9_$]+)\s*([^\n]*)/g;
+export function parse(src) {
+  const norm = String(src).replace(/\r\n?/g, '\n');
+  const out = [], re = /\/\*\*((?:(?!\*\/)[\s\S])*)\*\/[ \t]*\r?\n[ \t]*export\s+(async\s+)?(function\*?|const|class|let)\s+([A-Za-z0-9_$]+)\s*([^\r\n]*)/g;
   let m;
-  while ((m = re.exec(src))) {
+  while ((m = re.exec(norm))) {
     const [, doc, , kind, name, rest] = m;
     let signature = name;
     if (kind.startsWith('function')) { // take the balanced argument list

@@ -282,7 +282,9 @@ export function detectRequirements(input: DetectInput): { requirements: Requirem
   const need = (f: Feature, rx: RegExp, why: string) => { if (hit(f, rx, why)) r.features.push(f); };
   if (input.paths.some((p) => p.endsWith('.wasm')) || unity || godot) { r.features.push('webassembly'); ev.webassembly = ev.engine || `a .wasm file (${input.paths.find((p) => p.endsWith('.wasm'))})`; }
   else need('webassembly', COMPAT_RX.wasm, 'WebAssembly.instantiate');
-  if (hit('wasm-threads', COMPAT_RX.threads, 'SharedArrayBuffer')) warnings.push({ level: 'warning', field: 'features', message: `The code mentions SharedArrayBuffer (${ev['wasm-threads']}). Games are not served cross-origin isolated, so it does not exist in the page.`, hint: 'Fine if the code only checks for it. A build that needs threads will not start: rebuild it single-threaded.' });
+  // Games declaring wasm-threads (or engine thread builds) are served cross-origin isolated (require-corp), so mentioning
+  // SharedArrayBuffer (e.g. feature checks) no longer warrants a stale single-threaded rebuild warning (A099).
+  hit('wasm-threads', COMPAT_RX.threads, 'SharedArrayBuffer');
   need('web-audio', COMPAT_RX.audio, 'AudioContext');
   for (const k of kits.keys()) for (const f of KITS[k].features || []) { r.features.push(f); ev[f] ??= kitWhy(k); }
   need('audio-worklet', COMPAT_RX.worklet, 'an audio worklet');
