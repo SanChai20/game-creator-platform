@@ -20,7 +20,7 @@ import type { Env } from './env';
 
 export type GameEnv = 'preview' | 'live';
 export type HostKind = 'workers' | 'dispatch' | 'shared' | 'local';
-type HostEnv = Pick<Env, 'DEPLOY_DRIVER'> & Partial<Pick<Env, 'DISPATCH_NAMESPACE' | 'GAME_HOST' | 'GAME_ZONE_ID' | 'PUBLIC_ORIGIN'>>;
+type HostEnv = Pick<Env, 'DEPLOY_DRIVER'> & Partial<Pick<Env, 'DISPATCH_NAMESPACE' | 'GAME_HOST' | 'GAME_HOST_SUFFIX' | 'GAME_ZONE_ID' | 'PUBLIC_ORIGIN'>>;
 
 export function hostKind(env: HostEnv): HostKind {
   const d = String(env.DEPLOY_DRIVER || 'cloudflare').toLowerCase();
@@ -165,21 +165,30 @@ const isLocalHost = (h: string) => /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.
 const schemeFor = (h: string) => (isLocalHost(h) ? 'http' : 'https');
 /** The host games are served under when GAME_HOST is set (e.g. "play.example.com", or "localhost:8787" in dev). */
 export const gameHostName = (env: HostEnv) => String(env.GAME_HOST || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+/** Optional single-level subdomain suffix for sandbox isolation (e.g. "--sandbox" -> `<script>--sandbox.hearthcade.app`). */
+export const gameHostSuffix = (env: Partial<Pick<Env, 'GAME_HOST_SUFFIX'>>) =>
+  String(env.GAME_HOST_SUFFIX || '').trim().toLowerCase().replace(/[^a-z0-9-]/g, '');
+/** Hostname for the isolated plugin UI frame (`plugin-ui[suffix].<GAME_HOST>`), or empty string if GAME_HOST is unset. */
+export const pluginUiHost = (env: HostEnv, label = 'plugin-ui'): string => {
+  const gh = gameHostName(env);
+  return gh ? `${label}${gameHostSuffix(env)}.${gh}` : '';
+};
 
 /** The URL a game is played at, for a script in the given host. `subdomain` is the account's workers.dev subdomain. */
 export function gameUrlFor(env: HostEnv, host: HostRef, script: string, o: { origin: string; subdomain?: string }): string {
+  const suffix = gameHostSuffix(env);
   if (host.kind === 'shared') {
     const gh = host.routeHost || gameHostName(env);
     if (!gh) throw new Error('GAME_HOST is not set: the shared game host serves games at <script>.<GAME_HOST>.');
-    return `${schemeFor(gh)}://${script}.${gh}/`;
+    return `${schemeFor(gh)}://${script}${suffix}.${gh}/`;
   }
   if (host.kind === 'dispatch') {
     const gh = gameHostName(env);
     if (!gh) throw new Error('GAME_HOST is not set: games in a dispatch namespace are reached through <script>.<GAME_HOST>.');
-    return `${schemeFor(gh)}://${script}.${gh}/`;
+    return `${schemeFor(gh)}://${script}${suffix}.${gh}/`;
   }
   if (host.kind === 'workers') {
-    if (host.routeHost) return `${schemeFor(host.routeHost)}://${script}.${host.routeHost}/`;
+    if (host.routeHost) return `${schemeFor(host.routeHost)}://${script}${suffix}.${host.routeHost}/`;
     if (!o.subdomain) throw new Error('workers.dev subdomain unknown');
     return `https://${script}.${o.subdomain}.workers.dev/`;
   }
@@ -192,13 +201,20 @@ export type GameMatch =
   | { script: string; pid: string; env: GameEnv; base: string; via: 'host' | 'path' }
   | { script: null };   // under the game host but not a game: answer 404, never the platform
 
-/** Which game a request is for, if any. Host routing (<script>.<GAME_HOST>) is how the dispatch Worker
+/** Which game a request is for, if any. Host routing (<script>[suffix].<GAME_HOST>) is how the dispatch Worker
     (src/dispatcher.ts) and the shared game host (src/game-host.ts) receive every game request; path routing (/__game/<pid>/<env>/) is the local driver's. */
 export function matchGameRequest(env: HostEnv, url: URL): GameMatch | null {
   const gh = gameHostName(env), host = url.host.toLowerCase();
   if (gh && host.endsWith('.' + gh)) {
-    const label = host.slice(0, -(gh.length + 1));
-    const n = !label.includes('.') ? parseScriptName(label) : null;
+    const rawLabel = host.slice(0, -(gh.length + 1));
+    if (rawLabel.includes('.')) return { script: null };
+    const suffix = gameHostSuffix(env);
+    let label = rawLabel;
+    if (suffix) {
+      if (!rawLabel.endsWith(suffix)) return { script: null };
+      label = rawLabel.slice(0, -suffix.length);
+    }
+    const n = parseScriptName(label);
     return n ? { script: label, pid: n.pid, env: n.env, base: '', via: 'host' } : { script: null };
   }
   if (hostKind(env) === 'local') {
@@ -233,15 +249,22 @@ function derivePlatformHosts(platform: string, extra?: { creator?: string; admin
     const canSplit = !isLocalHost(rootHost) && !/^\d+(\.\d+){3}$/.test(rootHost) && rootHost.includes('.');
     const port = u.port ? `:${u.port}` : '';
     if (canSplit) {
-      if (!creator) creator = `${u.protocol}//creator.${rootHost}${port}`;
-      if (!admin) admin = `${u.protocol}//admin.${rootHost}${port}`;
-      if (!www) www = `${u.protocol}//www.${rootHost}${port}`;
+      const sbx = rootHost.match(/^sandbox\.(.+)$/);
+      if (sbx) {
+        if (!creator) creator = `${u.protocol}//creator-sandbox.${sbx[1]}${port}`;
+        if (!admin) admin = `${u.protocol}//admin-sandbox.${sbx[1]}${port}`;
+        if (!www) www = `${u.protocol}//www.${sbx[1]}${port}`;
+      } else {
+        if (!creator) creator = `${u.protocol}//creator.${rootHost}${port}`;
+        if (!admin) admin = `${u.protocol}//admin.${rootHost}${port}`;
+        if (!www) www = `${u.protocol}//www.${rootHost}${port}`;
+      }
     } else if (rootHost === 'localhost') {
       if (!creator) creator = `${u.protocol}//creator.localhost${port}`;
       if (!admin) admin = `${u.protocol}//admin.localhost${port}`;
       if (!www) www = `${u.protocol}//www.localhost${port}`;
     }
-    if (!gameHost && rootHost === 'hearthcade.com') gameHost = 'hearthcade.app';
+    if (!gameHost && (rootHost === 'hearthcade.com' || rootHost.endsWith('.hearthcade.com'))) gameHost = 'hearthcade.app';
   } catch { /* invalid or empty platform URL */ }
   return {
     ...(creator ? { creator } : {}),

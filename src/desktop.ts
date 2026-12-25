@@ -6,6 +6,7 @@
 //   /download/desktop/latest.json                       the shell updater's manifest (204 when there is none)
 import { Hono } from 'hono';
 import type { Env } from './env';
+import type {} from './sandbox/stage';
 
 /** Where the releases live. Only the desktop app is published as a release of this repository. */
 export const DESKTOP_RELEASES = 'https://github.com/SanChai20/game-creator-platform/releases/latest/download';
@@ -30,20 +31,22 @@ export function desktopTarget(name: string): string | null {
 export const desktop = new Hono<{ Bindings: Env }>();
 
 // JSON from the release, cached at the edge for a few minutes so a release shows up quickly and GitHub is asked rarely
-async function releaseJson(url: string): Promise<unknown | null> {
-  const r = await fetch(url, { cf: { cacheTtl: 300, cacheEverything: true } } as RequestInit).catch(() => null);
+async function releaseJson(url: string, env?: Env): Promise<unknown | null> {
+  const r = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox' && env)
+    ? await (await import('./sandbox/mocks')).mockSandboxDesktopFetch(env, url).catch(() => null)
+    : await fetch(url, { cf: { cacheTtl: 300, cacheEverything: true } } as RequestInit).catch(() => null);
   if (!r?.ok) return null;
   return r.json().catch(() => null);
 }
 
 desktop.get('/info.json', async (c) => {
-  const info = await releaseJson(desktopTarget('info.json')!);
+  const info = await releaseJson(desktopTarget('info.json')!, c.env);
   return c.json(info && typeof info === 'object' ? { available: true, ...info } : { available: false }, 200, { 'cache-control': 'public, max-age=300' });
 });
 
 // The Tauri updater asks this at launch and every few hours. 204 is "no update" to it.
 desktop.get('/latest.json', async (c) => {
-  const m = await releaseJson(desktopTarget('latest.json')!);
+  const m = await releaseJson(desktopTarget('latest.json')!, c.env);
   return m ? c.json(m, 200, { 'cache-control': 'public, max-age=300' }) : c.body(null, 204);
 });
 

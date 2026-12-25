@@ -63,7 +63,7 @@ function validExternalOrigin(o, env) {
         const ph = new URL(raw).hostname.toLowerCase().replace(/\.+$/, '');
         if (ph) {
           platHosts.push(ph);
-          const bare = ph.replace(/^(?:www|creator|admin)\./, '');
+          const bare = ph.replace(/^(?:www|creator|admin|sandbox|creator-sandbox|admin-sandbox)\./, '');
           if (bare.includes('.')) platHosts.push(bare);
           if (bare === 'hearthcade.com') platHosts.push('hearthcade.app');
         }

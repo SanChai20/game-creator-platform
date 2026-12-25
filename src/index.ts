@@ -39,8 +39,9 @@ import { eachStmt, purgeOldVersions, purgeRemovedGameData, retireIdlePreviews } 
 import { reapDebugSessions } from './debug';
 import { purgeOldFeedback } from './feedback';
 import { dispatchGame, type Namespace } from './dispatch';
-import { gameHostName, hostKind, matchGameRequest, type OutboundParams } from './hosting';
+import { gameHostName, hostKind, matchGameRequest, pluginUiHost, type OutboundParams } from './hosting';
 import { PLUGIN_UI_LABEL, PLUGIN_UI_PATH, pluginUiFrame, connectOrigins } from './plugin-ui';
+import type {} from './sandbox/stage';
 import { serveSharedGame } from './game-host';
 import { CLOCK_HEADER } from './clock-ticket';
 import { WorkerEntrypoint } from 'cloudflare:workers';
@@ -68,7 +69,7 @@ import { collab } from './routes/collab';
 import { download, upload } from './routes/upload';
 import { getSettings, applyCommissionChange } from './settings';
 import { dayOf, esc, now, parseJson } from './util';
-import { GUIDES, adminRobotsTxt, bundlePage, categoryPage, collectionPage, creatorHomePage, creatorPage, creatorRobotsTxt, gamePage, guidePage, homePage, injectMeta, isNoindexPath, isPrivatePath, jamPage, llmsTxt, parseSiteVerification, robotsTxt, siteJsonLd, skillPage, staticPage, type PageMeta, type SitemapEntry } from './seo';
+import { GUIDES, SANDBOX_ROBOTS_TXT, adminRobotsTxt, bundlePage, categoryPage, collectionPage, creatorHomePage, creatorPage, creatorRobotsTxt, gamePage, guidePage, homePage, injectMeta, isNoindexPath, isPrivatePath, jamPage, llmsTxt, parseSiteVerification, robotsTxt, siteJsonLd, skillPage, staticPage, type PageMeta, type SitemapEntry } from './seo';
 import { assistantApi } from './assistant';
 import { supportApi } from './support';
 import { resolveSiteOrigins, siteOfUrl, siteRedirectUrl, type Site, type SiteOrigins } from './sites';
@@ -218,14 +219,14 @@ app.use('/api/*', async (c, next) => {
     if (strictAdmin) {
       if (o && o !== c.get('reqOrigin')) throw new AppError(403, 'Cross-site request refused.', 'csrf');
       if (fetchSite && fetchSite !== 'same-origin') throw new AppError(403, 'Cross-site request refused.', 'csrf');
-      if (!o && fetchSite !== 'same-origin' && (path.startsWith('/api/admin') || path.startsWith('/api/v1/admin') || sessionToken(c.req.raw, site))) {
+      if (!o && fetchSite !== 'same-origin' && (path.startsWith('/api/admin') || path.startsWith('/api/v1/admin') || sessionToken(c.req.raw, site, sites.split ? sites.rootDomain : undefined))) {
         throw new AppError(403, 'Cross-site request refused.', 'csrf');
       }
     } else {
       const trusted = o && (o === c.get('reqOrigin') || o === sites.play || o === sites.creator);
       if (o && !trusted) throw new AppError(403, 'Cross-site request refused.', 'csrf');
       // A browser always says where a cookie-carrying mutation comes from; one that says neither is refused.
-      if (!o && sessionToken(c.req.raw, site) && fetchSite !== 'same-origin' && fetchSite !== 'none') throw new AppError(403, 'Cross-site request refused.', 'csrf');
+      if (!o && sessionToken(c.req.raw, site, sites.split ? sites.rootDomain : undefined) && fetchSite !== 'same-origin' && fetchSite !== 'none') throw new AppError(403, 'Cross-site request refused.', 'csrf');
     }
   }
   // The creator assistant reads as the person (assistant/src/agent.ts): it may GET, and keep a drafted reply to a buyer,
@@ -450,7 +451,7 @@ const CONSENT_THEME_JS = `(function(){
   buttons.forEach(function(button){button.addEventListener('click',function(){
     var theme=button.dataset.setTheme;root.dataset.theme=theme;sync();
     try{localStorage.setItem('gcp.theme',theme);}catch(e){}
-    var domain=/(^|\\.)hearthcade\\.com$/.test(location.hostname)?'; domain=.hearthcade.com':'';
+    var domain=/^(?:(?:www|creator)\.)?hearthcade\.com$/.test(location.hostname)?'; domain=.hearthcade.com':'';
     var secure=location.protocol==='https:'?'; secure':'';
     document.cookie='gcp_theme='+theme+'; path=/; samesite=lax; max-age=31536000'+domain+secure;
   });});
@@ -546,7 +547,8 @@ app.all('/authorize', async (c) => {
     const user = await userFromRequest(env, req);
     // Approving an agent gives it the whole account, so the sign-in proves it is the owner first, as for any sensitive
     // change (audit D10): a code to the account's email, checked here on the Worker's own page.
-    const loginId = user ? await loginIdOf(req) : null;
+    const authSites = c.get('sites');
+    const loginId = user ? await loginIdOf(req, c.get('site'), authSites?.split ? authSites.rootDomain : undefined) : null;
     // An account with a second factor confirms with it, not an emailed code, unless its owner chose the emailed code
     // (users.step_up; sanchai, 2026-12-14): the same rule as requireConfirmed in src/routes/api.ts.
     const hasPasskey = user ? !!(await env.DB.prepare('SELECT 1 FROM passkeys WHERE user_id = ? LIMIT 1').bind(user.id).first()) : false;
@@ -663,7 +665,7 @@ const genreOf = (tags: string | null) => normalizeStoredTags(parseJson<string[]>
 
 // Google Search Console HTML file ownership verification (direct 200 OK, zero redirects).
 app.on(['GET', 'HEAD'], '/:file{google[0-9a-f]{16}\\.html}', async (c) => {
-  if (c.get('site') === 'admin') {
+  if ((typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') || c.get('site') === 'admin') {
     return new Response(c.req.method === 'HEAD' ? null : 'Not found', {
       status: 404,
       headers: { 'content-type': 'text/plain; charset=utf-8', 'x-robots-tag': 'noindex, nofollow', 'cache-control': 'no-store' },
@@ -708,12 +710,18 @@ app.get('/manifest.webmanifest', (c) => {
   return copyable(c.env.ASSETS.fetch(request));
 });
 app.get('/robots.txt', (c) => {
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    return c.text(SANDBOX_ROBOTS_TXT, 200, { ...PUBLIC_TXT, 'x-robots-tag': 'noindex, nofollow' });
+  }
   const site = c.get('site'), sites = c.get('sites');
   if (site === 'admin') return c.text(adminRobotsTxt(), 200, PUBLIC_TXT);
   if (site === 'creator') return c.text(creatorRobotsTxt(sites.creator), 200, PUBLIC_TXT);
   return c.text(robotsTxt(sites.play), 200, PUBLIC_TXT);
 });
 app.get('/sitemap.xml', async (c) => {
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    return c.text('Not found', 404, { 'x-robots-tag': 'noindex, nofollow', 'cache-control': 'no-store' });
+  }
   const site = c.get('site'), sites = c.get('sites');
   if (site === 'admin') return c.text('Not found', 404);
   const cache = (globalThis as any).caches?.default as Cache | undefined;
@@ -1113,7 +1121,13 @@ app.all('*', async (c) => {
   ]);
   const res = isolated ? withIsolation(served) : served;
   const withSiteAssets = (html: string) => {
-    const marked = html.replace('<html ', `<html data-site="${siteKind}" `);
+    let marked = html.replace('<html ', `<html data-site="${siteKind}" `);
+    if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+      const noindexMeta = '<meta name="robots" content="noindex, nofollow">';
+      marked = /<meta\b[^>]*\bname\s*=\s*["']robots["'][^>]*>/i.test(marked)
+        ? marked.replace(/<meta\b[^>]*\bname\s*=\s*["']robots["'][^>]*>/i, () => noindexMeta)
+        : marked.replace('</head>', () => `${noindexMeta}\n</head>`);
+    }
     return siteKind === 'creator' || siteKind === 'admin'
       ? marked.replace('href="/icons/apple-touch-icon.png"', `href="/icons/${siteKind}-apple-touch.png"`)
       : marked;
@@ -1439,79 +1453,122 @@ export async function dispatchScheduledCron(cron: string, env: Env): Promise<voi
   }
 }
 
+function withSandboxNoindex(res: Response): Response {
+  if (res.status === 101) return res;
+  try { res.headers.set('x-robots-tag', 'noindex, nofollow'); return res; } catch { /* immutable headers */ }
+  const h = new Headers(res.headers);
+  h.set('x-robots-tag', 'noindex, nofollow');
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
+}
+
+async function handlePlatformFetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  if (!env.SESSION_SECRET) return new Response('Server is missing the SESSION_SECRET secret.', { status: 500 });
+  let s;
+  try { s = await getSettings(env); } catch { return new Response('Database is not initialised. Run the D1 migrations.', { status: 500 }); }
+  const origin = originOf(env, request), url = new URL(request.url);
+  // The shared game host (src/game-host.ts): requests for <script>[suffix].<GAME_HOST> are games and nothing else, so a game's
+  // address never reaches the platform's pages, API or cookies. Games still on a Worker of their own are not routed here
+  // (their per-script route is more specific than the wildcard).
+  const gh = gameHostName(env);
+  const puiHost = pluginUiHost(env, PLUGIN_UI_LABEL);
+  // plugins' own pages run in a frame of their own on the game site (src/plugin-ui.ts): never a game, never the platform
+  const uiSites = resolveSiteOrigins(env, url);
+  const uiAncestors = () => Array.from(new Set([env.CREATOR_ORIGIN ? env.CREATOR_ORIGIN.replace(/\/+$/, '') : uiSites.creator].filter(Boolean)));
+  if (puiHost && hostKind(env) !== 'local' && url.host.toLowerCase() === puiHost) {
+    if (url.pathname === '/robots.txt' && (request.method === 'GET' || request.method === 'HEAD')) {
+      return new Response(request.method === 'HEAD' ? null : adminRobotsTxt(), {
+        status: 200,
+        headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=3600', 'x-robots-tag': 'noindex, nofollow' },
+      });
+    }
+    return url.pathname === PLUGIN_UI_PATH && request.method === 'GET' ? pluginUiFrame(uiAncestors(), connectOrigins(url.searchParams.get('c'))) : new Response('Not found', { status: 404, headers: { 'x-robots-tag': 'noindex, nofollow' } });
+  }
+  if (gh && hostKind(env) !== 'local' && url.host.toLowerCase().endsWith('.' + gh)) {
+    const exp = (ctx as unknown as { exports?: { GameOutbound?: (o: { props: OutboundParams }) => Fetcher } }).exports;
+    const lc = env.LOADER && exp?.GameOutbound ? { loader: env.LOADER, outbound: (props: OutboundParams) => exp.GameOutbound!({ props }) } : null;
+    return serveSharedGame(request, env, ctx, matchGameRequest(env, url) || { script: null }, env.PUBLIC_ORIGIN || origin, lc);
+  }
+  if (url.pathname === PLUGIN_UI_PATH && request.method === 'GET') {
+    return puiHost && hostKind(env) !== 'local' ? Response.redirect(`https://${puiHost}${PLUGIN_UI_PATH}${url.search}`, 302) : pluginUiFrame(uiAncestors(), connectOrigins(url.searchParams.get('c')));
+  }
+  const reqSites = resolveSiteOrigins(env, url), reqSite = siteOfUrl(url, reqSites);
+  if (reqSites.split && reqSite === 'admin' && /^\/(?:mcp|oauth|authorize|\.well-known)(?:\/|$)/.test(url.pathname)) {
+    return new Response('Not found', { status: 404, headers: { 'x-robots-tag': 'noindex, nofollow', 'cache-control': 'no-store' } });
+  }
+  const p = provider(origin, s.oauth_access_ttl_s, s.oauth_grant_ttl_s);
+  const moved = canonicalRedirect(env, url, request.method);
+  if (moved) return moved;
+
+  // Reject OAuth DCR registering HearthCade's own platform origins as redirect URIs (prevents split-endpoint AS Mix-Up).
+  if (request.method === 'POST' && url.pathname === '/oauth/register') {
+    const reg = await request.clone().json<{ redirect_uris?: unknown[] }>().catch(() => null);
+    if (reg && Array.isArray(reg.redirect_uris)) {
+      const forbidden = new Set([origin, env.PUBLIC_ORIGIN, env.CREATOR_ORIGIN, env.ADMIN_ORIGIN].filter(Boolean).map((x) => { try { return new URL(x!).origin; } catch { return ''; } }).filter(Boolean));
+      const badUri = reg.redirect_uris.some((u) => {
+        if (typeof u !== 'string') return true;
+        try { const pu = new URL(u); return forbidden.has(pu.origin) || (!!gh && (pu.hostname.toLowerCase() === gh || pu.hostname.toLowerCase().endsWith('.' + gh))); } catch { return false; }
+      });
+      if (badUri) {
+        return new Response(JSON.stringify({ error: 'invalid_redirect_uri', error_description: 'Platform URLs cannot be registered as OAuth redirect URIs.' }), { status: 400, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+      }
+    }
+  }
+  // Device-grant polls arrive at the standard token endpoint; the provider does not know that grant, so they are ours.
+  if (request.method === 'POST' && url.pathname === '/oauth/token') {
+    const body = await request.clone().text().catch(() => '');
+    if (new URLSearchParams(body).get('grant_type') === DEVICE_GRANT) return p.fetch(new Request(new URL('/oauth/device/token', url), { method: 'POST', headers: request.headers, body }), env, ctx);
+  }
+  const res = await p.fetch(request, env, ctx);
+
+  if (url.pathname === '/mcp' && res.status === 401) {
+    const h = new Headers(res.headers);
+    h.set('content-type', 'application/json'); h.delete('content-length');
+    return new Response(JSON.stringify(accessHelp(origin, /^bearer\s+\S/i.test(request.headers.get('authorization') || ''), Math.max(60, s.oauth_access_ttl_s)), null, 2), { status: 401, headers: h });
+  }
+  if (url.pathname === '/.well-known/oauth-authorization-server' && res.ok && request.method === 'GET') {
+    const meta = await res.clone().json<Record<string, unknown>>().catch(() => null);
+    if (meta) {
+      const grants = Array.isArray(meta.grant_types_supported) ? (meta.grant_types_supported as string[]) : [];
+      const h = new Headers(res.headers); h.delete('content-length');
+      return new Response(JSON.stringify({ ...meta, device_authorization_endpoint: `${origin}/oauth/device`, grant_types_supported: [...new Set([...grants, DEVICE_GRANT])] }), { status: 200, headers: h });
+    }
+  }
+  return isolated(unlisted(url.pathname, res));
+}
+
 const handler = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    if (!env.SESSION_SECRET) return new Response('Server is missing the SESSION_SECRET secret.', { status: 500 });
-    let s;
-    try { s = await getSettings(env); } catch { return new Response('Database is not initialised. Run the D1 migrations.', { status: 500 }); }
-    const origin = originOf(env, request), url = new URL(request.url);
-    // The shared game host (src/game-host.ts): requests for <script>.<GAME_HOST> are games and nothing else, so a game's
-    // address never reaches the platform's pages, API or cookies. Games still on a Worker of their own are not routed here
-    // (their per-script route is more specific than the wildcard).
-    const gh = gameHostName(env);
-    // plugins' own pages run in a frame of their own on the game site (src/plugin-ui.ts): never a game, never the platform
-    const uiSites = resolveSiteOrigins(env, url);
-    const uiAncestors = () => Array.from(new Set([env.CREATOR_ORIGIN ? env.CREATOR_ORIGIN.replace(/\/+$/, '') : uiSites.creator].filter(Boolean)));
-    if (gh && hostKind(env) !== 'local' && url.host.toLowerCase() === `${PLUGIN_UI_LABEL}.${gh}`) {
-      if (url.pathname === '/robots.txt' && (request.method === 'GET' || request.method === 'HEAD')) {
-        return new Response(request.method === 'HEAD' ? null : adminRobotsTxt(), {
-          status: 200,
-          headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=3600', 'x-robots-tag': 'noindex, nofollow' },
+    if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+      const url = new URL(request.url);
+      const [{ parseSandboxRequestContext, runWithSandboxContext }, { handleSandboxRoute }] = await Promise.all([
+        import('./sandbox/faults'),
+        import('./sandbox/control'),
+      ]);
+      const sbxCtx = parseSandboxRequestContext(request, env);
+      const res = await runWithSandboxContext(sbxCtx, async () => {
+        const ctrl = await handleSandboxRoute(request, env, ctx, {
+          fetch: (r, e, c) => handlePlatformFetch(r, e, c),
+          scheduled: (ev, e, c) => handler.scheduled(ev, e, c),
+          dispatchCron: dispatchScheduledCron,
         });
-      }
-      return url.pathname === PLUGIN_UI_PATH && request.method === 'GET' ? pluginUiFrame(uiAncestors(), connectOrigins(url.searchParams.get('c'))) : new Response('Not found', { status: 404, headers: { 'x-robots-tag': 'noindex, nofollow' } });
-    }
-    if (gh && hostKind(env) !== 'local' && url.host.toLowerCase().endsWith('.' + gh)) {
-      const exp = (ctx as unknown as { exports?: { GameOutbound?: (o: { props: OutboundParams }) => Fetcher } }).exports;
-      const lc = env.LOADER && exp?.GameOutbound ? { loader: env.LOADER, outbound: (props: OutboundParams) => exp.GameOutbound!({ props }) } : null;
-      return serveSharedGame(request, env, ctx, matchGameRequest(env, url) || { script: null }, env.PUBLIC_ORIGIN || origin, lc);
-    }
-    if (url.pathname === PLUGIN_UI_PATH && request.method === 'GET') {
-      return gh && hostKind(env) !== 'local' ? Response.redirect(`https://${PLUGIN_UI_LABEL}.${gh}${PLUGIN_UI_PATH}${url.search}`, 302) : pluginUiFrame(uiAncestors(), connectOrigins(url.searchParams.get('c')));
-    }
-    const reqSites = resolveSiteOrigins(env, url), reqSite = siteOfUrl(url, reqSites);
-    if (reqSites.split && reqSite === 'admin' && /^\/(?:mcp|oauth|authorize|\.well-known)(?:\/|$)/.test(url.pathname)) {
-      return new Response('Not found', { status: 404, headers: { 'x-robots-tag': 'noindex, nofollow', 'cache-control': 'no-store' } });
-    }
-    const p = provider(origin, s.oauth_access_ttl_s, s.oauth_grant_ttl_s);
-    const moved = canonicalRedirect(env, url, request.method);
-    if (moved) return moved;
-
-    // Reject OAuth DCR registering HearthCade's own platform origins as redirect URIs (prevents split-endpoint AS Mix-Up).
-    if (request.method === 'POST' && url.pathname === '/oauth/register') {
-      const reg = await request.clone().json<{ redirect_uris?: unknown[] }>().catch(() => null);
-      if (reg && Array.isArray(reg.redirect_uris)) {
-        const forbidden = new Set([origin, env.PUBLIC_ORIGIN, env.CREATOR_ORIGIN, env.ADMIN_ORIGIN].filter(Boolean).map((x) => { try { return new URL(x!).origin; } catch { return ''; } }).filter(Boolean));
-        const badUri = reg.redirect_uris.some((u) => {
-          if (typeof u !== 'string') return true;
-          try { const pu = new URL(u); return forbidden.has(pu.origin) || (!!gh && (pu.hostname.toLowerCase() === gh || pu.hostname.toLowerCase().endsWith('.' + gh))); } catch { return false; }
-        });
-        if (badUri) {
-          return new Response(JSON.stringify({ error: 'invalid_redirect_uri', error_description: 'Platform URLs cannot be registered as OAuth redirect URIs.' }), { status: 400, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+        if (ctrl) return ctrl;
+        if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/robots.txt') {
+          return new Response(request.method === 'HEAD' ? null : SANDBOX_ROBOTS_TXT, {
+            status: 200,
+            headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=300', 'x-robots-tag': 'noindex, nofollow' },
+          });
         }
-      }
+        if ((request.method === 'GET' || request.method === 'HEAD') && (url.pathname === '/sitemap.xml' || /^\/google[0-9a-f]{16}\.html$/.test(url.pathname))) {
+          return new Response(request.method === 'HEAD' ? null : 'Not found', {
+            status: 404,
+            headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': 'noindex, nofollow' },
+          });
+        }
+        return handlePlatformFetch(request, env, ctx);
+      });
+      return withSandboxNoindex(res);
     }
-    // Device-grant polls arrive at the standard token endpoint; the provider does not know that grant, so they are ours.
-    if (request.method === 'POST' && url.pathname === '/oauth/token') {
-      const body = await request.clone().text().catch(() => '');
-      if (new URLSearchParams(body).get('grant_type') === DEVICE_GRANT) return p.fetch(new Request(new URL('/oauth/device/token', url), { method: 'POST', headers: request.headers, body }), env, ctx);
-    }
-    const res = await p.fetch(request, env, ctx);
-
-    if (url.pathname === '/mcp' && res.status === 401) {
-      const h = new Headers(res.headers);
-      h.set('content-type', 'application/json'); h.delete('content-length');
-      return new Response(JSON.stringify(accessHelp(origin, /^bearer\s+\S/i.test(request.headers.get('authorization') || ''), Math.max(60, s.oauth_access_ttl_s)), null, 2), { status: 401, headers: h });
-    }
-    if (url.pathname === '/.well-known/oauth-authorization-server' && res.ok && request.method === 'GET') {
-      const meta = await res.clone().json<Record<string, unknown>>().catch(() => null);
-      if (meta) {
-        const grants = Array.isArray(meta.grant_types_supported) ? (meta.grant_types_supported as string[]) : [];
-        const h = new Headers(res.headers); h.delete('content-length');
-        return new Response(JSON.stringify({ ...meta, device_authorization_endpoint: `${origin}/oauth/device`, grant_types_supported: [...new Set([...grants, DEVICE_GRANT])] }), { status: 200, headers: h });
-      }
-    }
-    return isolated(unlisted(url.pathname, res));
+    return handlePlatformFetch(request, env, ctx);
   },
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     // Everything the store keeps in order runs in staggered serialized lanes (src/rankings.ts lists them);

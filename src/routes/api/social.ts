@@ -14,6 +14,7 @@ import { listingLangs } from '../../listing';
 import { pageLang } from '../../consent-text';
 import { writeChecked } from '../../ai';
 import { counterInfo, receiveCounter, receiveNotice, type NoticeInput } from '../../copyright';
+import type {} from '../../sandbox/stage';
 import { parsePage } from '../../paging';
 import { now } from '../../util';
 import {
@@ -940,12 +941,13 @@ api.post('/copyright/notices', async (c) => {
     const form = new URLSearchParams({ secret: String(turnstileSecret), response: token });
     const ip = c.req.header('cf-connecting-ip');
     if (ip) form.set('remoteip', ip);
-    const verify = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
-      method: 'POST',
-      body: form,
-    })
-      .then((r) => r.json<{ success?: boolean }>())
-      .catch(() => null);
+    const verifyRes = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
+      ? await (await import('../../sandbox/mocks')).mockSandboxTurnstileFetch(c.env, token).catch(() => null)
+      : await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+          method: 'POST',
+          body: form,
+        }).catch(() => null);
+    const verify = verifyRes ? await verifyRes.json<{ success?: boolean }>().catch(() => null) : null;
     if (!verify?.success) throw new AppError(403, 'Verification challenge failed. Please try again.', 'turnstile_failed');
   }
   return c.json(await receiveNotice(c.env, b, { userId: c.get('user')?.id ?? null, net }));

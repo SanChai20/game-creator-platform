@@ -367,7 +367,9 @@ api.post('/auth/login/code', async (c) => {
 const rpOf = (c: Ctx) => {
   const sites = c.get('sites');
   const reqOrigin = c.get('reqOrigin') || c.get('origin');
-  const rpId = new URL(sites?.play || c.get('origin')).hostname;
+  const rpId = sites?.rootDomain
+    ? sites.rootDomain.replace(/^\./, '')
+    : new URL(reqOrigin).hostname;
   return { origin: reqOrigin, rpId };
 };
 
@@ -505,7 +507,8 @@ api.post('/auth/handoff', async (c) => {
   const site = c.get('site');
   const b = await c.req.json<{ to?: unknown }>().catch(() => ({} as { to?: unknown }));
   const to = handoffSite(b.to);
-  const loginId = await loginIdOf(c.req.raw, site);
+  const sites = c.get('sites');
+  const loginId = await loginIdOf(c.req.raw, site, sites?.split ? sites.rootDomain : undefined);
   if (!to || site === 'admin' || to === site || !loginId) throw bad('This sign-in cannot be carried there.');
   await rateLimit(c.env, 'handoff:' + u.id, 60, 600);
   return c.json({ code: await issueHandoff(c.env, u.id, loginId, to, await ipHash(c.env, c.req.raw)) });

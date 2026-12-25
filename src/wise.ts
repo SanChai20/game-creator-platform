@@ -8,6 +8,7 @@
 // for the in-memory Wise used by tests and local dev.
 import { AppError, type Env } from './env';
 import { minorDecimals } from './money';
+import type {} from './sandbox/stage';
 
 export interface WiseQuote {
   id: string;
@@ -317,6 +318,13 @@ export function wiseMode(env: Pick<Env, 'WISE_API_BASE'>): 'live' | 'sandbox' | 
 }
 
 export function wise(env: Env): WiseApi {
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    const b = String(env.WISE_API_BASE || '').trim();
+    if (b && b !== 'mock' && !/^https:\/\/api\.wise-sandbox\.com\/?$/i.test(b)) {
+      const msg = 'Sandbox refuses non-sandbox Wise endpoints.';
+      throw new AppError(503, msg, 'sandbox_live_guard');
+    }
+  }
   const mode = wiseMode(env);
   if (mode === 'mock') return mockWise();
   if (!mode || !env.WISE_API_TOKEN || !env.WISE_PROFILE_ID) throw new AppError(503, 'Payouts are not configured yet.', 'payouts_unavailable');
@@ -328,7 +336,10 @@ export function wise(env: Env): WiseApi {
     // still refused, the run stops calling Wise until its next turn (api.rateLimited).
     for (let tries = 0; tries < 2; tries++) {
       try {
-        r = await fetch(base + path, { method, headers: { authorization: `Bearer ${env.WISE_API_TOKEN}`, ...(body ? { 'content-type': 'application/json' } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20000) });
+        const sbxFault = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
+          ? await (await import('./sandbox/mocks')).maybeSandboxTier1Fault(env, 'wise')
+          : null;
+        r = sbxFault ?? await fetch(base + path, { method, headers: { authorization: `Bearer ${env.WISE_API_TOKEN}`, ...(body ? { 'content-type': 'application/json' } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(20000) });
       } catch (e) {
         console.error(JSON.stringify({ event: 'wise_unreachable', method, path, detail: redact((e as Error).message).slice(0, 200) }));
         throw new WiseUnknown('The payout service could not be reached. Try again.');

@@ -1,0 +1,147 @@
+// Build-Time Dead-Code Elimination (DCE) & 4-Config Wrangler Dry-Run Verification Gate (`npm run sandbox:verify-dce`).
+//
+// Proves two critical guarantees before any deploy or PR merge:
+//   1. Production bundles (`wrangler.jsonc` & `assistant/wrangler.jsonc`) contain ZERO sandbox/mock/paytest symbols
+//      (`__SANDBOX_MOCK_SENTINEL__`, `x-sandbox-fault`, `/__sandbox/`, `sandbox_mock_outbox`, `PAYTEST_KEY`, `/t/env`, etc.).
+//   2. Sandbox bundles (`wrangler.sandbox.jsonc` & `assistant/wrangler.sandbox.jsonc`) compile cleanly via
+//      `wrangler deploy --dry-run` AND platform sandbox bundle DOES include the sandbox control plane & mock sentinels.
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { assertSandboxConfig, readJsoncFile } from './sandbox-guard.mjs';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const wranglerBin = join(root, 'node_modules/wrangler/bin/wrangler.js');
+
+const FORBIDDEN_IN_PROD = [
+  '__SANDBOX_MOCK_SENTINEL__',
+  'x-sandbox-fault',
+  '/__sandbox/',
+  'sandbox_mock_outbox',
+  'sandbox-norulo-bench',
+  'PAYTEST_KEY',
+  '/t/env',
+  'function handlePaytestRequest',
+  'function handleSandboxRoute',
+  'function mockSandboxSendEmail',
+  'function mockSandboxNoruloSession',
+  'function mockSandboxPostReddit',
+  'function mockSandboxTurnstileFetch',
+  'function mockSandboxTurnFetch',
+  'function mockSandboxSanctionsFetcher',
+  'function mockSandboxPushFetch',
+  'function mockSandboxDesktopFetch',
+  'function mockSandboxAiIntercept',
+  'function assertSandboxStripe',
+  'function assertSandboxWise',
+  '// paytest/harness.ts',
+  '// paytest/console.ts',
+  '// paytest/taxbandits.ts',
+  '// src/sandbox/control.ts',
+  '// src/sandbox/faults.ts',
+  '// src/sandbox/mocks.ts',
+  '// src/sandbox/guards.ts',
+];
+
+const REQUIRED_IN_SANDBOX_PLATFORM = [
+  '__SANDBOX_MOCK_SENTINEL__',
+  'x-sandbox-fault',
+  '/__sandbox/',
+  'sandbox_mock_outbox',
+  'PAYTEST_KEY',
+];
+
+function walkJsFiles(dir, out = []) {
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    const st = statSync(p);
+    if (st.isDirectory()) walkJsFiles(p, out);
+    else if (/\.(?:m?js|cjs)$/.test(name)) out.push(p);
+  }
+  return out;
+}
+
+function dryRunBuild(configRel, outDir) {
+  const args = [wranglerBin, 'deploy', '--dry-run', '--outdir', outDir, '--config', configRel];
+  const res = spawnSync(process.execPath, args, {
+    cwd: root,
+    encoding: 'utf8',
+    env: { ...process.env, CI: '1', WRANGLER_SEND_METRICS: 'false' },
+  });
+  if (res.status !== 0) {
+    console.error(`[FAIL] wrangler deploy --dry-run failed for ${configRel} (exit ${res.status}):`);
+    if (res.stdout) console.error(res.stdout);
+    if (res.stderr) console.error(res.stderr);
+    process.exit(1);
+  }
+  const files = walkJsFiles(outDir);
+  if (!files.length) {
+    console.error(`[FAIL] No bundle JS files emitted for ${configRel} into ${outDir}`);
+    process.exit(1);
+  }
+  return files;
+}
+
+function scanFiles(files, tokens, baseDir) {
+  const hits = [];
+  for (const f of files) {
+    const text = readFileSync(f, 'utf8');
+    for (const tok of tokens) {
+      if (text.includes(tok)) {
+        hits.push({ file: relative(baseDir, f), token: tok });
+      }
+    }
+  }
+  return hits;
+}
+
+const tmpRoot = mkdtempSync(join(tmpdir(), 'hc-dce-verify-'));
+try {
+  // 0. Static sandbox guard check on both sandbox configs
+  assertSandboxConfig(readJsoncFile(join(root, 'wrangler.sandbox.jsonc')), 'wrangler.sandbox.jsonc');
+  assertSandboxConfig(readJsoncFile(join(root, 'assistant/wrangler.sandbox.jsonc')), 'assistant/wrangler.sandbox.jsonc');
+
+  // 1. Production platform Worker bundle: ZERO sandbox/mock/paytest tokens
+  const prodPlatformDir = join(tmpRoot, 'prod-platform');
+  const prodPlatformFiles = dryRunBuild('wrangler.jsonc', prodPlatformDir);
+  const prodPlatformHits = scanFiles(prodPlatformFiles, FORBIDDEN_IN_PROD, prodPlatformDir);
+  if (prodPlatformHits.length) {
+    console.error('[FAIL] Production platform bundle leaked sandbox/paytest symbols:');
+    for (const h of prodPlatformHits) console.error(`  - ${h.token} in ${h.file}`);
+    process.exit(1);
+  }
+  console.log(`[PASS] wrangler.jsonc DCE verified: 0/${FORBIDDEN_IN_PROD.length} sandbox/paytest symbols in ${prodPlatformFiles.length} emitted file(s).`);
+
+  // 2. Production assistant Worker bundle: ZERO sandbox/mock/paytest tokens
+  const prodAssistantDir = join(tmpRoot, 'prod-assistant');
+  const prodAssistantFiles = dryRunBuild('assistant/wrangler.jsonc', prodAssistantDir);
+  const prodAssistantHits = scanFiles(prodAssistantFiles, FORBIDDEN_IN_PROD, prodAssistantDir);
+  if (prodAssistantHits.length) {
+    console.error('[FAIL] Production assistant bundle leaked sandbox/paytest symbols:');
+    for (const h of prodAssistantHits) console.error(`  - ${h.token} in ${h.file}`);
+    process.exit(1);
+  }
+  console.log(`[PASS] assistant/wrangler.jsonc DCE verified: 0/${FORBIDDEN_IN_PROD.length} sandbox/paytest symbols in ${prodAssistantFiles.length} emitted file(s).`);
+
+  // 3. Sandbox platform Worker bundle: compiles cleanly AND retains sandbox control plane + mocks + paytest
+  const sbxPlatformDir = join(tmpRoot, 'sbx-platform');
+  const sbxPlatformFiles = dryRunBuild('wrangler.sandbox.jsonc', sbxPlatformDir);
+  const sbxPlatformHits = new Set(scanFiles(sbxPlatformFiles, REQUIRED_IN_SANDBOX_PLATFORM, sbxPlatformDir).map((h) => h.token));
+  const missingInSbx = REQUIRED_IN_SANDBOX_PLATFORM.filter((tok) => !sbxPlatformHits.has(tok));
+  if (missingInSbx.length) {
+    console.error(`[FAIL] Sandbox platform bundle is missing expected sandbox symbols: ${missingInSbx.join(', ')}`);
+    process.exit(1);
+  }
+  console.log(`[PASS] wrangler.sandbox.jsonc dry-run verified: ${sbxPlatformHits.size}/${REQUIRED_IN_SANDBOX_PLATFORM.length} sandbox symbols present.`);
+
+  // 4. Sandbox assistant Worker bundle: compiles cleanly
+  const sbxAssistantDir = join(tmpRoot, 'sbx-assistant');
+  const sbxAssistantFiles = dryRunBuild('assistant/wrangler.sandbox.jsonc', sbxAssistantDir);
+  console.log(`[PASS] assistant/wrangler.sandbox.jsonc dry-run verified (${sbxAssistantFiles.length} emitted file(s)).`);
+
+  console.log('ALL 4 CONFIGS & BUILD-TIME DCE VERIFIED CLEANLY.');
+} finally {
+  rmSync(tmpRoot, { recursive: true, force: true });
+}

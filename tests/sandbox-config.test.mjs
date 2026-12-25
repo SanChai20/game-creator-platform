@@ -1,0 +1,217 @@
+// Verifies 1:1 structural parity and strict isolation between production and sandbox Wrangler configs,
+// scripts/sandbox-guard.mjs prod protections, package.json scripts, CI dry-run/DCE workflow, and paytest migration.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { register } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import {
+  assertNoLiveSecrets,
+  assertSandboxConfig,
+  assertSandboxUrl,
+  readJsoncFile,
+} from '../scripts/sandbox-guard.mjs';
+import { SANDBOX_SEED_SETTINGS } from '../scripts/sandbox-seed.mjs';
+
+register('./ts-hook.mjs', import.meta.url);
+const { SETTING_DEFS } = await import('../src/settings.ts');
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const prodPlatform = readJsoncFile(join(root, 'wrangler.jsonc'));
+const sbxPlatform = readJsoncFile(join(root, 'wrangler.sandbox.jsonc'));
+const prodAssistant = readJsoncFile(join(root, 'assistant/wrangler.jsonc'));
+const sbxAssistant = readJsoncFile(join(root, 'assistant/wrangler.sandbox.jsonc'));
+const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+const ciYml = readFileSync(join(root, '.github/workflows/test.yml'), 'utf8');
+
+test('platform configs maintain 1:1 runtime parity while isolating all stateful resources and routes', () => {
+  // Build-time DCE stage switches
+  assert.equal(prodPlatform.define?.__HC_STAGE__, '"production"');
+  assert.equal(sbxPlatform.define?.__HC_STAGE__, '"sandbox"');
+
+  // Identical runtime & structural fields
+  assert.equal(sbxPlatform.main, prodPlatform.main);
+  assert.equal(sbxPlatform.compatibility_date, prodPlatform.compatibility_date);
+  assert.deepEqual(sbxPlatform.compatibility_flags, prodPlatform.compatibility_flags);
+  assert.equal(sbxPlatform.workers_dev, false);
+  assert.equal(sbxPlatform.preview_urls, false);
+  assert.deepEqual(sbxPlatform.assets, prodPlatform.assets);
+  assert.deepEqual(sbxPlatform.worker_loaders, prodPlatform.worker_loaders);
+  assert.deepEqual(sbxPlatform.durable_objects, prodPlatform.durable_objects);
+  assert.deepEqual(sbxPlatform.browser, prodPlatform.browser);
+  assert.deepEqual(sbxPlatform.ai, prodPlatform.ai);
+  assert.deepEqual(sbxPlatform.triggers, prodPlatform.triggers);
+  assert.deepEqual(sbxPlatform.rules, prodPlatform.rules);
+  assert.deepEqual(sbxPlatform.observability, prodPlatform.observability);
+
+  // All 8 active DO classes initialized in sandbox migrations
+  const activeDoClasses = prodPlatform.durable_objects.bindings.map((b) => b.class_name).sort();
+  const sbxMigratedClasses = sbxPlatform.migrations.flatMap((m) => m.new_sqlite_classes || []).sort();
+  assert.deepEqual(sbxMigratedClasses, activeDoClasses);
+
+  // Rate limits: identical bindings, limits & periods, 100% disjoint namespace_ids
+  assert.equal(sbxPlatform.ratelimits.length, prodPlatform.ratelimits.length);
+  const prodRlIds = new Set(prodPlatform.ratelimits.map((r) => String(r.namespace_id)));
+  for (let i = 0; i < prodPlatform.ratelimits.length; i++) {
+    assert.equal(sbxPlatform.ratelimits[i].name, prodPlatform.ratelimits[i].name);
+    assert.deepEqual(sbxPlatform.ratelimits[i].simple, prodPlatform.ratelimits[i].simple);
+    assert.ok(!prodRlIds.has(String(sbxPlatform.ratelimits[i].namespace_id)), `RL namespace_id overlap: ${sbxPlatform.ratelimits[i].namespace_id}`);
+  }
+
+  // Disjoint names, routes, D1, R2, KV, service bindings, and omitted send_email
+  assert.equal(sbxPlatform.name, 'game-creator-platform-sandbox');
+  assert.notEqual(sbxPlatform.name, prodPlatform.name);
+  assert.equal(sbxPlatform.send_email, undefined, 'sandbox must NEVER bind send_email');
+  assert.ok(Array.isArray(prodPlatform.send_email) && prodPlatform.send_email.length === 1);
+
+  const prodRoutes = new Set(prodPlatform.routes.map((r) => r.pattern));
+  for (const r of sbxPlatform.routes) {
+    assert.ok(!prodRoutes.has(r.pattern), `route overlap: ${r.pattern}`);
+  }
+  assert.deepEqual(
+    sbxPlatform.routes.map((r) => r.pattern),
+    ['sandbox.hearthcade.com', 'creator-sandbox.hearthcade.com', 'admin-sandbox.hearthcade.com', '*--sandbox.hearthcade.app/*'],
+  );
+
+  assert.notEqual(sbxPlatform.d1_databases[0].database_name, prodPlatform.d1_databases[0].database_name);
+  assert.notEqual(sbxPlatform.d1_databases[0].database_id, prodPlatform.d1_databases[0].database_id);
+  assert.notEqual(sbxPlatform.r2_buckets[0].bucket_name, prodPlatform.r2_buckets[0].bucket_name);
+  assert.notEqual(sbxPlatform.kv_namespaces[0].id, prodPlatform.kv_namespaces[0].id);
+  assert.equal(sbxPlatform.services[0].service, 'hearthcade-assistant-sandbox');
+  assert.notEqual(sbxPlatform.services[0].service, prodPlatform.services[0].service);
+
+  // Sandbox vars invariants
+  assert.equal(sbxPlatform.vars.DEPLOY_DRIVER, 'shared');
+  assert.equal(sbxPlatform.vars.PUBLIC_ORIGIN, 'https://sandbox.hearthcade.com');
+  assert.equal(sbxPlatform.vars.CREATOR_ORIGIN, 'https://creator-sandbox.hearthcade.com');
+  assert.equal(sbxPlatform.vars.ADMIN_ORIGIN, 'https://admin-sandbox.hearthcade.com');
+  assert.equal(sbxPlatform.vars.GAME_HOST, 'hearthcade.app');
+  assert.equal(sbxPlatform.vars.GAME_HOST_SUFFIX, '--sandbox');
+  assert.equal(sbxPlatform.vars.GAMES_BUCKET, 'gcp-sandbox-games');
+  assert.equal(sbxPlatform.vars.WISE_API_BASE, 'https://api.wise-sandbox.com');
+  assert.equal(sbxPlatform.vars.TAXBANDITS_ENV, 'sandbox');
+  assert.equal(sbxPlatform.vars.AI_GATEWAY_ID, 'hearthcade-sandbox');
+
+  assert.equal(assertSandboxConfig(sbxPlatform, 'wrangler.sandbox.jsonc'), true);
+});
+
+test('assistant configs maintain 1:1 runtime parity with disjoint sandbox bindings', () => {
+  assert.equal(prodAssistant.define?.__HC_STAGE__, '"production"');
+  assert.equal(prodAssistant.define?.['import.meta.url'], '"file:///assistant/index.js"');
+  assert.equal(sbxAssistant.define?.__HC_STAGE__, '"sandbox"');
+  assert.equal(sbxAssistant.define?.['import.meta.url'], '"file:///assistant/index.js"');
+
+  assert.equal(sbxAssistant.name, 'hearthcade-assistant-sandbox');
+  assert.equal(sbxAssistant.main, prodAssistant.main);
+  assert.equal(sbxAssistant.compatibility_date, prodAssistant.compatibility_date);
+  assert.deepEqual(sbxAssistant.compatibility_flags, prodAssistant.compatibility_flags);
+  assert.deepEqual(sbxAssistant.alias, prodAssistant.alias);
+  assert.deepEqual(sbxAssistant.limits, prodAssistant.limits);
+  assert.deepEqual(sbxAssistant.triggers, prodAssistant.triggers);
+  assert.deepEqual(sbxAssistant.ai, prodAssistant.ai);
+  assert.deepEqual(sbxAssistant.browser, prodAssistant.browser);
+
+  assert.equal(sbxAssistant.d1_databases[0].database_name, sbxPlatform.d1_databases[0].database_name);
+  assert.equal(sbxAssistant.d1_databases[0].database_id, sbxPlatform.d1_databases[0].database_id);
+  assert.equal(sbxAssistant.r2_buckets[0].bucket_name, sbxPlatform.r2_buckets[0].bucket_name);
+  assert.equal(sbxAssistant.services[0].service, 'game-creator-platform-sandbox');
+  assert.equal(sbxAssistant.vars.PLAY_ORIGIN, 'https://sandbox.hearthcade.com');
+  assert.equal(sbxAssistant.vars.CREATOR_ORIGIN, 'https://creator-sandbox.hearthcade.com');
+  assert.equal(sbxAssistant.vars.AI_GATEWAY_ID, 'hearthcade-sandbox');
+
+  assert.equal(assertSandboxConfig(sbxAssistant, 'assistant/wrangler.sandbox.jsonc'), true);
+});
+
+test('sandbox-guard rejects all production hosts, gcp-staging, live secrets, and prod resource IDs', () => {
+  for (const badUrl of [
+    'https://hearthcade.com',
+    'https://www.hearthcade.com',
+    'https://creator.hearthcade.com',
+    'https://admin.hearthcade.com',
+    'https://gcp-abc123-live.hearthcade.app',
+    'https://gcp-staging.sanchai-a65.workers.dev',
+  ]) {
+    assert.throws(() => assertSandboxUrl(badUrl), (e) => e.exitCode === 2, `should block ${badUrl}`);
+  }
+  for (const okUrl of [
+    'https://sandbox.hearthcade.com',
+    'https://creator-sandbox.hearthcade.com',
+    'https://admin-sandbox.hearthcade.com',
+    'https://gcp-abc123-live--sandbox.hearthcade.app',
+    'http://localhost:8787',
+  ]) {
+    assert.ok(assertSandboxUrl(okUrl), `should allow ${okUrl}`);
+  }
+
+  assert.throws(() => assertNoLiveSecrets({ STRIPE_SECRET_KEY: 'sk_live_abc' }), (e) => e.exitCode === 2);
+  assert.throws(() => assertNoLiveSecrets({ STRIPE_SECRET_KEY: 'rk_live_abc' }), (e) => e.exitCode === 2);
+  assert.throws(() => assertNoLiveSecrets({ WISE_API_BASE: 'https://api.wise.com' }), (e) => e.exitCode === 2);
+  assert.throws(() => assertNoLiveSecrets({ TAXBANDITS_ENV: 'live' }), (e) => e.exitCode === 2);
+  assert.doesNotThrow(() => assertNoLiveSecrets({ STRIPE_SECRET_KEY: 'sk_test_123', WISE_API_BASE: 'https://api.wise-sandbox.com', TAXBANDITS_ENV: 'sandbox' }));
+
+  assert.throws(() => assertSandboxConfig(prodPlatform, 'wrangler.jsonc'), (e) => e.exitCode === 2);
+  assert.throws(() => assertSandboxConfig({ ...sbxPlatform, send_email: [{ name: 'EMAIL' }] }, 'bad'), (e) => e.exitCode === 2);
+  assert.doesNotThrow(() => assertSandboxConfig(sbxPlatform, 'wrangler.sandbox.jsonc', { requireProvisionedIds: true }));
+  assert.doesNotThrow(() => assertSandboxConfig(sbxAssistant, 'assistant/wrangler.sandbox.jsonc', { requireProvisionedIds: true }));
+  assert.throws(
+    () => assertSandboxConfig({ ...sbxPlatform, d1_databases: [{ ...sbxPlatform.d1_databases[0], database_id: '00000000-0000-0000-0000-000000000001' }] }, 'placeholder-d1', { requireProvisionedIds: true }),
+    (e) => e.exitCode === 2,
+  );
+  assert.throws(
+    () => assertSandboxConfig({ ...sbxPlatform, kv_namespaces: [{ ...sbxPlatform.kv_namespaces[0], id: '00000000000000000000000000000001' }] }, 'placeholder-kv', { requireProvisionedIds: true }),
+    (e) => e.exitCode === 2,
+  );
+});
+
+test('package.json scripts, CI workflow dry-run + DCE gate, and paytest migration defaults are wired', () => {
+  for (const name of ['sandbox:deploy', 'sandbox:seed', 'sandbox:reset', 'sandbox:verify-dce', 'smoke:sandbox', 'sandbox:smoke', 'e2e:sandbox', 'sandbox:e2e']) {
+    assert.ok(pkg.scripts[name], `missing package.json script: ${name}`);
+  }
+  assert.match(ciYml, /npm run sandbox:verify-dce/);
+  assert.match(ciYml, /--config wrangler\.jsonc/);
+  assert.match(ciYml, /--config wrangler\.sandbox\.jsonc/);
+  assert.match(ciYml, /--config assistant\/wrangler\.jsonc/);
+  assert.match(ciYml, /--config assistant\/wrangler\.sandbox\.jsonc/);
+
+  const payLib = readFileSync(join(root, 'paytest/tests/lib.mjs'), 'utf8');
+  const payRun = readFileSync(join(root, 'paytest/run.sh'), 'utf8');
+  const payDeploy = readFileSync(join(root, 'paytest/deploy.sh'), 'utf8');
+  assert.match(payLib, /https:\/\/sandbox\.hearthcade\.com/);
+  assert.match(payLib, /hearthcade\.com/);
+  assert.match(payRun, /https:\/\/sandbox\.hearthcade\.com/);
+  assert.match(payRun, /REFUSED/);
+  assert.match(payDeploy, /wrangler\.sandbox\.jsonc/);
+  assert.match(payDeploy, /gcp-sandbox-db/);
+});
+
+test('sandbox-seed.mjs seeds only valid SETTING_DEFS keys with well-typed values and required launch switches', () => {
+  const keys = Object.keys(SANDBOX_SEED_SETTINGS);
+  assert.ok(keys.length >= 15);
+  for (const [k, raw] of Object.entries(SANDBOX_SEED_SETTINGS)) {
+    const def = SETTING_DEFS[k];
+    assert.ok(def, `sandbox-seed.mjs contains unknown setting key: ${k}`);
+    const parsed = JSON.parse(raw);
+    if (def.type === 'bool') assert.equal(typeof parsed, 'boolean', `${k} must be JSON boolean`);
+    else if (def.type === 'int' || def.type === 'cents' || def.type === 'number') assert.equal(typeof parsed, 'number', `${k} must be JSON number`);
+    else if (def.type === 'text') assert.equal(typeof parsed, 'string', `${k} must be JSON string`);
+  }
+  for (const required of [
+    'content_ai_daily',
+    'dup_ai_daily',
+    'open_impl_ai_daily',
+    'assistant_daily_messages',
+    'player_assistant_daily_messages',
+    'party_voice_enabled',
+    'gbp_prices_confirmed',
+    'min_paid_price_cents',
+    'payout_reserve_floor_set',
+    'payout_reserve_floor_cents',
+    'new_creator_reserve_set',
+    'new_creator_reserve_percent',
+  ]) {
+    assert.ok(Object.hasOwn(SANDBOX_SEED_SETTINGS, required), `sandbox-seed.mjs missing required setting: ${required}`);
+  }
+  assert.equal(Object.hasOwn(SANDBOX_SEED_SETTINGS, 'voice_enabled'), false);
+  assert.equal(Object.hasOwn(SANDBOX_SEED_SETTINGS, 'ai_daily_budget'), false);
+});

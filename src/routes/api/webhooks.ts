@@ -11,6 +11,7 @@ import { recordEvent, taxbanditsMode, webhookValid } from '../../taxbandits';
 import { readCapped, sha256 } from '../../util';
 import { inboxStripeEvent, processStripeEvent, retryStripeEvents } from '../../services/orders';
 import { createRouter } from './shared';
+import type {} from '../../sandbox/stage';
 
 export { processStripeEvent, retryStripeEvents };
 
@@ -26,7 +27,9 @@ async function handleStripeWebhook(c: Ctx) {
   const body = await readWebhookText(c);
   if (body === null) return c.json({ error: 'Webhook payload too large.', code: 'too_large' }, 413);
   const { event } = await verifyWebhook(c.env, body, c.req.header('stripe-signature') || null);
-  if (!eventMatchesKey(c.env, event)) return c.json({ received: true, ignored: 'mode' });
+  if ((typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox' && event.livemode === true) || !eventMatchesKey(c.env, event)) {
+    return c.json({ received: true, ignored: 'mode' });
+  }
   if (event.account) return c.json({ received: true, ignored: 'account' });
   if (!(await inboxStripeEvent(c.env, event))) return c.json({ received: true, duplicate: true });
   const work = processStripeEvent(c.env, event).catch((e) =>
@@ -101,7 +104,7 @@ async function handleDiditWebhook(c: Ctx) {
     timestamp: c.req.header('x-timestamp') || null,
   });
   if (!r.ok) return c.json({ error: 'bad signature' }, 400);
-  if (!r.session) return c.json({ received: true, ignored: 'session' });
+  if (!r.session) return c.json({ received: true, ignored: r.ignored || 'session' });
   const work = refreshCheck(c.env, r.session).catch((err) =>
     console.error('identity webhook failed, left for the scheduled job', r.session, (err as Error).message),
   );

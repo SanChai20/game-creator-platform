@@ -7,7 +7,10 @@
 // not take the platform's AI down with it, so a call refused for that reason is made once more without the gateway, and
 // the miss is logged. Any other error (a spend limit reached, a model error) is the caller's to handle, as before.
 
-export interface GatewayEnv { AI_GATEWAY_ID?: string; PUBLIC_ORIGIN?: string; PLAY_ORIGIN?: string }
+import type { Env } from './env';
+import type {} from './sandbox/stage';
+
+export interface GatewayEnv { AI_GATEWAY_ID?: string; PUBLIC_ORIGIN?: string; PLAY_ORIGIN?: string; OAUTH_KV?: Env['OAUTH_KV'] }
 
 /** The gateway's name, or '' when calls go straight to Workers AI. */
 export const gatewayId = (env: GatewayEnv) => String(env.AI_GATEWAY_ID || '').trim();
@@ -37,6 +40,10 @@ export const gatewayMissing = (e: unknown) => {
 
 /** env.AI.run through the gateway, falling back to a direct call only when the named gateway does not exist. */
 export async function runAi(env: GatewayEnv & { AI?: Ai }, model: string, input: unknown, metadata?: Record<string, string | number | boolean>): Promise<any> {
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    const mocked = await (await import('./sandbox/mocks')).mockSandboxAiIntercept(env, model, input);
+    if (mocked.intercepted) return mocked.result;
+  }
   const ai = env.AI as any;
   const opts = gatewayOptions(env, metadata);
   if (!opts) return ai.run(model, input);

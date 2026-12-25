@@ -20,6 +20,7 @@ import { aiNameMatch, screenCreator } from './sanctions';
 import { hasNonLatin, transliterateToLatin, transliterationVariants } from './sanctions-core';
 import { wiseMode } from './wise';
 import { keyMode as stripeKeyMode } from './stripe-sandbox';
+import type {} from './sandbox/stage';
 
 export const DIDIT_API_DEFAULT = 'https://verification.didit.me';
 /** checks a creator may start in 30 days (each live check is billed) */
@@ -43,11 +44,20 @@ export const identityReady = (env: Env) => !!(env.DIDIT_API_KEY && env.DIDIT_WOR
 /** A call to Didit's API. Didit answers 429 when its rate limit is reached; the caller sees a short "try again". */
 export async function didit<T = any>(env: Env, method: 'GET' | 'POST', path: string, body?: unknown, idem?: string): Promise<T> {
   if (!env.DIDIT_API_KEY) throw new AppError(503, 'Identity checks are not available yet.', 'identity_unavailable');
-  const res = await fetch(`${(env.DIDIT_API_BASE || DIDIT_API_DEFAULT).replace(/\/+$/, '')}${path}`, {
-    method,
-    headers: { 'x-api-key': env.DIDIT_API_KEY, accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}), ...(idem ? { 'Idempotency-Key': idem } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  let res: Response;
+  try {
+    const sbxFault = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
+      ? await (await import('./sandbox/mocks')).maybeSandboxTier1Fault(env, 'didit')
+      : null;
+    res = sbxFault ?? await fetch(`${(env.DIDIT_API_BASE || DIDIT_API_DEFAULT).replace(/\/+$/, '')}${path}`, {
+      method,
+      headers: { 'x-api-key': env.DIDIT_API_KEY, accept: 'application/json', ...(body ? { 'content-type': 'application/json' } : {}), ...(idem ? { 'Idempotency-Key': idem } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch (e) {
+    console.error(JSON.stringify({ event: 'didit_unreachable', path: path.replace(/[0-9a-f-]{36}/g, ':id'), detail: String((e as Error)?.message || e).slice(0, 200) }));
+    throw new AppError(502, 'The identity check could not be reached. Try again later.', 'identity_upstream');
+  }
   const text = await res.text();
   if (res.status === 429) throw new AppError(503, 'Identity checks are busy. Try again in a minute.', 'identity_busy');
   if (!res.ok) {
@@ -166,6 +176,13 @@ export async function applyDecision(env: Env, d: any): Promise<{ status: CheckSt
   if (String(d.vendor_data || '') !== row.user_id) {
     console.error(JSON.stringify({ event: 'identity_vendor_mismatch', session: sid }));
     return { status: 'unknown', changed: false };
+  }
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    const guards = await import('./sandbox/guards');
+    if (guards.isLiveDiditDecision(d)) {
+      console.error(JSON.stringify({ event: 'sandbox_live_guard', vendor: 'didit', session: sid }));
+      guards.assertSandboxDiditDecision(d);
+    }
   }
   const envRaw = String(d.environment ?? '').trim().toLowerCase();
   const t = now(), env_ = envRaw === 'sandbox' ? 'sandbox' : envRaw === 'live' ? 'live' : null;
@@ -463,7 +480,11 @@ export async function drainBlocklistRetries(env: Env, max = 20): Promise<number>
  * A Didit webhook delivery. Signed deliveries are checked against DIDIT_WEBHOOK_SECRET (X-Signature: HMAC-SHA256 of the
  * raw body, and X-Timestamp within 5 minutes). Fails closed when DIDIT_WEBHOOK_SECRET is missing.
  */
-export async function webhookSession(env: Env, raw: string, headers: { signature?: string | null; timestamp?: string | null }): Promise<{ ok: boolean; session: string | null }> {
+export async function webhookSession(
+  env: Env,
+  raw: string,
+  headers: { signature?: string | null; timestamp?: string | null },
+): Promise<{ ok: boolean; session: string | null; ignored?: 'session' | 'environment' }> {
   if (!env.DIDIT_WEBHOOK_SECRET) {
     console.error(JSON.stringify({ event: 'didit_webhook_secret_missing' }));
     return { ok: false, session: null };
@@ -475,6 +496,13 @@ export async function webhookSession(env: Env, raw: string, headers: { signature
   let e: any;
   try { e = JSON.parse(raw || '{}'); } catch { return { ok: false, session: null }; }
   const sid = String(e?.session_id || '');
+  if (!sid) return { ok: true, session: null };
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    if ((await import('./sandbox/guards')).isLiveDiditDecision(e)) {
+      console.error(JSON.stringify({ event: 'sandbox_live_guard', vendor: 'didit_webhook', session: sid.slice(0, 64) }));
+      return { ok: true, session: null, ignored: 'environment' };
+    }
+  }
   if (!/^[0-9a-f-]{36}$/i.test(sid)) return { ok: true, session: null };
   const known = await env.DB.prepare('SELECT 1 FROM identity_checks WHERE session_id = ?').bind(sid).first();
   return { ok: true, session: known ? sid : null };

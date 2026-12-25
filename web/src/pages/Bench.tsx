@@ -14,7 +14,7 @@ import './bench.css';
 // the player and the feedback editor load when a preview first opens
 const PreviewPane = lazy(() => import('../bench-preview').then((m) => ({ default: m.PreviewPane })));
 
-type Session = { client_secret: string; publishable_key: string; sdk: string };
+type Session = { client_secret: string; publishable_key?: string; bench_key?: string; sdk?: string; sdk_url?: string };
 type BenchError = { code: string; message?: string; status?: number };
 type Instance = {
   mount(el: HTMLElement): Promise<unknown>; updateContext?(c: Record<string, unknown>): void; destroy?(): void;
@@ -105,10 +105,12 @@ export function Bench() {
     (async () => {
       // the first session tells the page which script and key to use; later secrets (the SDK refreshes) are fetched anew
       const first = await api<Session>('/norulo/session', { method: 'POST', body: {} });
-      await loadScript(first.sdk);
+      const sdkUrl = first.sdk || first.sdk_url || '';
+      const pubKey = first.publishable_key || first.bench_key || '';
+      await loadScript(sdkUrl);
       if (gone || !window.Norulo || !host.current) return;
       let spare: string | null = first.client_secret;
-      const bench = await window.Norulo.loadBench(first.publishable_key);
+      const bench = await window.Norulo.loadBench(pubKey);
       if (gone || !host.current) return;
       own = bench.create({
         readyTimeoutMs: 45_000,   // slow connections get their time before it counts as failed
