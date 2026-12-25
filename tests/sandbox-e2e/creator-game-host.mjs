@@ -144,6 +144,75 @@ export function buildCreateProjectArgs(run) {
   };
 }
 
+/**
+ * Validates Set-Cookie headers emitted by the shared game host (`*--sandbox.hearthcade.app`).
+ * Game launches may ONLY emit the host-only play-token cookie (`__Host-gcp_t` on HTTPS, `gcp_t` on HTTP)
+ * with NO `Domain=` attribute and NEVER any platform session/admin cookie.
+ */
+export function assertGameHostCookies(setCookies, pageUrl, label = 'game host') {
+  const isHttps = String(pageUrl).startsWith('https://');
+  const expectedName = isHttps ? '__Host-gcp_t' : 'gcp_t';
+  for (const raw of setCookies || []) {
+    const parts = String(raw).split(';').map((p) => p.trim());
+    const first = parts.shift() || '';
+    const eq = first.indexOf('=');
+    const name = eq > 0 ? first.slice(0, eq).trim() : '';
+    assert.equal(
+      name,
+      expectedName,
+      `${label} emitted forbidden Set-Cookie "${name}" (only host-only ${expectedName} allowed): ${raw}`,
+    );
+    assert.ok(
+      !parts.some((p) => /^domain=/i.test(p)),
+      `${label} ${expectedName} cookie must NOT set Domain= attribute: ${raw}`,
+    );
+    if (isHttps) {
+      assert.ok(parts.some((p) => /^secure$/i.test(p)), `${label} ${expectedName} must be Secure: ${raw}`);
+      assert.ok(parts.some((p) => /^httponly$/i.test(p)), `${label} ${expectedName} must be HttpOnly: ${raw}`);
+    }
+  }
+}
+
+async function fetchAndVerifyGameDocument(launchUrl, label) {
+  const parsedLaunch = new URL(launchUrl);
+  const first = await fetch(launchUrl, { redirect: 'manual', signal: AbortSignal.timeout(45_000) });
+  assert.match(
+    first.headers.get('x-robots-tag') || '',
+    /noindex.*nofollow/i,
+    `${label} initial response missing X-Robots-Tag noindex, nofollow: ${first.headers.get('x-robots-tag')}`,
+  );
+  const firstCookies = typeof first.headers.getSetCookie === 'function' ? first.headers.getSetCookie() : [];
+  assertGameHostCookies(firstCookies, launchUrl, `${label} launch`);
+
+  let docRes = first;
+  let docUrl = launchUrl;
+  if (first.status === 302) {
+    const loc = first.headers.get('location') || '';
+    assert.ok(loc, `${label} 302 launch response missing Location header`);
+    const resolved = new URL(loc, launchUrl);
+    assert.equal(
+      resolved.origin,
+      parsedLaunch.origin,
+      `${label} 302 redirect escaped game host origin: ${resolved.origin} !== ${parsedLaunch.origin}`,
+    );
+    assert.ok(resolved.pathname.includes('/~t/'), `${label} 302 Location expected /~t/ path, got: ${loc}`);
+    docUrl = resolved.href;
+    docRes = await fetch(docUrl, { redirect: 'manual', signal: AbortSignal.timeout(45_000) });
+  }
+
+  assert.equal(docRes.status, 200, `${label} document returned HTTP ${docRes.status} (${docUrl})`);
+  assert.match(
+    docRes.headers.get('x-robots-tag') || '',
+    /noindex.*nofollow/i,
+    `${label} document missing X-Robots-Tag noindex, nofollow: ${docRes.headers.get('x-robots-tag')}`,
+  );
+  const docCookies = typeof docRes.headers.getSetCookie === 'function' ? docRes.headers.getSetCookie() : [];
+  assertGameHostCookies(docCookies, docUrl, `${label} document`);
+  const html = await docRes.text();
+  assert.ok(html.includes('/sdk/gcp.js'), `${label} HTML missing injected /sdk/gcp.js`);
+  return { docRes, docUrl, html };
+}
+
 export async function runCreatorGameHostSuite(shared) {
   const ctx = createSuiteContext({ ...shared, suiteName: SUITE_NAME });
   const { config, run, control, ledger, check } = ctx;
@@ -419,14 +488,8 @@ export async function runCreatorGameHostSuite(shared) {
       assert.equal(parsedPreview.hostname, expectedHost, `expected preview host ${expectedHost}, got ${parsedPreview.hostname}`);
     }
 
-    // Fetch preview HTML on *--sandbox.hearthcade.app
-    const doc = await fetch(previewUrl, { redirect: 'manual' });
-    assert.equal(doc.status, 200, `preview HTML returned ${doc.status}`);
-    const html = await doc.text();
-    assert.ok(html.includes('/sdk/gcp.js'), 'preview HTML missing injected /sdk/gcp.js');
-    assert.match(doc.headers.get('x-robots-tag') || '', /noindex.*nofollow/i, `preview missing X-Robots-Tag noindex, nofollow: ${doc.headers.get('x-robots-tag')}`);
-    const gameSetCookies = typeof doc.headers.getSetCookie === 'function' ? doc.headers.getSetCookie() : [];
-    assert.equal(gameSetCookies.length, 0, `game host MUST emit zero Set-Cookie headers, got: ${JSON.stringify(gameSetCookies)}`);
+    // Fetch preview launch on *--sandbox.hearthcade.app (302 -> /~t/<token>/ -> 200 HTML)
+    await fetchAndVerifyGameDocument(previewUrl, 'preview game');
 
     // Server code must never be served as a static file
     const leak = await fetch(`${previewBase}server/index.js?gcp_t=${encodeURIComponent(playToken)}`);
@@ -434,7 +497,7 @@ export async function runCreatorGameHostSuite(shared) {
     assert.ok([400, 401, 404].includes(leak.status), `server/index.js must not be served statically (got ${leak.status})`);
     assert.ok(!leakBody.includes('/api/ssrf'), 'server/index.js contents leaked');
 
-    // Attempt live publish if account/settings allow; verify live host headers too
+    // Attempt live publish if account/settings allow; verify live host headers & 302 -> 200 launch too
     const pub = await mcpCall('publish', { project: projectId, version: ver.version });
     if (!pub.rpcError && !pub.isError && pub.data?.live) {
       const livePlay = await player.client.post(`/api/games/${encodeURIComponent(projectSlug)}/play`, {}, { withSandboxToken: true });
@@ -445,11 +508,7 @@ export async function runCreatorGameHostSuite(shared) {
           const expectedLiveHost = `gcp-${projectId}-live${config.gameHostSuffix}.${config.gameHost}`;
           assert.equal(parsedLive.hostname, expectedLiveHost, `expected live host ${expectedLiveHost}, got ${parsedLive.hostname}`);
         }
-        const liveDoc = await fetch(liveUrl, { redirect: 'manual' });
-        assert.equal(liveDoc.status, 200, `live game HTML returned ${liveDoc.status}`);
-        assert.match(liveDoc.headers.get('x-robots-tag') || '', /noindex.*nofollow/i, 'live game missing X-Robots-Tag noindex, nofollow');
-        const liveCookies = typeof liveDoc.headers.getSetCookie === 'function' ? liveDoc.headers.getSetCookie() : [];
-        assert.equal(liveCookies.length, 0, `live game host MUST emit zero Set-Cookie headers, got: ${JSON.stringify(liveCookies)}`);
+        await fetchAndVerifyGameDocument(liveUrl, 'live game');
       }
     }
 
@@ -530,11 +589,24 @@ export async function runCreatorGameHostSuite(shared) {
     ws1.ws.close(1000, 'done');
     ws2.ws.close(1000, 'done');
 
-    // SocialHub CSWSH negative check (untrusted Origin rejected 403)
-    const cswsh = await creator.client.get('/api/social/ws', {
-      headers: { origin: 'https://evil.example', upgrade: 'websocket' },
+    // SocialHub CSWSH negative check: origin check runs BEFORE Upgrade check (src/routes/social.ts:65-68).
+    // Sending plain HTTP GET (no Upgrade header, avoiding undici proxy reject) verifies bad Origin -> 403
+    // while valid Origin without Upgrade -> 426 upgrade_required.
+    const cswshBad = await creator.client.get('/api/social/ws', {
+      spoofOrigin: 'https://evil.example',
     });
-    assert.equal(cswsh.status, 403, `SocialHub cross-origin WS upgrade must return 403, got ${cswsh.status}`);
+    assert.equal(cswshBad.status, 403, `SocialHub cross-origin WS request must return 403, got ${cswshBad.status}: ${cswshBad.text.slice(0, 200)}`);
+    assert.equal(cswshBad.json?.code, 'csrf');
+
+    const cswshGoodNoUpgrade = await creator.client.get('/api/social/ws', {
+      spoofOrigin: config.play,
+    });
+    assert.equal(
+      cswshGoodNoUpgrade.status,
+      426,
+      `SocialHub same-origin non-upgrade request must pass CSRF and return 426, got ${cswshGoodNoUpgrade.status}: ${cswshGoodNoUpgrade.text.slice(0, 200)}`,
+    );
+    assert.equal(cswshGoodNoUpgrade.json?.code, 'upgrade_required');
 
     // SocialHub authenticated WebSocket connect + live delivery roundtrip
     const socialWs = await openWebSocket(`${wsBase}/api/social/ws?vis=1`, {

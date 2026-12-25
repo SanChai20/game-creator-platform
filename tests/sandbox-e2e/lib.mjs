@@ -414,7 +414,7 @@ export function createHttpClient(defaultOrigin, opts = {}) {
       redirect: extra.redirect || 'manual',
       headers,
       body: fetchBody,
-      signal: extra.signal || AbortSignal.timeout(extra.timeoutMs || 30_000),
+      signal: extra.signal || AbortSignal.timeout(extra.timeoutMs || 45_000),
     });
 
     const setCookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
