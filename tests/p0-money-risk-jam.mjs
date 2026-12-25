@@ -305,6 +305,25 @@ test('R1-P0-2 & OPEN-3: SQL WHERE guard protects funding markers against stale r
     sql.prepare('DELETE FROM payouts WHERE id = ?').run(pid);
   }
 
+  // Part A2 (08 PF1..PF5 compatibility): a row already in status='unknown', hold_reason='fund_unknown' whose Wise
+  // transfer is confirmed 'incoming_payment_waiting' transitions cleanly to 'funding' / 'prefund:payouts_paused' when
+  // blocked before funding, while still protecting a concurrent fund_created:* write in SQL.
+  {
+    const recId = sql.prepare("SELECT wise_recipient_id AS r FROM payout_profiles WHERE user_id = 'u_maker'").get().r;
+    const t = Date.now();
+    const q1 = await wise.quote({ target: 'GBP', targetMinor: 10000, recipientId: recId });
+    const tr1 = await wise.createTransfer({ recipientId: recId, quoteId: q1.id, customerTransactionId: crypto.randomUUID(), reference: 'HC' });
+    sql.prepare(`
+      INSERT INTO payouts (id, user_id, amount_pence, withholding_pence, net_pence, status, recipient_id, target_currency, quote_id, quote_expires_at, target_estimate, min_receipt, wise_transfer_id, wise_status, hold_reason, requested_at, authorized_at, updated_at)
+      VALUES ('po_pf_unk', 'u_maker', 10000, 0, 10000, 'unknown', ?, 'GBP', ?, ?, 10000, 10000, ?, 'incoming_payment_waiting', 'fund_unknown', ?, ?, ?)
+    `).run(recId, q1.id, t + 600_000, tr1.id, t, t, t);
+    const resPf = await P.runPayouts(env, { ...S, payouts_enabled: false }, wise);
+    assert.equal(resPf.prefund_hold, 1);
+    const afterPf = sql.prepare("SELECT status, hold_reason FROM payouts WHERE id = 'po_pf_unk'").get();
+    assert.deepEqual([afterPf.status, afterPf.hold_reason], ['funding', 'prefund:payouts_paused']);
+    sql.prepare("DELETE FROM payouts WHERE id = 'po_pf_unk'").run();
+  }
+
   // Part B (OPEN-3): unfunded authorized payout hitting unexpected non-WiseUnknown step error moves to held/step_error + alerts once
   const q = await P.requestPayout(env, S, 'u_maker', 10000, wise);
   await P.authorizePayout(env, 'u_maker', q.id, wise);

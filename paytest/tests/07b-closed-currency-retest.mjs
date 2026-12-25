@@ -80,7 +80,8 @@ async function prepare(cur, a, n) {
   const b = await cr.put('/api/console/payout-recipient', { type: a.type, details: d });
   if (b.status !== 200) { x.stop = `link refused ${b.status} ${b.json?.code}: ${JSON.stringify(b.json?.fields || b.json?.error || '').slice(0, 300)}`; return x; }
   const prof = b.json.profile;
-  x.recipient = prof.wise_recipient_id;
+  const dbProf = (await sql('SELECT wise_recipient_id FROM payout_profiles WHERE user_id = ?', [cr.id]))[0] || {};
+  x.recipient = dbProf.wise_recipient_id;
   await admin.post(`/api/admin/payouts/profiles/${cr.id}/checks`, { tier2: { status: 'approved', ref: 'paytest' } });
   const f = await admin.post(`/api/admin/payouts/profiles/${cr.id}/checks`, prof.verification_status === 'fallback' ? { fallback_doc: true, first_payout: true } : { first_payout: true });
   if (f.status !== 200) { x.stop = `checks ${f.status} ${f.text.slice(0, 200)}`; return x; }

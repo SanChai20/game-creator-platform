@@ -86,11 +86,12 @@ check(S, 'K6 account details Wise rejects are refused with Wise\'s field errors 
 }
 const b1 = await c1.put('/api/console/payout-recipient', { type: 'sort_code', details: details(0) });
 const prof1 = b1.json?.profile || {};
-const wr1 = prof1.wise_recipient_id ? (await wise('GET', '/v2/accounts/' + prof1.wise_recipient_id)).json : null;
-check(S, 'K7 a valid account is created at Wise in the creator\'s legal name', b1.status === 200 && !!wr1 && wr1.active === true && wr1.name?.fullName === prof1.legal_name && wr1.currency === 'GBP', { status: b1.status, recipient: prof1.wise_recipient_id, wise_name_matches: wr1?.name?.fullName === prof1.legal_name, type: wr1?.type });
+const dbProf1 = (await sql('SELECT wise_recipient_id, recipient_hash, verification_outcome FROM payout_profiles WHERE user_id = ?', [c1.id]))[0] || {};
+const wr1 = dbProf1.wise_recipient_id ? (await wise('GET', '/v2/accounts/' + dbProf1.wise_recipient_id)).json : null;
+check(S, 'K7 a valid account is created at Wise in the creator\'s legal name', b1.status === 200 && !!wr1 && wr1.active === true && wr1.name?.fullName === prof1.legal_name && wr1.currency === 'GBP' && prof1.wise_recipient_id === undefined && prof1.recipient_hash === undefined, { status: b1.status, recipient: dbProf1.wise_recipient_id, wise_name_matches: wr1?.name?.fullName === prof1.legal_name, type: wr1?.type });
 const stored = JSON.stringify([await sql('SELECT * FROM payout_profiles WHERE user_id = ?', [c1.id]), await sql('SELECT * FROM payout_recipients WHERE user_id = ?', [c1.id])]);
 check(S, 'K8 the platform keeps only Wise\'s recipient id and the last digits, never the account number', !stored.includes(ACCOUNTS[0][1]) && !stored.includes(ACCOUNTS[0][0]) && prof1.recipient_last4 === ACCOUNTS[0][1].slice(-4), { last4: prof1.recipient_last4, summary: prof1.recipient_summary });
-check(S, 'K9 Wise gave no name-check result in the sandbox, so the account waits for the fallback check', prof1.verification_status === 'fallback', { verification_status: prof1.verification_status, outcome: prof1.verification_outcome });
+check(S, 'K9 Wise gave no name-check result in the sandbox, so the account waits for the fallback check', prof1.verification_status === 'fallback', { verification_status: prof1.verification_status, outcome: dbProf1.verification_outcome ?? null });
 const rr = await request(c1, MIN);
 check(S, 'K10 no withdrawal while the account check is open', rr.status === 409 && rr.json?.code === 'recipient_review', [rr.status, rr.json?.code]);
 const notAdmin = await c1.post(`/api/admin/payouts/profiles/${c1.id}/checks`, { fallback_doc: true });
@@ -242,8 +243,9 @@ await checks(c3.id, { tier2: { status: 'approved', ref: 'paytest' } });
 // the payout account is changed while a withdrawal waits
 const ch = await c3.put('/api/console/payout-recipient', { type: 'sort_code', details: details(0) }, { 'x-paytest-fresh': '1' });
 const prof3 = ch.json?.profile || {};
+const dbProf3 = (await sql('SELECT wise_recipient_id FROM payout_profiles WHERE user_id = ?', [c3.id]))[0] || {};
 const r9 = await hrun(), p9 = await payout(q5.id);
-check(S, 'H6 a changed payout account can be used only after 48 hours, and its checks start again', ch.status === 200 && prof3.recipient_usable_at > Date.now() + 47 * 3600000 && prof3.verification_status === 'fallback' && String(prof3.wise_recipient_id) !== String(p9.recipient_id), { usable_in_hours: Math.round((prof3.recipient_usable_at - Date.now()) / 3600000), verification_status: prof3.verification_status });
+check(S, 'H6 a changed payout account can be used only after 48 hours, and its checks start again', ch.status === 200 && prof3.recipient_usable_at > Date.now() + 47 * 3600000 && prof3.verification_status === 'fallback' && !!dbProf3.wise_recipient_id && String(dbProf3.wise_recipient_id) !== String(p9.recipient_id), { usable_in_hours: Math.round((prof3.recipient_usable_at - Date.now()) / 3600000), verification_status: prof3.verification_status });
 check(S, 'H7 the withdrawal authorised for the old account is not sent to the new one: it waits (recipient_changed)', p9.status === 'held' && p9.hold_reason === 'recipient_changed' && !p9.wise_transfer_id, { run: r9, hold_reason: p9.hold_reason });
 const oldRec = (await sql('SELECT replaced_at, deactivated_at FROM payout_recipients WHERE id = ?', [String(p9.recipient_id)]))[0];
 check(S, 'H8 the old account is kept while a withdrawal still names it', !!oldRec?.replaced_at && !oldRec?.deactivated_at && (await wise('GET', '/v2/accounts/' + p9.recipient_id)).json?.active === true, oldRec);

@@ -1048,15 +1048,23 @@ async function refundedPence(env: Env, transferId: string): Promise<number | nul
   return r.refund_amount;
 }
 
-/** SQL guard preventing pre-fund hold/quote updates from clobbering a funding-in-flight marker (#678 / OPEN-1). */
-const FUNDING_MARKER_GUARD = " AND COALESCE(hold_reason, '') NOT LIKE 'fund_created:%' AND COALESCE(hold_reason, '') NOT IN ('fund_unknown', 'cancel_fund_unknown')";
+/** SQL guards preventing pre-fund hold/quote updates from clobbering a funding-in-flight marker (#678 / OPEN-1).
+ *  'all' preserves fund_created:*, fund_unknown, and cancel_fund_unknown; 'created_or_cancel' preserves fund_created:*
+ *  and cancel_fund_unknown while letting follow()/fundGate()/lastGate() transition a row that started in fund_unknown
+ *  once Wise confirmed incoming_payment_waiting (08 PF1..PF5). */
+const FUNDING_MARKER_GUARD_ALL = " AND COALESCE(hold_reason, '') NOT LIKE 'fund_created:%' AND COALESCE(hold_reason, '') NOT IN ('fund_unknown', 'cancel_fund_unknown')";
+const FUNDING_MARKER_GUARD_CREATED = " AND COALESCE(hold_reason, '') NOT LIKE 'fund_created:%' AND COALESCE(hold_reason, '') != 'cancel_fund_unknown'";
+type FundingMarkerGuard = false | true | 'all' | 'created_or_cancel';
+const prefundGuard = (p: PayoutRow): FundingMarkerGuard => heldReason(p) === 'fund_unknown' ? 'created_or_cancel' : 'all';
 
 /** A guarded status change: only from one of `from`. `unsent` also requires that nothing was created at Wise for it yet
  *  (no transfer id, never funded), for every change made before a transfer exists. `preserveFundingMarker` enforces in SQL
- *  that an existing fund_created:* / fund_unknown / cancel_fund_unknown marker is never overwritten. */
-async function setStatus(env: Env, id: string, from: string[], patch: Record<string, unknown>, unsent = false, preserveFundingMarker = false): Promise<boolean> {
+ *  that an existing funding-in-flight marker is never overwritten. */
+async function setStatus(env: Env, id: string, from: string[], patch: Record<string, unknown>, unsent = false, preserveFundingMarker: FundingMarkerGuard = false): Promise<boolean> {
   const keys = Object.keys(patch), t = now();
-  const r = await env.DB.prepare(`UPDATE payouts SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ? AND status IN (${from.map(() => '?').join(', ')})${unsent ? ' AND wise_transfer_id IS NULL AND funded_at IS NULL' : ''}${preserveFundingMarker ? FUNDING_MARKER_GUARD : ''}`)
+  const markerSql = preserveFundingMarker === 'created_or_cancel' ? FUNDING_MARKER_GUARD_CREATED
+    : preserveFundingMarker ? FUNDING_MARKER_GUARD_ALL : '';
+  const r = await env.DB.prepare(`UPDATE payouts SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ? AND status IN (${from.map(() => '?').join(', ')})${unsent ? ' AND wise_transfer_id IS NULL AND funded_at IS NULL' : ''}${markerSql}`)
     .bind(...keys.map((k) => patch[k]), t, id, ...from).run();
   return !!r.meta.changes;
 }
@@ -1888,7 +1896,7 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: {
       if (stop) {
         const c = await api.cancelTransfer(p.wise_transfer_id!).catch((err) => { if (err instanceof WiseUnknown || (err as AppError)?.code === 'wise_error') return null; throw err; });
         if (c?.status === WISE_CANCELLED) return (await restore(env, p, 'canceled', stop[0])) ? stop[1] : 'raced';
-        await setStatus(env, p.id, ['funding', 'unknown', 'held'], { status: 'funding', hold_reason: `prefund:${block}` }, false, true);
+        await setStatus(env, p.id, ['funding', 'unknown', 'held'], { status: 'funding', hold_reason: `prefund:${block}` }, false, prefundGuard(p));
         return 'cancel_pending';
       }
       const ends = ACTION_REASONS.has(block) || ENDING_REASONS.has(block) || block === 'currency_closed';
@@ -1897,7 +1905,7 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: {
       if (!ends && block !== 'payouts_paused') await alertOnce(env, p, `prefund:${block}`, 'a withdrawal waits before funding', [`Withdrawal ${p.id} (${gbp(p.amount_pence)}, Wise transfer ${p.wise_transfer_id}) by ${p.user_id} was not funded: ${block}.`,
         'The transfer stays unfunded at Wise. Lift the condition and the next run funds it, or cancel it in Admin, Payouts.']);
       const nd = nextDue({ action_due_at: p.action_due_at, hold_reason: heldReason(p) }, block, s.payout_action_days, ends);
-      if (await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `prefund:${block}`, action_due_at: nd.due }, false, true) && nd.fresh && ACTION_REASONS.has(block))
+      if (await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `prefund:${block}`, action_due_at: nd.due }, false, prefundGuard(p)) && nd.fresh && ACTION_REASONS.has(block))
         await payoutActionMail(env, p.user_id, block, { until: nd.due! }).catch((e) => console.error('payout action mail failed', e));
       return 'prefund_hold';
     }
@@ -2203,15 +2211,15 @@ async function fundGate(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings): P
     || await fundBlock(env, s, p);
   if (block) {
     const nd = nextDue({ action_due_at: p.action_due_at, hold_reason: heldReason(p) }, block, s.payout_action_days);
-    if (await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `prefund:${block}`, action_due_at: nd.due }, false, true) && nd.fresh && ACTION_REASONS.has(block))
+    if (await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `prefund:${block}`, action_due_at: nd.due }, false, prefundGuard(p)) && nd.fresh && ACTION_REASONS.has(block))
       await payoutActionMail(env, p.user_id, block, { until: nd.due! }).catch((e) => console.error('payout action mail failed', e));
     return 'prefund_hold';
   }
-  if (!s.payout_reserve_floor_set) { await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: 'reserve_floor_unset' }, false, true); return 'reserve_floor_unset'; }
+  if (!s.payout_reserve_floor_set) { await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: 'reserve_floor_unset' }, false, prefundGuard(p)); return 'reserve_floor_unset'; }
   const claimed = await claimedCash(env, p.id) + await olderWaiting(env, p);
   const floor = await reserveFloor(env, s);
   if ((await api.gbpBalance()) - floor - claimed < (cur.source_debit_pence || p.source_debit_pence || p.net_pence)) {
-    await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: 'insufficient_cash' }, false, true);
+    await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: 'insufficient_cash' }, false, prefundGuard(p));
     return 'insufficient_cash';
   }
   // The checks above wait on Wise and on several reads: the lease can run out and another consumer take over, or an
@@ -2250,7 +2258,7 @@ async function lastGate(env: Env, s: RunSettings, p: PayoutRow): Promise<string 
   if (!row || row.funded_at || (row.status !== 'funding' && row.status !== 'unknown')) return 'raced';
   if (p.final && !row.settling) return 'settlement_closed';
   if ((row.account !== 'active' && !(p.final && row.settling)) || row.eligibility !== 'approved' || row.wise_recipient_id !== row.recipient_id) {
-    await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: 'prefund:account_restricted' }, false, true);
+    await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: 'prefund:account_restricted' }, false, prefundGuard(p));
     return 'prefund_hold';
   }
   return null;
