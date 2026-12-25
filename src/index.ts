@@ -710,9 +710,8 @@ app.get('/manifest.webmanifest', (c) => {
 app.get('/robots.txt', (c) => {
   const site = c.get('site'), sites = c.get('sites');
   if (site === 'admin') return c.text(adminRobotsTxt(), 200, PUBLIC_TXT);
-  const body = site === 'creator' ? creatorRobotsTxt(sites.creator) : robotsTxt(sites.play);
-  // SEO-1: allow crawlers and social unfurlers to fetch public cover/screenshot media under /api/media/ while still disallowing /api.
-  return c.text(body.replace(/^Disallow: \/api$/m, 'Allow: /api/media/\nDisallow: /api'), 200, PUBLIC_TXT);
+  if (site === 'creator') return c.text(creatorRobotsTxt(sites.creator), 200, PUBLIC_TXT);
+  return c.text(robotsTxt(sites.play), 200, PUBLIC_TXT);
 });
 app.get('/sitemap.xml', async (c) => {
   const site = c.get('site'), sites = c.get('sites');

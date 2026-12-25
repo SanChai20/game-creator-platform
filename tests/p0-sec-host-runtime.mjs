@@ -729,9 +729,11 @@ test('SEO-1, SEO-2 & OPS-7: robots Allow:/api/media/, public media omits noindex
     INSERT INTO versions (project_id, n, status, created_at, published_at) VALUES ('g_vis', 1, 'verified', 1, 1);
   `);
 
-  // SEO-1: robots.txt Allow: /api/media/ ahead of Disallow: /api
+  // SEO-1: robots.txt Allow: /api/media/ appears once (no duplicate) ahead of Disallow: /api
   for (const origin of ['https://hearthcade.test', 'https://creator.hearthcade.test']) {
     const robots = await (await worker.fetch(new Request(`${origin}/robots.txt`), env, CTX)).text();
+    const allowMatches = robots.match(/^Allow: \/api\/media\/$/gm) || [];
+    assert.equal(allowMatches.length, 1, `${origin}/robots.txt must emit exactly one Allow: /api/media/ line`);
     const allowIdx = robots.indexOf('Allow: /api/media/');
     const disallowIdx = robots.indexOf('Disallow: /api');
     assert.ok(allowIdx >= 0 && disallowIdx > allowIdx, `${origin}/robots.txt must put Allow: /api/media/ before Disallow: /api`);
