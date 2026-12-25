@@ -523,7 +523,7 @@ export function parseNetworkOrigins(raw: unknown, origin: string, opts: NetworkC
     const h = extractDomainHost(v);
     if (!h) return;
     platRoots.add(h);
-    const bare = h.replace(/^(?:www|creator|admin)\./, '');
+    const bare = h.replace(/^(?:www|creator|admin|sandbox|creator-sandbox|admin-sandbox)\./, '');
     if (bare.includes('.')) platRoots.add(bare);
     if (bare === 'hearthcade.com') platRoots.add('hearthcade.app');
   };

@@ -14,6 +14,7 @@
 // (memory: kyc-tax-vendor). The paytest Worker drives every call here (paytest/taxbandits.ts).
 import { AppError, type Env } from './env';
 import { b64, b64u, now, safeEqual } from './util';
+import type {} from './sandbox/stage';
 
 export const TB_VERSION = 'v1.7.3';
 const HOSTS = {
@@ -85,6 +86,9 @@ async function accessToken(env: Env, mode: TbMode, f: Fetcher, fresh = false): P
  *  its status (TaxBandits reports field errors as 400 with Errors[], several records as 300); only an unreachable or
  *  unauthorised service throws. f replaces fetch (tests put chosen answers at this edge). */
 export async function tbCall<T = any>(env: Env, method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown, f: Fetcher = fetch): Promise<TbResult<T>> {
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    (await import('./sandbox/guards')).assertSandboxTaxBandits(env);
+  }
   const mode = taxbanditsMode(env);
   if (!mode) throw new AppError(503, 'Tax forms are not available yet.', 'taxbandits_unavailable');
   const url = `${HOSTS[mode].api}/${TB_VERSION}/${path.replace(/^\/+/, '')}`;
@@ -93,7 +97,10 @@ export async function tbCall<T = any>(env: Env, method: 'GET' | 'POST' | 'PUT' |
   for (; tries < 4; tries++) {
     const token = await accessToken(env, mode, f, reauthed && tries > 0 && res?.status === 401);
     try {
-      res = await f(url, { method, headers: { authorization: `Bearer ${token}`, accept: 'application/json', ...referer(env), ...(body !== undefined ? { 'content-type': 'application/json' } : {}) }, body: body !== undefined ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(30000) });
+      const sbxFault = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
+        ? await (await import('./sandbox/mocks')).maybeSandboxTier1Fault(env, 'taxbandits')
+        : null;
+      res = sbxFault ?? await f(url, { method, headers: { authorization: `Bearer ${token}`, accept: 'application/json', ...referer(env), ...(body !== undefined ? { 'content-type': 'application/json' } : {}) }, body: body !== undefined ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(30000) });
       text = await res.text();
     } catch (e) {
       // no answer: a read is asked again; a write may have run, so the caller must look before trying again

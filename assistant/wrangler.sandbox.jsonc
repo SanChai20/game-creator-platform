@@ -1,0 +1,39 @@
+{
+  // HearthCade 1:1 Mirror Sandbox Assistant Worker (`hearthcade-assistant-sandbox`).
+  // No public routes and no workers.dev address: reached solely via `game-creator-platform-sandbox` service binding.
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "hearthcade-assistant-sandbox",
+  "account_id": "a659b71fbdcc5e9023f24bd247b76933",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "define": { "import.meta.url": "\"file:///assistant/index.js\"", "__HC_STAGE__": "\"sandbox\"" },
+  "alias": {
+    "jiti": "./stub.cjs",
+    "highlight.js": "./stub.cjs",
+    "@google/genai": "./stub.cjs",
+    "@anthropic-ai/sdk": "./stub.cjs",
+    "lovely-mermaid": "./stub.cjs",
+    "@aws-sdk/client-bedrock-runtime": "./stub.cjs",
+    "@aws-sdk/credential-provider-node": "./stub.cjs",
+    "@smithy/node-http-handler": "./stub.cjs",
+    "@silvia-odwyer/photon-node": "./stub.cjs",
+    "quickjs-wasi": "./stub.cjs"
+  },
+  "ai": { "binding": "AI" },
+  "browser": { "binding": "BROWSER" },
+  "d1_databases": [{ "binding": "DB", "database_name": "gcp-sandbox-db", "database_id": "00000000-0000-0000-0000-000000000001" }],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "gcp-sandbox-games" }],
+  "services": [{ "binding": "PLATFORM", "service": "game-creator-platform-sandbox" }],
+  "triggers": { "crons": ["23 * * * *"] },
+  "observability": { "enabled": true },
+  "limits": { "cpu_ms": 60000 },
+  "vars": {
+    "PLAY_ORIGIN": "https://sandbox.hearthcade.com",
+    "CREATOR_ORIGIN": "https://creator-sandbox.hearthcade.com",
+    "ASSISTANT_THINKING": "off",
+    "AI_GATEWAY_ID": "hearthcade-sandbox"
+  }
+}

@@ -5,6 +5,7 @@ import { AppError, type Env, type User } from './env';
 import { hmacHex, now, rid, sha256, token, safeEqual } from './util';
 import { withLicense } from './license';
 import { resolveSiteOrigins, type Site, type SiteOrigins } from './sites';
+import type {} from './sandbox/stage';
 
 const SESSION_DAYS = 30;
 const ADMIN_SESSION_HOURS = 12;
@@ -20,12 +21,16 @@ export const ADMIN_HOST_COOKIE = '__Host-' + ADMIN_COOKIE;
 // cookies on hearthcade.com.
 export const isHttps = (req: Request) => new URL(req.url).protocol === 'https:';
 export const cookieName = (req: Request, base: string) => (isHttps(req) ? '__Host-' + base : base);
-/** This request's session token. Admin requests ONLY read the host-only __Host-gcp_admin cookie (plain gcp_admin on HTTP). */
-export const sessionToken = (req: Request, site?: Site) => {
+/** This request's session token. Admin requests ONLY read the host-only __Host-gcp_admin cookie (plain gcp_admin on HTTP).
+ *  When `rootDomain === null` (single-level sandbox subdomains) or in Sandbox builds, NEVER read parent-domain
+ *  `__Secure-gcp_session` so production's `.hearthcade.com` session cookie cannot shadow Sandbox's `__Host-gcp_session`. */
+export const sessionToken = (req: Request, site?: Site, rootDomain?: string | null) => {
   if (site === 'admin') return readCookie(req, isHttps(req) ? ADMIN_HOST_COOKIE : ADMIN_COOKIE);
-  return isHttps(req)
-    ? (readCookie(req, SECURE_COOKIE) || readCookie(req, '__Host-' + COOKIE))
-    : readCookie(req, COOKIE);
+  if (!isHttps(req)) return readCookie(req, COOKIE);
+  if (rootDomain === null || (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')) {
+    return readCookie(req, '__Host-' + COOKIE);
+  }
+  return readCookie(req, SECURE_COOKIE) || readCookie(req, '__Host-' + COOKIE);
 };
 
 export function readCookie(req: Request, name: string): string | null {
@@ -82,7 +87,9 @@ export async function createSessionCookies(env: Env, req: Request, userId: strin
 const USER_COLS = 'u.id, u.email, u.name, u.role, u.status, u.creator, u.creator_since, u.creator_plan, u.creator_until, EXISTS (SELECT 1 FROM payout_profiles pp WHERE pp.user_id = u.id) AS payout_ready, u.created_at, u.totp_enabled_at, u.step_up, u.lang, u.theme';
 
 export async function userFromRequest(env: Env, req: Request, site?: Site): Promise<User | null> {
-  const t = sessionToken(req, site);
+  const sites = resolveSiteOrigins(env, new URL(req.url));
+  const rootDomain = sites.split ? sites.rootDomain : undefined;
+  const t = sessionToken(req, site, rootDomain);
   if (!t) return null;
   const sessionSite = site === 'admin' ? 'admin' : 'app';
   const u = await env.DB.prepare(`SELECT ${USER_COLS} FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ? AND s.expires_at > ? AND s.site = ?`)
@@ -132,13 +139,14 @@ export async function guestIdentity(env: Env, req: Request): Promise<{ id: strin
   return { id: fresh, name: 'Guest', cookie: `${cookieName(req, GUEST_COOKIE)}=${fresh}.${await hmacHex(env.SESSION_SECRET, 'guest:' + fresh)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000${isHttps(req) ? '; Secure' : ''}` };
 }
 /** The sign-in (sessions.id) this request's session cookie names, whether or not it is still valid. */
-export async function loginIdOf(req: Request, site?: Site): Promise<string | null> {
-  const t = sessionToken(req, site);
+export async function loginIdOf(req: Request, site?: Site, rootDomain?: string | null): Promise<string | null> {
+  const t = sessionToken(req, site, rootDomain);
   return t ? sha256(t) : null;
 }
 /** Ends the sign-in this browser had before (signing in again, maybe as someone else): games and workbench pages still open on it stop. */
 export async function endPreviousLogin(env: Env, req: Request, site?: Site): Promise<void> {
-  const id = await loginIdOf(req, site);
+  const sites = resolveSiteOrigins(env, new URL(req.url));
+  const id = await loginIdOf(req, site, sites.split ? sites.rootDomain : undefined);
   if (!id) return;
   const sessionSite = site === 'admin' ? 'admin' : 'app';
   const row = await env.DB.prepare('DELETE FROM sessions WHERE id = ? AND site = ? RETURNING user_id').bind(id, sessionSite).first<{ user_id: string }>().catch(() => null);
@@ -185,6 +193,9 @@ export function netOf(raw: string): string {
 
 /** Fixed-window rate limit stored in D1. Throws 429 when exceeded. */
 export async function rateLimit(env: Env, key: string, max: number, windowS: number): Promise<void> {
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    if ((await import('./sandbox/faults')).isSandboxRateLimitBypassed()) return;
+  }
   const t = now();
   const r = await env.DB.prepare(
     `INSERT INTO rate_limits (k, n, reset_at) VALUES (?1, 1, ?2)

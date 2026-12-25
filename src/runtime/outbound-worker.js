@@ -40,7 +40,7 @@ export function outboundDecision(url, p = {}) {
     try { plat = new URL(p.platform); } catch { /* no platform origin given */ }
   }
   const platRoot = plat ? normHost(plat.hostname).replace(/^www\./, '') : '';
-  const gh = hostFrom(p.gameHost) || (platRoot === 'hearthcade.com' ? 'hearthcade.app' : '');
+  const gh = hostFrom(p.gameHost) || (platRoot === 'hearthcade.com' || platRoot.endsWith('.hearthcade.com') ? 'hearthcade.app' : '');
   if (gh && (host === gh || host.endsWith('.' + gh))) {
     return { allow: false, reason: `Requests to ${gh} are blocked for games on this platform.` };
   }
@@ -60,6 +60,15 @@ export function outboundDecision(url, p = {}) {
     subHosts.add('creator.' + platRoot);
     subHosts.add('admin.' + platRoot);
     subHosts.add('www.' + platRoot);
+    const sbx = platRoot.match(/^sandbox\.(.+)$/);
+    if (sbx) {
+      subHosts.add(sbx[1]);
+      subHosts.add('creator-sandbox.' + sbx[1]);
+      subHosts.add('admin-sandbox.' + sbx[1]);
+      subHosts.add('creator.' + sbx[1]);
+      subHosts.add('admin.' + sbx[1]);
+      subHosts.add('www.' + sbx[1]);
+    }
   }
   for (const extra of [p.creator, p.admin, p.www]) {
     const eh = hostFrom(extra);

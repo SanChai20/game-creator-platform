@@ -16,6 +16,7 @@ import { streamSimple as openaiStream } from '@earendil-works/pi-ai/api/openai-c
 import { Type } from 'typebox';
 import { cleanDeep, UNTRUSTED_NOTE } from '../../src/mcp/untrusted';
 import { runAi } from '../../src/ai-gateway';
+import type {} from '../../src/sandbox/stage';
 import { AI_TASKS, costMicro, parseModelOverrides } from '../../src/ai-models';
 import { ID_RE, READS, ROLE_TOOLS, readPath, readText, QUERY_KEYS, type Role } from './reads';
 import type { Handoff } from './store';
@@ -180,7 +181,9 @@ function aiFetch(env: AEnv, models: string[], roleTag = '', telemetry?: TurnTele
         if (!(await takeCall(env.DB, model, rpm).catch(() => true))) { last = 'platform budget for ' + model + ' spent this minute'; continue; }
         try {
           // through the HearthCade AI Gateway when AI_GATEWAY_ID names one (src/ai-gateway.ts)
-          const meta = { app: 'assistant', role: roleTag };
+          const meta: Record<string, string | number | boolean> = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
+            ? { app: 'assistant', role: roleTag, stage: 'sandbox' }
+            : { app: 'assistant', role: roleTag };
           const out = await raceSignal(runAi(env, model, req, meta).catch(async (e: unknown) => {
             if (signal?.aborted) throw abortReason(signal);
             // some paths (local development among them) cannot stream: ask once more for the whole answer

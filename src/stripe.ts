@@ -2,6 +2,7 @@
 // license; creators are paid through Wise, src/payouts.ts): Checkout, refunds, and webhook signatures. No Connect.
 import { AppError, type Env } from './env';
 import { hmacHex, safeEqual } from './util';
+import type {} from './sandbox/stage';
 
 export const stripeReady = (env: Env) => !!env.STRIPE_SECRET_KEY;
 
@@ -37,6 +38,9 @@ export function retryAfterMs(h: string | null, at = Date.now()): number {
 
 export async function stripe<T = any>(env: Env, method: 'GET' | 'POST', path: string, params?: Record<string, unknown>, opts: StripeOpts | string = {}): Promise<T> {
   if (!env.STRIPE_SECRET_KEY) throw new AppError(503, 'Payments are not configured yet.', 'payments_unavailable');
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    (await import('./sandbox/guards')).assertSandboxStripe(env);
+  }
   const o: StripeOpts = typeof opts === 'string' ? { idempotencyKey: opts } : opts;
   const idempotencyKey = o.idempotencyKey;
   const qs = params ? encode(params).join('&') : '';
@@ -48,7 +52,10 @@ export async function stripe<T = any>(env: Env, method: 'GET' | 'POST', path: st
   // jitter: twice at most, then the caller's own retry takes over (docs.stripe.com/rate-limits, error-low-level).
   for (let attempt = 0; ; attempt++) {
     try {
-      r = await fetch(`${env.STRIPE_API_BASE}/v1${path}${method === 'GET' && qs ? '?' + qs : ''}`, {
+      const sbxFault = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
+        ? await (await import('./sandbox/mocks')).maybeSandboxTier1Fault(env, 'stripe')
+        : null;
+      r = sbxFault ?? await fetch(`${env.STRIPE_API_BASE}/v1${path}${method === 'GET' && qs ? '?' + qs : ''}`, {
         method,
         headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, 'stripe-version': STRIPE_API_VERSION, 'content-type': 'application/x-www-form-urlencoded', ...(idempotencyKey ? { 'idempotency-key': idempotencyKey } : {}) },
         body: method === 'POST' ? qs : undefined,
@@ -96,6 +103,12 @@ export async function verifyWebhook(env: Env, payload: string, header: string | 
   const sigs = (header || '').split(',').filter((p) => p.trim().startsWith('v1=')).map((p) => p.trim().slice(3));
   if (!t || !sigs.length || Math.abs(Date.now() / 1000 - t) > 300) throw new AppError(400, 'Bad signature timestamp.');
   const expect = await hmacHex(secret, `${t}.${payload}`);
-  if (sigs.some((s) => safeEqual(s, expect))) return { event: JSON.parse(payload) };
+  if (sigs.some((s) => safeEqual(s, expect))) {
+    const event = JSON.parse(payload);
+    if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+      (await import('./sandbox/guards')).assertSandboxStripeEvent(event);
+    }
+    return { event };
+  }
   throw new AppError(400, 'Bad signature.');
 }

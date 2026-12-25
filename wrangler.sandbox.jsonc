@@ -1,0 +1,82 @@
+{
+  // HearthCade 1:1 Mirror Sandbox Platform Worker (`game-creator-platform-sandbox`).
+  // Standalone config (NEVER `env.sandbox` inside prod `wrangler.jsonc`) to eliminate forgot-`--env` prod hazards.
+  // 100% disjoint CF resources, routes, secrets, and rate-limit namespaces; zero `send_email` binding.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "game-creator-platform-sandbox",
+  "account_id": "a659b71fbdcc5e9023f24bd247b76933",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "define": { "__HC_STAGE__": "\"sandbox\"" },
+  "workers_dev": false,
+  "preview_urls": false,
+  // Single-level subdomains covered by Cloudflare Universal SSL ($0 ACM).
+  // `*--sandbox.hearthcade.app/*` outranks production's `*.hearthcade.app/*` wildcard route.
+  "routes": [
+    { "pattern": "sandbox.hearthcade.com", "custom_domain": true },
+    { "pattern": "creator-sandbox.hearthcade.com", "custom_domain": true },
+    { "pattern": "admin-sandbox.hearthcade.com", "custom_domain": true },
+    { "pattern": "*--sandbox.hearthcade.app/*", "zone_id": "696f63e1c098bfd778b39bf941ae69c4" }
+  ],
+  "worker_loaders": [{ "binding": "LOADER" }],
+  "assets": {
+    "directory": "dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/*", "!/assets/*", "!/fonts/*", "!/icons/*"]
+  },
+  // Disjoint Sandbox D1, R2, and KV (placeholder IDs replaced during live Sandbox provisioning)
+  "d1_databases": [
+    { "binding": "DB", "database_name": "gcp-sandbox-db", "database_id": "00000000-0000-0000-0000-000000000001", "migrations_dir": "migrations" }
+  ],
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "gcp-sandbox-games" }],
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "00000000000000000000000000000001" }],
+  "durable_objects": {
+    "bindings": [
+      { "name": "ROOMS", "class_name": "GameRoom" },
+      { "name": "PIPELINE", "class_name": "Pipeline" },
+      { "name": "MATCHMAKER", "class_name": "Matchmaker" },
+      { "name": "SHARED_MATCH", "class_name": "SharedMatch" },
+      { "name": "BOTS", "class_name": "BotFleet" },
+      { "name": "PLAY_CLOCK", "class_name": "PlayClock" },
+      { "name": "GAME_TALLY", "class_name": "GameTally" },
+      { "name": "SOCIAL", "class_name": "SocialHub" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["GameRoom", "Pipeline", "Matchmaker", "PlayClock", "GameTally", "SocialHub", "BotFleet", "SharedMatch"] }
+  ],
+  // Identical rate limits & periods as production, completely disjoint namespace IDs (6201-6205)
+  "ratelimits": [
+    { "name": "PLAY_RL", "namespace_id": "6201", "simple": { "limit": 240, "period": 60 } },
+    { "name": "SERVER_RL", "namespace_id": "6202", "simple": { "limit": 3000, "period": 60 } },
+    { "name": "GAME_SESSION_RL", "namespace_id": "6203", "simple": { "limit": 240, "period": 60 } },
+    { "name": "GAME_ANON_RL", "namespace_id": "6204", "simple": { "limit": 30, "period": 60 } },
+    { "name": "GAME_NET_RL", "namespace_id": "6205", "simple": { "limit": 1000, "period": 60 } }
+  ],
+  "browser": { "binding": "BROWSER" },
+  "ai": { "binding": "AI" },
+  "services": [{ "binding": "ASSISTANT", "service": "hearthcade-assistant-sandbox" }],
+  // `send_email` intentionally omitted: Sandbox NEVER sends real external emails (mocked into KV outbox)
+  "triggers": { "crons": ["* * * * *", "*/10 * * * *", "4,14,24,34,44,54 * * * *", "7,17,27,37,47,57 * * * *", "17 3 * * *"] },
+  "rules": [{ "type": "Text", "globs": ["**/*.txt"], "fallthrough": true }],
+  "observability": { "enabled": true },
+  "vars": {
+    "DEPLOY_DRIVER": "shared",
+    "PUBLIC_ORIGIN": "https://sandbox.hearthcade.com",
+    "CREATOR_ORIGIN": "https://creator-sandbox.hearthcade.com",
+    "ADMIN_ORIGIN": "https://admin-sandbox.hearthcade.com",
+    "GAME_HOST": "hearthcade.app",
+    "GAME_HOST_SUFFIX": "--sandbox",
+    "GAME_ZONE_ID": "696f63e1c098bfd778b39bf941ae69c4",
+    "GAMES_BUCKET": "gcp-sandbox-games",
+    "STRIPE_API_BASE": "https://api.stripe.com",
+    "WISE_API_BASE": "https://api.wise-sandbox.com",
+    "TAXBANDITS_ENV": "sandbox",
+    "AI_GATEWAY_ID": "hearthcade-sandbox"
+  }
+  // Sandbox-only secrets (set via `wrangler secret put -c wrangler.sandbox.jsonc`; NEVER reuse prod secrets;
+  // full secret checklist in docs/sandbox.md).
+  // INTENTIONALLY OMITTED: CF_API_TOKEN, CF_ACCOUNT_ID, GOOGLE_SITE_VERIFICATION.
+}

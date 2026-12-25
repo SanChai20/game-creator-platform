@@ -14,6 +14,10 @@
 //   A <noscript> summary of the page repeats what the app shows, for the same reason.
 //
 // Pure functions: the Worker (src/index.ts) feeds them rows, tests/seo.mjs checks them.
+import type {} from './sandbox/stage';
+
+/** Anti-indexing robots.txt served on all Sandbox hosts (and Admin). */
+export const SANDBOX_ROBOTS_TXT = 'User-agent: *\nDisallow: /\n';
 
 /** Pages that are about one person or one sign-in, or are machinery: never crawled, never indexed. */
 export const PRIVATE_PREFIXES = ['/account', '/library', '/purchases', '/gifts', '/queue', '/license', '/console', '/settle', '/workbench', '/team', '/projects', '/admin', '/claim-admin', '/device', '/verify', '/login', '/signup', '/forgot', '/reset', '/authorize', '/oauth', '/api', '/mcp', '/__game', '/offline', '/u', '/playtest', '/redeem', '/clips'];
@@ -195,12 +199,13 @@ const ROBOTS_META_RE = /<meta\b[^>]*\bname\s*=\s*["']robots["'][^>]*>/i;
 
 /** Puts the page's meta into the app's index.html (its <title>, description and the tags after them). */
 export function injectMeta(html: string, origin: string, m: PageMeta, opts?: { verificationTokens?: string[] }): string {
+  const forceNoindex = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') || !!m.noindex;
   const url = origin + m.path, desc = m.description.replace(/\s+/g, ' ').trim().slice(0, 300);
-  const robotsTag = m.noindex ? '<meta name="robots" content="noindex, nofollow">' : '<meta name="robots" content="index, follow">';
+  const robotsTag = forceNoindex ? '<meta name="robots" content="noindex, nofollow">' : '<meta name="robots" content="index, follow">';
   const hasRobots = ROBOTS_META_RE.test(html);
-  const verifs = !m.noindex && m.path === '/' ? (m.verificationTokens ?? opts?.verificationTokens ?? []) : [];
+  const verifs = !forceNoindex && m.path === '/' ? (m.verificationTokens ?? opts?.verificationTokens ?? []) : [];
   const verifTags = verifs.filter(Boolean).map((tok) => `<meta name="google-site-verification" content="${h(tok)}">`);
-  const tags = m.noindex
+  const tags = forceNoindex
     ? (hasRobots ? '' : robotsTag)
     : [
       hasRobots ? '' : robotsTag,
@@ -218,7 +223,7 @@ export function injectMeta(html: string, origin: string, m: PageMeta, opts?: { v
   let out = html.replace(/<title>[^<]*<\/title>/, () => title).replace(/<meta name="description" content="[^"]*">/, () => description);
   if (hasRobots) out = out.replace(ROBOTS_META_RE, () => robotsTag);
   if (tags) out = out.replace('</head>', () => `${tags}\n</head>`);
-  if (m.noscript && !m.noindex) { const ns = `<div id="root"></div><noscript>${m.noscript}</noscript>`; out = out.replace('<div id="root"></div>', () => ns); }
+  if (m.noscript && !forceNoindex) { const ns = `<div id="root"></div><noscript>${m.noscript}</noscript>`; out = out.replace('<div id="root"></div>', () => ns); }
   return out;
 }
 
