@@ -1093,3 +1093,18 @@ and finishes.
 takedown asks Stripe for nothing on the disputed sale, the buyer keeps the no-charge copy, the creator keeps the share of
 the undisputed part, and the job finishes.
 
+## Batch 1 P0 Money/Risk/Compliance/Jam run (`gcp-staging`, 2026-12-25, branch `fix/p0-money-risk-jam`, Version `9252fad1-439c-4ea1-9cb8-05981338edf2`)
+
+Run on the `gcp-staging` test Worker against `fix/p0-money-risk-jam` (no new SQL migrations; Stripe sandbox account `acct_1UljjyFQN3vs6qOu`). First pass of `03-disputes` hit sandbox-only `d2: generic_decline` (Radar card blocklist from `D1` EFW fraudulent refund); immediate clean rerun (`POST /t/unblock` at startup) passed **23 passed, 0 failed**. Total across the 7 Stripe/platform suites: **277 passed, 0 failed, 11 not testable**.
+
+| Suite | Passed | Failed | Not testable | Notes |
+| --- | --- | --- | --- | --- |
+| `01-purchases` | 41 | 0 | 0 | All checks passed. |
+| `02-refunds` | 52 | 0 | 1 | All runnable checks passed (`D5` settled-btx path not testable). |
+| `03-disputes` | 23 | 0 | 0 | Clean rerun after Radar test-card unblock (`C1`–`C9`, `D1`–`D3`, 0 Stripe event errors). |
+| `03b-partial-loss-takedown` | 16 | 0 | 1 | All runnable checks passed (`PL1`–`PL2`). |
+| `10-purchase-kinds` | 87 | 0 | 6 | All runnable checks passed (`CP11`, `BD0`, `LC5q-w`, `LC6`, `LC5g-w`, `TX1` not testable). |
+| `12-risk-model` | 44 | 0 | 3 | All runnable checks passed (`RF7`, emails, single-UA safety track not testable), confirming batched `evaluateCreator()` (`RSK-1`) & risk-admin hold fixes (`R1-P0-4`/`R1-P0-7`/`RFD-1`). |
+| `13-scheduled-jobs` | 14 | 0 | 0 | All checks passed (`CR1`, `CR2`, `CR2b`, `CR3`, `SE1`–`SE3`, `CC0`–`CC4`, `GR1`–`GR2`). |
+
+
