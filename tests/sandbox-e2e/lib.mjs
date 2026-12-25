@@ -251,22 +251,28 @@ export function enforceSandboxOriginsOrExit(config, opts = {}) {
 
 // ----- Unique Run-Scoped Naming -------------------------------------------------------------------
 export const RUN_ID_RE = /^sbx_e2e_\d{8,14}_[0-9a-f]{8}$/;
+export const DISPLAY_NAME_MIN = 2;
+export const DISPLAY_NAME_MAX = 16;
+export const SLUG_MAX = 48;
+export const ROOM_MAX = 40;
 
 /**
  * Generates a unique run identity prefixed with `sbx_e2e_<ts>_<rand>` for all created accounts,
  * projects, slugs, KV keys, R2 paths, and rooms.
+ * Display names are clamped to 2..16 characters to match `src/public-text.js` (`PROFILE_TEXT`),
+ * while emails always retain the full `sbx_e2e_<ts>_<rand>` prefix for zero-residue cleanup.
  */
 export function createRunIdentity(nowMs = Date.now(), randHex = randomBytes(4).toString('hex')) {
   const ts = Math.floor(nowMs / 1000);
   const rand = String(randHex).toLowerCase().replace(/[^0-9a-f]/g, '').padEnd(8, '0').slice(0, 8);
   const id = `sbx_e2e_${ts}_${rand}`;
   const slugPrefix = id.replace(/_/g, '-');
-  const sanitize = (tag, sep = '_') =>
-    String(tag || 'item')
+  const sanitize = (tag, sep = '_') => {
+    const cleaned = String(tag || 'item')
       .toLowerCase()
-      .replace(/[^a-z0-9]+/g, sep)
-      .replace(new RegExp(`^\\${sep}+|\\${sep}+$`, 'g'), '')
-      .slice(0, 20) || 'item';
+      .replace(/[^a-z0-9]+/g, sep);
+    return (sep ? cleaned.replace(new RegExp(`^\\${sep}+|\\${sep}+$`, 'g'), '') : cleaned).slice(0, 20) || 'item';
+  };
 
   return Object.freeze({
     id,
@@ -277,13 +283,14 @@ export function createRunIdentity(nowMs = Date.now(), randHex = randomBytes(4).t
       return `${id}_${sanitize(tag, '_')}@${domain}`;
     },
     slug(tag = 'game') {
-      return `${slugPrefix}-${sanitize(tag, '-')}`.slice(0, 60);
+      return `${slugPrefix}-${sanitize(tag, '-')}`.slice(0, SLUG_MAX).replace(/-+$/, '');
     },
     projectTitle(tag = 'Game') {
       return `${id} ${String(tag).trim().slice(0, 32)}`.slice(0, 72);
     },
-    displayName(tag = 'User') {
-      return `${id}_${sanitize(tag, '_')}`.slice(0, 36);
+    displayName(tag = 'user') {
+      const rolePart = sanitize(tag, '').slice(0, 6);
+      return `Sbx${rand.slice(0, 6)}${rolePart}`.slice(0, DISPLAY_NAME_MAX);
     },
     kvKey(tag = 'key') {
       return `${id}:${sanitize(tag, '_')}`;
@@ -292,7 +299,7 @@ export function createRunIdentity(nowMs = Date.now(), randHex = randomBytes(4).t
       return `${id}/${sanitize(tag, '_')}`;
     },
     room(tag = 'lobby') {
-      return `${slugPrefix}-${sanitize(tag, '-')}`.slice(0, 48);
+      return `${slugPrefix}-${sanitize(tag, '-')}`.slice(0, ROOM_MAX).replace(/-+$/, '');
     },
     belongsToRun(value) {
       const s = String(value || '').toLowerCase();

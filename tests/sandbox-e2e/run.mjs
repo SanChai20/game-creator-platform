@@ -129,15 +129,21 @@ export async function runSelfTest() {
     );
   });
 
-  await check('createRunIdentity generates unique sbx_e2e_<ts>_<rand> prefixes and @sandbox-e2e.invalid emails', () => {
+  await check('createRunIdentity generates unique sbx_e2e_<ts>_<rand> prefixes, @sandbox-e2e.invalid emails, and valid 2..16-char display names', () => {
     const r1 = createRunIdentity();
     const r2 = createRunIdentity();
     assert.match(r1.id, RUN_ID_RE);
     assert.match(r2.id, RUN_ID_RE);
     assert.notEqual(r1.id, r2.id);
     assert.match(r1.email('auth'), new RegExp(`^${r1.id}_auth@sandbox-e2e\\.invalid$`));
-    assert.ok(r1.slug('arena').startsWith(r1.slugPrefix));
-    assert.ok(r1.projectTitle('Arena').startsWith(r1.id));
+    for (const tag of ['auth', 'creator', 'player', 'suppressed', '', 'very_long_role_tag_name']) {
+      const dn = r1.displayName(tag);
+      const len = Array.from(dn.normalize('NFC')).length;
+      assert.ok(len >= 2 && len <= 16, `displayName(${JSON.stringify(tag)})="${dn}" has length ${len}, expected 2..16`);
+    }
+    assert.ok(r1.slug('arena').startsWith(r1.slugPrefix) && r1.slug('arena').length <= 48);
+    assert.ok(r1.room('arena').startsWith(r1.slugPrefix) && r1.room('arena').length <= 40);
+    assert.ok(r1.projectTitle('Arena').startsWith(r1.id) && r1.projectTitle('Arena').length <= 80);
     assert.ok(r1.kvKey('k').startsWith(`${r1.id}:`));
     assert.ok(r1.r2Key('f').startsWith(`${r1.id}/`));
     assert.equal(r1.belongsToRun(r1.email('auth')), true);

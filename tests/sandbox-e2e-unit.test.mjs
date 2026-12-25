@@ -7,11 +7,15 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   CleanupVerificationError,
+  DISPLAY_NAME_MAX,
+  DISPLAY_NAME_MIN,
   INBOX_CHANNELS,
   PROD_GUARD_EXIT_CODE,
   ProdGuardError,
+  ROOM_MAX,
   RUN_ID_RE,
   SANDBOX_DEFAULTS,
+  SLUG_MAX,
   assertNoLiveSecretsOrIds,
   assertSandboxOrigins,
   createCleanupLedger,
@@ -149,15 +153,51 @@ test('unique run-ID tagging: prefix format, isolation across runs, emails, slugs
   assert.match(a.email('creator'), new RegExp(`^${a.id}_creator@sandbox-e2e\\.invalid$`));
   assert.match(a.email('alt', 'example.com'), new RegExp(`^${a.id}_alt@example\\.com$`));
   assert.ok(a.slug('My Game!').startsWith(`${a.slugPrefix}-my-game`));
-  assert.ok(a.projectTitle('Arena').startsWith(a.id));
+  assert.ok(a.slug('extremely-long-game-title-that-exceeds-limits').length <= SLUG_MAX);
+  assert.ok(a.projectTitle('Arena').startsWith(a.id) && a.projectTitle('Arena').length <= 80);
   assert.ok(a.kvKey('state').startsWith(`${a.id}:state`));
   assert.ok(a.r2Key('build').startsWith(`${a.id}/build`));
   assert.ok(a.room('Lobby').startsWith(`${a.slugPrefix}-lobby`));
+  assert.ok(a.room('extremely-long-room-name-for-sandbox').length <= ROOM_MAX);
 
   assert.equal(a.belongsToRun(a.email('creator')), true);
   assert.equal(a.belongsToRun(a.slug('arena')), true);
   assert.equal(a.belongsToRun(b.email('creator')), false);
   assert.equal(a.belongsToRun('unrelated@hearthcade.com'), false);
+});
+
+test('signup displayName is ALWAYS 2..16 characters across all roles, long tags, empty tags, and punctuation', () => {
+  const run = createRunIdentity(1798215625000, 'c5f4d276');
+  const tags = [
+    undefined,
+    '',
+    'a',
+    'auth',
+    'creator',
+    'player',
+    'buyer',
+    'tp_user',
+    'mailok',
+    'suppressed',
+    'ads_bisect1',
+    'ads_err_timeout',
+    'extremely_long_role_name_exceeding_sixteen_chars',
+    '!!!@@@###',
+    '🎮player-name',
+  ];
+  for (const tag of tags) {
+    const name = run.displayName(tag);
+    const len = Array.from(name.normalize('NFC')).length;
+    assert.ok(
+      len >= DISPLAY_NAME_MIN && len <= DISPLAY_NAME_MAX,
+      `displayName(${JSON.stringify(tag)}) -> "${name}" has length ${len}, outside ${DISPLAY_NAME_MIN}..${DISPLAY_NAME_MAX}`,
+    );
+    assert.match(name, /^[A-Za-z0-9]+$/, `displayName(${JSON.stringify(tag)}) -> "${name}" must be clean alphanumeric`);
+  }
+  // Distinct roles produce distinct display names within the same run
+  assert.notEqual(run.displayName('creator'), run.displayName('player'));
+  // Emails still preserve the full run prefix for DELETE /__sandbox/state?prefix=<runId>
+  assert.ok(run.email('creator').startsWith(`${run.id}_creator@sandbox-e2e.invalid`));
 });
 
 test('cleanup plan invariants: LIFO ordering, full teardown, state delete, and zero-residue verification', () => {

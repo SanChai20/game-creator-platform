@@ -358,7 +358,11 @@ export async function runAuthSitesSuite(shared) {
     assert.equal(adminGames.status, 404, `Admin /api/games must return 404, got ${adminGames.status}`);
     const adminMcp = await adminClient.get('/mcp');
     assert.equal(adminMcp.status, 404, `Admin /mcp must return 404, got ${adminMcp.status}`);
-    const adminSignup = await adminClient.post('/api/auth/signup', { email: run.email('admin_nope'), age_confirmed: true });
+    const adminSignup = await adminClient.post('/api/auth/signup', {
+      email: run.email('admin_nope'),
+      name: run.displayName('adm'),
+      age_confirmed: true,
+    });
     assert.ok([403, 404].includes(adminSignup.status), `Admin /api/auth/signup must be blocked (403/404), got ${adminSignup.status}`);
 
     // Admin ignores Play __Host-gcp_session cookie (must only read __Host-gcp_admin)
