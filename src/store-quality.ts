@@ -28,7 +28,7 @@ import { now } from './util';
 import { PRIOR_MEAN, PRIOR_N } from './rankings';
 import { closeShelfRequestsStmt, shelfRequestView } from './shelf-requests';
 import { moneyAlertMail, severeReportAdminMail } from './mail';
-import { recordContentEvent, updateCase } from './risk';
+import { REDLINE_CATEGORIES, recordContentEvent, updateCase } from './risk';
 // @ts-ignore plain JS module
 import { VOTER_MIN_AGE_MS } from './voter-trust.js';
 
@@ -354,12 +354,11 @@ export async function autoHide(env: Env, s: R, p: Pick<Project, 'id' | 'owner_id
   return { open, threshold: th, hidden: true };
 }
 
-const REDLINE_CONTENT_SQL = "('dangerous', 'explicit', 'scam', 'deceptive', 'hate', 'money')";
-
 /**
- * Revokes report-triggered risk events and releases any report-triggered content_redline_live purchase holds on this
- * game when an admin dismisses reports or unhides the game (MOD-2). Never touches takedown holds, other risk signals,
- * or holds backed by an independent live_refused event.
+ * Revokes report-triggered risk events and releases any report-triggered content_redline_live sale holds (both game
+ * purchases and build-skill purchases) on this game when an admin dismisses reports or unhides the game (MOD-2).
+ * Never touches takedown holds, other risk signals, or holds backed by an independent live_refused redline event
+ * (including 'minors'). Uses constant-query set-based SQL so large sales volumes stay well within D1's query limit.
  */
 async function revokeReportRisk(env: Env, adminId: string, projectId: string, action: 'dismiss' | 'unhide', t: number): Promise<void> {
   const db = env.DB;
@@ -367,24 +366,23 @@ async function revokeReportRisk(env: Env, adminId: string, projectId: string, ac
   if (!proj) return;
   const ownerId = proj.owner_id;
   const del = await db.prepare("DELETE FROM risk_content_events WHERE project_id = ? AND kind = 'reports_hidden'").bind(projectId).run();
-  const heldPurchases = (await db.prepare(
-    `SELECT x.id FROM purchases x
-     WHERE x.project_id = ?1 AND x.risk_hold = 'risk model: content_redline_live'
-       AND NOT EXISTS (
-         SELECT 1 FROM projects tg
-         WHERE tg.id = x.project_id AND tg.takedown_category IS NOT NULL AND tg.takedown_category != 'minor'
-           AND x.created_at >= COALESCE(tg.removal_refund_since, 0) AND x.created_at <= COALESCE(tg.takedown_at, x.created_at)
-       )`,
-  ).bind(projectId).all<{ id: string }>()).results;
-  if (!del.meta.changes && !heldPurchases.length) return;
+  const hasHeld = del.meta.changes ? true : !!(await db.prepare(
+    `SELECT 1 FROM purchases WHERE project_id = ?1 AND risk_hold = 'risk model: content_redline_live'
+     UNION ALL
+     SELECT 1 FROM skill_purchases WHERE project_id = ?1 AND risk_hold = 'risk model: content_redline_live'
+     LIMIT 1`,
+  ).bind(projectId).first());
+  if (!hasHeld) return;
 
-  // If this project has no other live_refused redline event, remove its sales from content_redline_live links and release their holds.
+  // Check remaining redline events using the canonical REDLINE_CATEGORIES set from src/risk.ts (including 'minors').
+  const redlineCats = [...REDLINE_CATEGORIES];
+  const redlinePh = redlineCats.map(() => '?').join(', ');
   const projStillRedline = await db.prepare(
-    `SELECT 1 FROM risk_content_events WHERE project_id = ? AND kind IN ('live_refused', 'reports_hidden') AND category IN ${REDLINE_CONTENT_SQL} LIMIT 1`,
-  ).bind(projectId).first();
+    `SELECT 1 FROM risk_content_events WHERE project_id = ? AND kind IN ('live_refused', 'reports_hidden') AND category IN (${redlinePh}) LIMIT 1`,
+  ).bind(projectId, ...redlineCats).first();
   const creatorStillRedline = projStillRedline || await db.prepare(
-    `SELECT 1 FROM risk_content_events WHERE creator_id = ? AND kind IN ('live_refused', 'reports_hidden') AND category IN ${REDLINE_CONTENT_SQL} LIMIT 1`,
-  ).bind(ownerId).first();
+    `SELECT 1 FROM risk_content_events WHERE creator_id = ? AND kind IN ('live_refused', 'reports_hidden') AND category IN (${redlinePh}) LIMIT 1`,
+  ).bind(ownerId, ...redlineCats).first();
 
   if (!creatorStillRedline) {
     await db.prepare(
@@ -393,26 +391,69 @@ async function revokeReportRisk(env: Env, adminId: string, projectId: string, ac
   }
 
   if (!projStillRedline) {
-    await db.prepare(
-      `DELETE FROM risk_signal_sales
-       WHERE item = 'game'
-         AND sale_id IN (SELECT id FROM purchases WHERE project_id = ?1)
-         AND signal_id IN (SELECT id FROM risk_signals WHERE creator_id = ?2 AND code = 'content_redline_live' AND status != 'confirmed')`,
-    ).bind(projectId, ownerId).run();
-
-    for (const row of heldPurchases) {
-      // Keep the hold only if another active/confirmed non-weak non-shadow signal still names this sale.
-      const other = await db.prepare(
-        `SELECT 1 FROM risk_signal_sales l JOIN risk_signals s ON s.id = l.signal_id
-         WHERE l.item = 'game' AND l.sale_id = ? AND s.status IN ('active', 'confirmed') AND s.shadow = 0 AND s.strength != 'weak' LIMIT 1`,
-      ).bind(row.id).first();
-      if (other) continue;
-      await db.batch([
-        db.prepare("UPDATE purchases SET risk_hold = NULL WHERE id = ? AND risk_hold = 'risk model: content_redline_live'").bind(row.id),
-        db.prepare(`UPDATE creator_ledger SET evidence_hold = 0 WHERE ref = ?1 AND evidence_hold = 1
-          AND NOT EXISTS (SELECT 1 FROM purchases WHERE id = ?1 AND ((risk_hold IS NOT NULL AND risk_hold NOT LIKE 'resolved:%') OR (settlement_issue IS NOT NULL AND settlement_issue NOT LIKE 'resolved:%')))`).bind(row.id),
-      ]);
-    }
+    await db.batch([
+      db.prepare(
+        `DELETE FROM risk_signal_sales
+         WHERE item = 'game'
+           AND sale_id IN (SELECT id FROM purchases WHERE project_id = ?1)
+           AND signal_id IN (SELECT id FROM risk_signals WHERE creator_id = ?2 AND code = 'content_redline_live' AND status != 'confirmed')`,
+      ).bind(projectId, ownerId),
+      db.prepare(
+        `DELETE FROM risk_signal_sales
+         WHERE item = 'skill'
+           AND sale_id IN (SELECT id FROM skill_purchases WHERE project_id = ?1)
+           AND signal_id IN (SELECT id FROM risk_signals WHERE creator_id = ?2 AND code = 'content_redline_live' AND status != 'confirmed')`,
+      ).bind(projectId, ownerId),
+      db.prepare(
+        `UPDATE purchases
+         SET risk_hold = NULL, hold_free_pence = 0
+         WHERE project_id = ?1
+           AND risk_hold = 'risk model: content_redline_live'
+           AND NOT EXISTS (
+             SELECT 1 FROM projects tg
+             WHERE tg.id = purchases.project_id AND tg.takedown_category IS NOT NULL AND tg.takedown_category != 'minor'
+               AND purchases.created_at >= COALESCE(tg.removal_refund_since, 0) AND purchases.created_at <= COALESCE(tg.takedown_at, purchases.created_at)
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM risk_signal_sales l JOIN risk_signals s ON s.id = l.signal_id
+             WHERE l.item = 'game' AND l.sale_id = purchases.id
+               AND s.status IN ('active', 'confirmed') AND s.shadow = 0 AND s.strength != 'weak'
+           )`,
+      ).bind(projectId),
+      db.prepare(
+        `UPDATE skill_purchases
+         SET risk_hold = NULL, hold_free_pence = 0
+         WHERE project_id = ?1
+           AND risk_hold = 'risk model: content_redline_live'
+           AND NOT EXISTS (
+             SELECT 1 FROM risk_signal_sales l JOIN risk_signals s ON s.id = l.signal_id
+             WHERE l.item = 'skill' AND l.sale_id = skill_purchases.id
+               AND s.status IN ('active', 'confirmed') AND s.shadow = 0 AND s.strength != 'weak'
+           )`,
+      ).bind(projectId),
+      db.prepare(
+        `UPDATE creator_ledger
+         SET evidence_hold = 0
+         WHERE user_id = ?2
+           AND evidence_hold = 1
+           AND (
+             ref IN (SELECT id FROM purchases WHERE project_id = ?1)
+             OR ref IN (SELECT id FROM skill_purchases WHERE project_id = ?1)
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM purchases x
+             WHERE x.id = creator_ledger.ref
+               AND ((x.risk_hold IS NOT NULL AND x.risk_hold NOT LIKE 'resolved:%')
+                 OR (x.settlement_issue IS NOT NULL AND x.settlement_issue NOT LIKE 'resolved:%'))
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM skill_purchases x
+             WHERE x.id = creator_ledger.ref
+               AND ((x.risk_hold IS NOT NULL AND x.risk_hold NOT LIKE 'resolved:%')
+                 OR (x.settlement_issue IS NOT NULL AND x.settlement_issue NOT LIKE 'resolved:%'))
+           )`,
+      ).bind(projectId, ownerId),
+    ]);
   }
 
   await updateCase(env, ownerId, null, await getSettings(env), t).catch(() => {});

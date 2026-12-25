@@ -385,11 +385,16 @@ test('MOD-2: 5 phishing reports do not auto-freeze earnings; upheld hold is rele
   `);
   await E.recordPurchase(env, DEFAULTS, { userId: 'u_b1', projectId: 'g1', ownerId: 'u_m', title: 'Honest Game', priceCents: 2000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_1', paymentIntent: 'pi_1' });
   await E.recordPurchase(env, DEFAULTS, { userId: 'u_b2', projectId: 'g1', ownerId: 'u_m', title: 'Honest Game', priceCents: 2000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_2', paymentIntent: 'pi_2' });
+  await E.recordPurchase(env, DEFAULTS, { userId: 'u_b1', projectId: 'g1', ownerId: 'u_m', title: 'Honest Game', priceCents: 1000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_sk1', paymentIntent: 'pi_sk1', item: 'skill' });
   DB.sql.exec('UPDATE creator_ledger SET available_at = 0');
   const pur1 = DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_1'").get().id;
   const pur2 = DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_2'").get().id;
+  const sk1 = DB.sql.prepare("SELECT id FROM skill_purchases WHERE payment_intent = 'pi_sk1'").get().id;
+  const availBefore = (await P.balanceOf(env, 'u_m', t + 1000)).available;
   // Put an unrelated hold on pur2 to verify dismiss does NOT disturb unrelated holds
   await E.holdSale(env, 'game', pur2, 'risk model: self_loop');
+  const availUnheld = (await P.balanceOf(env, 'u_m', t + 1000)).available;
+  assert.ok(availUnheld > 0 && availUnheld < availBefore, 'pur1 + sk1 remain available while pur2 is held');
 
   const projObj = { id: 'g1', owner_id: 'u_m', slug: 'g1', title: 'Honest Game', live_version: 1, status: 'live' };
   for (let i = 1; i <= 5; i++) {
@@ -398,29 +403,125 @@ test('MOD-2: 5 phishing reports do not auto-freeze earnings; upheld hold is rele
     await SQ.fileReport(env, stHold, projObj, `u_r${i}`, 'phishing', 'fake report', t);
   }
   await R.evaluateCreator(env, stHold, 'u_m', 'reports', t);
-  // 5 unverified player reports hide the listing, but MUST NOT hold pur1's earnings
+  // 5 unverified player reports hide the listing, but MUST NOT hold pur1 or sk1 earnings
   assert.ok(DB.sql.prepare("SELECT hidden_at FROM projects WHERE id = 'g1'").get().hidden_at != null);
   assert.equal(DB.sql.prepare('SELECT risk_hold FROM purchases WHERE id = ?').get(pur1).risk_hold, null);
-  assert.equal((await P.balanceOf(env, 'u_m', t + 1000)).available, 1700);
+  assert.equal(DB.sql.prepare('SELECT risk_hold FROM skill_purchases WHERE id = ?').get(sk1).risk_hold, null);
+  assert.equal((await P.balanceOf(env, 'u_m', t + 1000)).available, availUnheld);
 
-  // Admin upholds reports ('hide') -> records reports_hidden -> evaluateCreator holds pur1
+  // Admin upholds reports ('hide') -> records reports_hidden -> evaluateCreator holds BOTH pur1 and sk1
   await SQ.reviewReports(env, 'u_adm', projObj, 'hide', t + 200);
   await R.evaluateCreator(env, stHold, 'u_m', 'reports', t + 300);
   assert.equal(DB.sql.prepare('SELECT risk_hold FROM purchases WHERE id = ?').get(pur1).risk_hold, 'risk model: content_redline_live');
+  assert.equal(DB.sql.prepare('SELECT risk_hold FROM skill_purchases WHERE id = ?').get(sk1).risk_hold, 'risk model: content_redline_live');
+  assert.equal(DB.sql.prepare('SELECT evidence_hold FROM creator_ledger WHERE ref = ?').get(sk1).evidence_hold, 1);
   assert.equal((await P.balanceOf(env, 'u_m', t + 1000)).available, 0);
 
-  // Admin dismisses reports -> revokes reports_hidden, clears signal, releases pur1 hold & evidence_hold, leaves pur2's unrelated hold intact
+  // Admin dismisses reports -> revokes reports_hidden, clears signal, releases BOTH pur1 and sk1 holds & evidence_hold, leaves pur2's unrelated hold intact
   await SQ.reviewReports(env, 'u_adm', projObj, 'dismiss', t + 500);
   assert.equal(DB.sql.prepare("SELECT hidden_at FROM projects WHERE id = 'g1'").get().hidden_at, null);
   assert.equal(DB.sql.prepare("SELECT COUNT(*) AS n FROM risk_content_events WHERE project_id = 'g1' AND kind = 'reports_hidden'").get().n, 0);
   assert.equal(DB.sql.prepare('SELECT risk_hold FROM purchases WHERE id = ?').get(pur1).risk_hold, null);
   assert.equal(DB.sql.prepare('SELECT evidence_hold FROM creator_ledger WHERE ref = ?').get(pur1).evidence_hold, 0);
+  assert.equal(DB.sql.prepare('SELECT risk_hold FROM skill_purchases WHERE id = ?').get(sk1).risk_hold, null);
+  assert.equal(DB.sql.prepare('SELECT evidence_hold FROM creator_ledger WHERE ref = ?').get(sk1).evidence_hold, 0);
+  assert.equal(DB.sql.prepare("SELECT COUNT(*) AS n FROM risk_signal_sales WHERE item = 'skill' AND sale_id = ?").get(sk1).n, 0);
   assert.equal(DB.sql.prepare('SELECT risk_hold FROM purchases WHERE id = ?').get(pur2).risk_hold, 'risk model: self_loop', 'unrelated hold untouched');
-  assert.equal((await P.balanceOf(env, 'u_m', t + 1000)).available, 1700);
+  assert.equal((await P.balanceOf(env, 'u_m', t + 1000)).available, availUnheld);
 
-  // Subsequent evaluateCreator does NOT re-hold pur1
+  // Subsequent evaluateCreator does NOT re-hold pur1 or sk1
   await R.evaluateCreator(env, stHold, 'u_m', 'recheck', t + 1500);
   assert.equal(DB.sql.prepare('SELECT risk_hold FROM purchases WHERE id = ?').get(pur1).risk_hold, null);
+  assert.equal(DB.sql.prepare('SELECT risk_hold FROM skill_purchases WHERE id = ?').get(sk1).risk_hold, null);
+});
+
+test('MOD-2 edge cases: minors live_refused hold is never cleared on dismiss; bulk dismiss uses O(1) D1 queries for 400+ held sales', async () => {
+  const SQ = await load('src/store-quality.ts');
+  const R = await load('src/risk.ts');
+  const E = await load('src/earnings.ts');
+  const { SETTING_DEFS } = await load('src/settings.ts');
+  const DEFAULTS = Object.fromEntries(Object.entries(SETTING_DEFS).map(([k, d]) => [k, d.v]));
+
+  // Part A: 'minors' live_refused redline MUST survive reviewReports('dismiss')
+  {
+    const DB = d1(), env = mkEnv(DB), t = Date.now(), DAY = 86_400_000;
+    const stHold = { ...DEFAULTS, risk_model_enabled: true, risk_mode_content_redline_live: 'hold' };
+    DB.sql.exec(`
+      INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES
+        ('u_m', 'm@x.test', 'M', '', 'user', 'active', ${t - 30 * DAY}),
+        ('u_adm', 'adm@x.test', 'Adm', '', 'admin', 'active', ${t - 30 * DAY}),
+        ('u_b1', 'b1@x.test', 'B1', '', 'user', 'active', ${t - 30 * DAY});
+      INSERT INTO projects (id, owner_id, slug, title, status, live_version, price_cents, created_at, updated_at)
+        VALUES ('g_min', 'u_m', 'g-min', 'Bad Game', 'live', 1, 1500, ${t - 20 * DAY}, ${t});
+    `);
+    await E.recordPurchase(env, DEFAULTS, { userId: 'u_b1', projectId: 'g_min', ownerId: 'u_m', title: 'Bad Game', priceCents: 1500, currency: 'gbp', provider: 'stripe', providerRef: 'cs_m1', paymentIntent: 'pi_m1' });
+    await E.recordPurchase(env, DEFAULTS, { userId: 'u_b1', projectId: 'g_min', ownerId: 'u_m', title: 'Bad Game', priceCents: 1000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_ms1', paymentIntent: 'pi_ms1', item: 'skill' });
+    const purId = DB.sql.prepare("SELECT id FROM purchases WHERE payment_intent = 'pi_m1'").get().id;
+    const skId = DB.sql.prepare("SELECT id FROM skill_purchases WHERE payment_intent = 'pi_ms1'").get().id;
+
+    // Independent live_refused event with category = 'minors' triggers content_redline_live holds
+    await R.recordContentEvent(env, 'g_min', 1, 'live_refused', 'minors', 'k_minors');
+    await R.evaluateCreator(env, stHold, 'u_m', 'content', t);
+    assert.equal(DB.sql.prepare("SELECT status FROM risk_signals WHERE creator_id = 'u_m' AND code = 'content_redline_live'").get().status, 'active');
+    assert.equal(DB.sql.prepare('SELECT risk_hold FROM purchases WHERE id = ?').get(purId).risk_hold, 'risk model: content_redline_live');
+    assert.equal(DB.sql.prepare('SELECT risk_hold FROM skill_purchases WHERE id = ?').get(skId).risk_hold, 'risk model: content_redline_live');
+
+    // Dismissing player reports MUST NOT clear the 'minors' content_redline_live signal or release its holds
+    await SQ.reviewReports(env, 'u_adm', { id: 'g_min', live_version: 1 }, 'dismiss', t + 500);
+    assert.equal(DB.sql.prepare("SELECT status FROM risk_signals WHERE creator_id = 'u_m' AND code = 'content_redline_live'").get().status, 'active', 'minors redline signal stays active');
+    assert.equal(DB.sql.prepare('SELECT risk_hold FROM purchases WHERE id = ?').get(purId).risk_hold, 'risk model: content_redline_live', 'minors game purchase hold preserved');
+    assert.equal(DB.sql.prepare('SELECT risk_hold FROM skill_purchases WHERE id = ?').get(skId).risk_hold, 'risk model: content_redline_live', 'minors skill purchase hold preserved');
+    assert.equal(DB.sql.prepare('SELECT evidence_hold FROM creator_ledger WHERE ref = ?').get(purId).evidence_hold, 1);
+    assert.equal(DB.sql.prepare('SELECT evidence_hold FROM creator_ledger WHERE ref = ?').get(skId).evidence_hold, 1);
+  }
+
+  // Part B: Bulk release of 400 held purchases + 20 held skill_purchases executes in O(1) D1 statements (no N+1)
+  {
+    const DB = d1(), t = Date.now(), DAY = 86_400_000;
+    DB.sql.exec(`
+      INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES
+        ('u_m', 'm@x.test', 'M', '', 'user', 'active', ${t - 30 * DAY}),
+        ('u_adm', 'adm@x.test', 'Adm', '', 'admin', 'active', ${t - 30 * DAY}),
+        ('u_b', 'b@x.test', 'B', '', 'user', 'active', ${t - 30 * DAY});
+      INSERT INTO projects (id, owner_id, slug, title, status, live_version, price_cents, hidden_at, hidden_reason, created_at, updated_at)
+        VALUES ('g_bulk', 'u_m', 'g-bulk', 'Popular Game', 'live', 1, 500, ${t}, 'reports', ${t - 20 * DAY}, ${t});
+      INSERT INTO risk_content_events (creator_id, project_id, version, kind, category, at)
+        VALUES ('u_m', 'g_bulk', 1, 'reports_hidden', 'scam', ${t});
+      INSERT INTO risk_signals (id, creator_id, code, family, strength, status, shadow, redline, episode, first_seen, last_seen, evidence)
+        VALUES ('rs_bulk', 'u_m', 'content_redline_live', 'CONTENT', 'strong', 'active', 0, 1, 1, ${t}, ${t}, '{}');
+    `);
+    const insPur = DB.sql.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, currency, provider, provider_ref, status, risk_hold, created_at) VALUES (?, ?, 'g_bulk', 'u_m', 500, 75, 425, 'gbp', 'stripe', ?, 'paid', 'risk model: content_redline_live', ?)");
+    const insSk = DB.sql.prepare("INSERT INTO skill_purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, currency, provider, provider_ref, status, risk_hold, created_at) VALUES (?, ?, 'g_bulk', 'u_m', 500, 75, 425, 'gbp', 'stripe', ?, 'paid', 'risk model: content_redline_live', ?)");
+    const insLed = DB.sql.prepare("INSERT INTO creator_ledger (user_id, ref, kind, amount_cents, currency, available_at, evidence_hold, created_at) VALUES ('u_m', ?, ?, 425, 'gbp', 0, 1, ?)");
+    const insLink = DB.sql.prepare("INSERT INTO risk_signal_sales (signal_id, item, sale_id) VALUES ('rs_bulk', ?, ?)");
+    for (let i = 0; i < 400; i++) {
+      const id = `pur_bulk_${i}`;
+      insPur.run(id, `u_b_${i}`, `cs_b_${i}`, t - 1000);
+      insLed.run(id, 'sale', t - 1000);
+      insLink.run('game', id);
+    }
+    for (let i = 0; i < 20; i++) {
+      const id = `sk_bulk_${i}`;
+      insSk.run(id, `u_sb_${i}`, `cs_bsk_${i}`, t - 1000);
+      insLed.run(id, 'skill_sale', t - 1000);
+      insLink.run('skill', id);
+    }
+
+    let prepareCalls = 0;
+    const countedDB = {
+      prepare(sql) { prepareCalls++; return DB.prepare(sql); },
+      batch(stmts) { return DB.batch(stmts); },
+      exec(sql) { return DB.exec(sql); },
+      sql: DB.sql,
+    };
+    await SQ.reviewReports(mkEnv(countedDB), 'u_adm', { id: 'g_bulk', live_version: 1 }, 'dismiss', t + 500);
+    assert.ok(prepareCalls < 30, `bulk dismiss of 420 held sales must be O(1) queries (used ${prepareCalls}, not N+1)`);
+    assert.equal(DB.sql.prepare("SELECT COUNT(*) AS n FROM purchases WHERE project_id = 'g_bulk' AND risk_hold IS NOT NULL").get().n, 0);
+    assert.equal(DB.sql.prepare("SELECT COUNT(*) AS n FROM skill_purchases WHERE project_id = 'g_bulk' AND risk_hold IS NOT NULL").get().n, 0);
+    assert.equal(DB.sql.prepare("SELECT COUNT(*) AS n FROM creator_ledger WHERE user_id = 'u_m' AND evidence_hold = 1").get().n, 0);
+    assert.equal(DB.sql.prepare("SELECT COUNT(*) AS n FROM risk_signal_sales WHERE signal_id = 'rs_bulk'").get().n, 0);
+    assert.equal(DB.sql.prepare("SELECT status FROM risk_signals WHERE id = 'rs_bulk'").get().status, 'cleared');
+  }
 });
 
 // ============================================================================
