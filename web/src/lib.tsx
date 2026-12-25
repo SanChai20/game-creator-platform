@@ -9,6 +9,7 @@ import { Icon } from './ui/icons';
 import { deviceKind } from './device-kind';
 import { currentSite, resolveAppTarget, sharedCookieAttr, siteOrigins, type RuntimeSites, type Site } from './site';
 import { CoverMotion } from './cover-motion';
+import { dataStateOnError, isDataStale } from './ux-helpers';
 import { CURRENCY, DEFAULT_TRIAL_MAX_MINUTES, effectiveTrialMinutes, isSaleActive, type SaleInfo } from '../../src/contracts/commerce.ts';
 // Components that used to live here; kept as re-exports so existing imports keep working. New code imports from './ui'.
 export { Bars, Code, Modal, Spinner, StatusBadge } from './ui/components';
@@ -185,17 +186,25 @@ const apiWrites = new Set<(path: string) => void>();
 export function onApiWrite(f: (path: string) => void) { apiWrites.add(f); return () => { apiWrites.delete(f); }; }
 export function useData<T = any>(path: string | null) {
   // `of` is the path the data was loaded for: after the path changes (a filter, a page, a search) the old data stays in
-  // `data` for callers that want it, and `stale` says it is not this path's, so a page shows its skeleton, not old rows.
+  // `data` while loading so callers can size skeletons, and `stale` says it is not this path's. If the new path fails,
+  // error wins over stale so callers show <Fail retry={reload} /> instead of an infinite skeleton.
   const [state, set] = useState<{ data: T | null; error: ApiError | null; loading: boolean; of: string | null }>({ data: null, error: null, loading: !!path, of: null });
   const seq = useRef(0);
   const reload = useCallback(() => {
     if (!path) return Promise.resolve();
     const n = ++seq.current;
-    return api<T>(path).then((data) => { if (n === seq.current) set({ data, error: null, loading: false, of: path }); }, (error) => { if (n === seq.current) set((s) => ({ ...s, error, loading: false })); });
+    set((s) => ({ ...s, error: null, loading: true }));
+    return api<T>(path).then(
+      (data) => { if (n === seq.current) set({ data, error: null, loading: false, of: path }); },
+      (error) => { if (n === seq.current) set((s) => dataStateOnError(s, path, error)); },
+    );
   }, [path]);
-  useEffect(() => { set((s) => ({ ...s, loading: !!path })); void reload(); }, [reload, path]);
+  useEffect(() => {
+    if (!path) { seq.current++; set((s) => ({ ...s, error: null, loading: false })); return; }
+    void reload();
+  }, [reload, path]);
   const { of, ...rest } = state;
-  return { ...rest, stale: rest.data !== null && of !== path, reload };
+  return { ...rest, stale: isDataStale(state, path), reload };
 }
 
 // ---- router -----------------------------------------------------------------------------------

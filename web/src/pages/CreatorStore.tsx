@@ -92,7 +92,7 @@ export function CreatorStore({ pending }: { pending?: boolean }) {
         </Select>
       </div>
 
-      {error && !data ? <Fail error={error} retry={reload} />
+      {error && (!data || stale) ? <Fail error={error} retry={reload} />
         : pending || (loading && !data) || stale ? (
           <Skeleton className="ap-cards ap-skill-cards">{Array.from({ length: lastCount }, (_, i) => <SkillCardSkeleton key={i} />)}</Skeleton>
         ) : !data!.skills.length ? (

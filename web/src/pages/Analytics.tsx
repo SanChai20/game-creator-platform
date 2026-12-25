@@ -63,7 +63,7 @@ function AnalyticsErrors({ id, days, totalReports, kinds }: { id: string; days: 
         <span className="hc-spacer" />
         <span className="hc-small">{count(totalReports, 'report', 'reports', '次报告')} · {count(kinds, 'kind', 'kinds', '种')}</span>
       </header>
-      {error && !data ? <Fail error={error} retry={reload} />
+      {error && (!data || stale) ? <Fail error={error} retry={reload} />
         : (loading && !data) || stale ? <Skeleton><SkTable className="ap-project-errors" rows={stale ? data?.errors?.length || 3 : 3} head={[t('Message', '信息'), t('Version', '版本'), t('Count', '次数'), t('Last seen', '最近出现')]} num={[2, 3]} /></Skeleton>
         : data?.errors?.length ? (
           <>
@@ -165,7 +165,7 @@ export function Analytics({ id }: { id: string }) {
   const { data, error, loading, stale, reload } = useData<any>(`/console/projects/${id}/analytics?days=${days}`);
   const verPg = useClientPage<any>(data?.versions || [], 10, [id, days]);
   const errVerPg = useClientPage<any>(data?.reported_by_game?.versions || [], 10, [id, days]);
-  if (error && !data) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
+  if (error && (!data || stale)) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
   // a new window keeps the game's header and shows the rest as its skeleton until that window's numbers arrive
   if ((loading && !data) || stale) return <AnalyticsSkeleton id={id} days={days} project={stale ? data.project : undefined} mine={stale ? data.mine !== false : true} />;
   const p = data.project, x = data.totals, daily = data.daily as any[], g = data.reported_by_game;

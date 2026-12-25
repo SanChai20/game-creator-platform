@@ -23,6 +23,7 @@ import { LangPicker, ThemeSwitch } from './prefs-ui';
 import { useChromeless } from './chromeless';
 import { OPERATOR } from './operator';
 import { announceAuth, GuestProgressPrompt, useAuthSync } from './account-sync';
+import { routeFrameKey } from './ux-helpers';
 import { FriendsButton, SocialRoot } from './social';
 import { NotificationsButton } from './follow';
 import { InstallAppLink, InstallPrompt } from './install-tip';
@@ -954,13 +955,16 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
 // ROUTING, ERROR BOUNDARY, 404
 // =================================================================================================
 function RouteFrame({ children }: { children: ReactNode }) {
-  const path = useLocation().split('?')[0];
-  return <div className="route" key={path}><RouteGuard>{children}</RouteGuard></div>;
+  const path = useLocation().split('?')[0].replace(/\/+$/, '') || '/';
+  return <div className="route" key={routeFrameKey(path)}><RouteGuard resetKey={path}>{children}</RouteGuard></div>;
 }
 
-class RouteGuard extends Component<{ children: ReactNode }, { failed: boolean }> {
+class RouteGuard extends Component<{ children: ReactNode; resetKey?: string }, { failed: boolean }> {
   state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
+  componentDidUpdate(prevProps: { resetKey?: string }) {
+    if (this.state.failed && prevProps.resetKey !== this.props.resetKey) this.setState({ failed: false });
+  }
   componentDidCatch(e: unknown) { console.error('page failed', e); }
   render() {
     if (!this.state.failed) return this.props.children;

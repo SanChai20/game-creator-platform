@@ -19,15 +19,34 @@ export function ConfirmHost() {
   const [pending, setPending] = useState<null | ((ok: boolean) => void)>(null);
   const [mode, setMode] = useState<'mfa' | undefined>(undefined);
   const [hasPasskey, setHasPasskey] = useState<boolean | null>(null);
-  useEffect(() => setConfirmHandler((m) => new Promise<boolean>((resolve) => { setMode(m); setPending(() => resolve); })), []);
-  // whether a passkey can be offered: asked when the dialog opens
+  const [hasTotp, setHasTotp] = useState<boolean | null>(null);
+  useEffect(() => setConfirmHandler((m) => new Promise<boolean>((resolve) => {
+    setMode(m);
+    setHasPasskey(null);
+    setHasTotp(null);
+    setPending(() => resolve);
+  })), []);
+  // Refresh passkey and 2FA status every time the dialog opens so newly enabled factors work immediately without reload.
   useEffect(() => {
-    if (!pending || hasPasskey !== null) return;
-    api<{ passkeys: unknown[] }>('/account').then((a) => setHasPasskey(!!a.passkeys?.length), () => setHasPasskey(false));
-  }, [pending, hasPasskey]);
+    if (!pending) return;
+    let live = true;
+    api<{ passkeys?: unknown[]; two_factor?: { enabled?: boolean } }>('/account').then(
+      (a) => {
+        if (!live) return;
+        setHasPasskey(!!a.passkeys?.length);
+        setHasTotp(typeof a.two_factor?.enabled === 'boolean' ? a.two_factor.enabled : null);
+      },
+      () => {
+        if (!live) return;
+        setHasPasskey(false);
+        setHasTotp(null);
+      },
+    );
+    return () => { live = false; };
+  }, [pending]);
   if (!pending) return null;
   const done = (ok: boolean) => { setPending(null); pending(ok); };
-  if (mode === 'mfa') return <MfaDialog hasPasskey={!!hasPasskey} onClose={() => done(false)} onConfirmed={async () => done(true)} />;
+  if (mode === 'mfa') return <MfaDialog hasPasskey={!!hasPasskey} hasTotp={hasTotp} checking={hasPasskey === null} onClose={() => done(false)} onConfirmed={async () => done(true)} />;
   return <ConfirmDialog hasPasskey={!!hasPasskey} onClose={() => done(false)} onConfirmed={async () => done(true)} />;
 }
 
@@ -97,9 +116,9 @@ function SetupTip({ hasPasskey, onClose }: { hasPasskey: boolean; onClose: () =>
  * A second factor for the actions an account takeover aims at (payments v7.5 §3.2: changing the sign-in email or the
  * payout account, authorising a withdrawal): a passkey or the authenticator app. An emailed code is not offered.
  */
-function MfaDialog({ hasPasskey, onClose, onConfirmed }: { hasPasskey: boolean; onClose: () => void; onConfirmed: () => Promise<void> }) {
+function MfaDialog({ hasPasskey, hasTotp, checking, onClose, onConfirmed }: { hasPasskey: boolean; hasTotp: boolean | null; checking: boolean; onClose: () => void; onConfirmed: () => Promise<void> }) {
   const { user } = useApp(), [code, setCode] = useState(''), [err, setErr] = useState(''), [busy, setBusy] = useState('');
-  const totp = !!(user as { two_factor?: boolean } | null)?.two_factor;
+  const totp = hasTotp !== null ? hasTotp : !!(user as { two_factor?: boolean } | null)?.two_factor;
   const passkey = async () => {
     setErr(''); setBusy('passkey');
     try { const o = await api<Parameters<typeof getPasskey>[0]>('/auth/passkey/options', { body: { purpose: 'confirm' } }); await api('/account/confirm/passkey', { body: { credential: await getPasskey(o) } }); await onConfirmed(); }
@@ -118,7 +137,7 @@ function MfaDialog({ hasPasskey, onClose, onConfirmed }: { hasPasskey: boolean; 
         {err && <Notice tone="bad" role="alert">{err}</Notice>}
         <div className="stack s">
           {hasPasskey && passkeysSupported() && <Button variant={totp ? undefined : 'primary'} block onClick={() => void passkey()} disabled={!!busy}>{t('Use a passkey', '使用通行密钥')}</Button>}
-          {!totp && !hasPasskey && <Notice tone="warn">{t('Turn on two-factor sign-in or add a passkey on your account page first.', '请先在账户页面开启两步验证或添加通行密钥。')}</Notice>}
+          {!checking && !totp && !hasPasskey && <Notice tone="warn">{t('Turn on two-factor sign-in or add a passkey on your account page first.', '请先在账户页面开启两步验证或添加通行密钥。')}</Notice>}
           <Button variant="ghost" block onClick={onClose}>{t('Cancel', '取消')}</Button>
         </div>
       </div>

@@ -130,7 +130,7 @@ export function OrdersCard({ stamp, pending, bare, project, actions }: { stamp: 
         <Help label={t('About orders', '关于订单')} text={t('Every sale of your games, gifts and build skills, in pounds. The platform fee is one commission on the price before tax, and it covers payment fees; To you is your share, credited to your earnings.', '你的游戏、礼物和构建技能的每一笔销售，以英镑计。平台抽成是对不含税售价收取的一次抽成，已涵盖支付手续费；“归你所得”是你的分成，会计入你的收益。')} />
         {actions && <><span className="hc-spacer" />{actions}</>}
       </header>
-      {error && !data ? <Fail error={error} retry={reload} />
+      {error && (!data || stale) ? <Fail error={error} retry={reload} />
         : pending || (loading && !data) || stale ? (bare ? tableSk : <Skeleton>{tableSk}</Skeleton>)
         : data?.orders?.length ? (
           <>
@@ -375,7 +375,7 @@ function ByGameCard({ stamp, pending, bare }: { stamp: number; pending?: boolean
   return (
     <section className="ap-sec ap-earnings-sales">
       <header><h2>{t('Game sales by game', '按游戏统计游戏销售')}</h2></header>
-      {error && !data ? <Fail error={error} retry={reload} />
+      {error && (!data || stale) ? <Fail error={error} retry={reload} />
         : pending || (loading && !data) || stale ? (bare ? tableSk : <Skeleton>{tableSk}</Skeleton>)
         : data?.by_game?.length ? (
           <>
@@ -403,7 +403,7 @@ function BySkillCard({ stamp, pending, bare }: { stamp: number; pending?: boolea
         <span className="hc-spacer" />
         <Link className="hc-link hc-small" to="/creator-store">{t('Creator Store', '创作者商店')} →</Link>
       </header>
-      {error && !data ? <Fail error={error} retry={reload} />
+      {error && (!data || stale) ? <Fail error={error} retry={reload} />
         : pending || (loading && !data) || stale ? (bare ? tableSk : <Skeleton>{tableSk}</Skeleton>)
         : data?.by_skill?.length ? (
           <>
@@ -494,12 +494,12 @@ export const EarningsSkeleton = () => (
  *  receipt. Rules from Wise's help (Sending CNY via Alipay; Guide to CNY transfers), checked 2026-12-13. */
 function AlipayGuide({ step }: { step: 'profile' | 'account' }) {
   return (
-    <Notice title={t('Receiving CNY to Alipay', '用支付宝收人民币')}>
+    <Notice title={t('Receiving payouts to a CNY digital wallet', '使用人民币电子钱包收款')}>
       <ul className="hc-small" style={{ margin: 0, paddingLeft: 18, display: 'grid', gap: 4 }}>
         <li>{t('Who can use it: individuals aged 18 or over with a mainland China resident ID card, or Hong Kong and Macau residents with a Mainland Travel Permit.', '谁可以用：年满 18 岁的个人，持中国大陆居民身份证，或持港澳居民来往内地通行证的港澳居民。')}</li>
         {step === 'profile' && <li>{t('Your name: in Pinyin (Latin letters), exactly as on your ID card. Surname first, then a space, then your given name written as one word, for example 张小明 is ZHANG Xiaoming. Write the surname in capitals, as on a passport. No Chinese characters or tone marks. Hong Kong and Macau residents use the spelling on their permit.', '姓名：用拼音（拉丁字母）填写，与身份证上的姓名完全一致。姓在前，空一格，再写名，名字的几个字连在一起写，例如 张小明 写作 ZHANG Xiaoming。姓用大写字母，和护照上的写法一样。不要写汉字，也不要写声调。港澳居民按通行证上的拼写填写。')}</li>}
-        {step === 'account' && <li>{t('Alipay account: the phone number or email you sign in to Alipay with. It must be your own Alipay account, and its real-name details must match the name in your payout details, or linking fails.', '支付宝账号：填写你登录支付宝用的手机号或邮箱。必须是你本人的支付宝，实名信息要和打款资料里的姓名一致，否则无法绑定。')}</li>}
-        <li>{t('First payment: Alipay sends you a notification. Open it and link a bank card within 72 hours, or the payment is cancelled and the amount returns to your earnings. Alipay may also ask for your ID within 24 hours.', '第一次收款：支付宝会给你发通知，请在 72 小时内打开并按提示绑定银行卡，否则这笔钱会被取消并退回你的收益余额。支付宝有时还会要求你在 24 小时内上传身份证件。')}</li>
+        {step === 'account' && <li>{t('CNY digital wallet account: the phone number or email you sign in to your CNY digital wallet with. It must be your own personal wallet account, and its real-name details must match the name in your payout details, or linking fails.', '人民币电子钱包账号：填写你登录人民币电子钱包用的手机号或邮箱。必须是你本人的电子钱包账号，实名信息要和打款资料里的姓名一致，否则无法绑定。')}</li>}
+        <li>{t('First payment: your CNY digital wallet sends you a notification. Open it and link a bank card within 72 hours, or the payment is cancelled and the amount returns to your earnings. The wallet provider may also ask for your ID within 24 hours.', '第一次收款：人民币电子钱包会给你发通知，请在 72 小时内打开并按提示绑定银行卡，否则这笔钱会被取消并退回你的收益余额。钱包服务方有时还会要求你在 24 小时内上传身份证件。')}</li>
         <li>{t('Limits: at most 50,000 CNY per withdrawal and 300,000 CNY a year per person, counting what you receive from other services too.', '额度：每笔提现最多 50,000 元，每人每年最多 300,000 元，这个年度额度也包括你从其他平台收到的款项。')}</li>
       </ul>
     </Notice>
@@ -529,7 +529,7 @@ function ProfileDialog({ profile, onClose, onSaved, project }: { profile: any; o
     </>}>
       <div className="hc-col" style={{ gap: 14 }}>
         <p className="hc-small hc-mute">{project ? t("You are preparing this for the project's owner, who is always the one paid. HearthCade is for individual creators only (companies and organisations are not supported). The person named here must be the individual project owner, and the owner confirms it with their own declarations before anything changes.", '你是在替项目所有者准备这些资料，收款人永远是所有者本人。HearthCade 仅面向个人创作者（不支持企业或组织）。这里填写的必须是个人项目所有者本人，且须由所有者本人确认并作出声明后才会生效。') : t('HearthCade is for individual creators only (companies and organisations are not supported; free games need no payout or tax details). We pay your earnings to you personally as named here. Changing your payout details means we check them again.', 'HearthCade 仅面向个人创作者（不支持企业或组织；免费游戏无需填写打款或税务资料）。我们会向这里填写的你本人支付收益；更改收款人资料后，我们会重新核对。')}</p>
-        <Field label={t('Full legal name', '法定全名')} hint={f.currency === 'CNY' ? t('Use Latin letters as on your passport or personal bank account. For Alipay: in Pinyin as on your ID, surname first, for example ZHANG Xiaoming.', '请使用护照或本人银行账户上的拉丁字母填写。支付宝收款：用拼音填写，与身份证一致，姓在前，例如 ZHANG Xiaoming。') : t('Use Latin letters as on your passport or personal bank account.', '请使用护照或本人银行账户上的拉丁字母填写。')}>
+        <Field label={t('Full legal name', '法定全名')} hint={f.currency === 'CNY' ? t('Use Latin letters as on your passport or personal bank account. For CNY digital wallet payouts: in Pinyin as on your ID, surname first, for example ZHANG Xiaoming.', '请使用护照或本人银行账户上的拉丁字母填写。人民币电子钱包收款：用拼音填写，与身份证一致，姓在前，例如 ZHANG Xiaoming。') : t('Use Latin letters as on your passport or personal bank account.', '请使用护照或本人银行账户上的拉丁字母填写。')}>
           <Input value={f.legal_name} maxLength={140} onChange={(e) => set('legal_name', e.target.value)} autoComplete="name" />
         </Field>
         <Field label={t('Country of tax residence', '税务居民所在国家/地区')}>
@@ -624,7 +624,7 @@ function RecipientDialog({ profile, onClose, onSaved, project }: { profile: any;
           <Select value={type} onChange={(e) => { setType(e.target.value); setD({}); setErrs({}); }}>{types.map((x) => <option key={x.type} value={x.type}>{x.title}</option>)}</Select>
         </Field>}
         {type === 'chinese_alipay' && <AlipayGuide step="account" />}
-        {(cur?.fields || []).map((f) => <Field key={f.key} label={f.name} hint={type === 'chinese_alipay' && f.key === 'accountNumber' ? t('The phone number or email you sign in to Alipay with', '你登录支付宝用的手机号或邮箱') : f.example ? t('For example {x}', '例如 {x}', { x: f.example }) : undefined} error={errs[f.key] || undefined}>
+        {(cur?.fields || []).map((f) => <Field key={f.key} label={f.name} hint={type === 'chinese_alipay' && f.key === 'accountNumber' ? t('The phone number or email you sign in to your CNY digital wallet with', '你登录人民币电子钱包用的手机号或邮箱') : f.example ? t('For example {x}', '例如 {x}', { x: f.example }) : undefined} error={errs[f.key] || undefined}>
           {f.values?.length
             ? <Select value={d[f.key] || ''} onChange={(e) => change(f, e.target.value)}><option value="">{t('Choose…', '请选择…')}</option>{f.values.map((v) => <option key={v.key} value={v.key}>{v.name}</option>)}</Select>
             : <Input value={d[f.key] || ''} maxLength={f.maxLength} autoComplete="off" spellCheck={false} onChange={(e) => change(f, e.target.value)} onBlur={(e) => setErrs((x) => ({ ...x, [f.key]: local(f, e.target.value) }))} />}
@@ -1186,7 +1186,7 @@ function EarningsPanel({ data, onChanged }: { data: EarningsData; onChanged: () 
               </Notice>
             )}
             {prof && String(prof.currency || '').toUpperCase() === 'CNY' && ['retry', 'blocked', 'fallback'].includes(prof.verification_status) && (
-              <Notice tone="warn">{t('Alipay could not confirm your name. Before you enter your Alipay details again, check in the Alipay app that the name on your account is exactly {name}, in Pinyin with a space between your family name and given names. A payment to a name that does not match is refused and comes back.', '支付宝未能确认你的姓名。重新填写支付宝信息前，请在支付宝 App 里确认账户上的姓名与 {name} 完全一致：拼音，姓与名之间有空格。姓名不一致的付款会被拒收并退回。', { name: prof.legal_name })}</Notice>
+              <Notice tone="warn">{t('Your CNY digital wallet could not confirm your name. Before you enter your wallet details again, check in your wallet app that the name on your account is exactly {name}, in Pinyin with a space between your family name and given names. A payment to a name that does not match is refused and comes back.', '人民币电子钱包未能确认你的姓名。重新填写电子钱包信息前，请在钱包 App 里确认账户上的姓名与 {name} 完全一致：拼音，姓与名之间有空格。姓名不一致的付款会被拒收并退回。', { name: prof.legal_name })}</Notice>
             )}
             {!prof && <Notice tone="info">{t('You can price and sell games right away; your earnings accumulate here. HearthCade is for individual creators only (companies and organisations are not supported). Add your personal payout details, complete your tax form and identity check, and link your own personal payout account when you are ready to withdraw.', '你可以立即为游戏定价并出售，收益会累积在这里。HearthCade 仅面向个人创作者（不支持企业或组织）。准备提现时，再填写个人打款资料、完成税表和身份核验，并绑定本人个人收款账户即可。')}</Notice>}
             {data.commission_change && <Notice>{t('From {date}, new orders use a platform commission of {cut}% ({open}% for games that share their build skill for free, {skill}% on build skill sales). Orders before then, and the earnings you have, keep their rate.', '自 {date} 起，新订单的平台抽成为 {cut}%（免费分享构建技能的游戏为 {open}%，构建技能销售为 {skill}%）。此前的订单及你已有的收益保持原费率。', { date: data.commission_change.on, cut: data.commission_change.cut ?? DEFAULT_PLATFORM_FEE_PERCENT, open: data.commission_change.open ?? DEFAULT_PLATFORM_FEE_OPEN_PERCENT, skill: data.commission_change.skill ?? DEFAULT_SKILL_FEE_PERCENT })}</Notice>}
