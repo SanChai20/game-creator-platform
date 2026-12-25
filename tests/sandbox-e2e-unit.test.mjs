@@ -36,7 +36,7 @@ import {
   validateSandboxOrigin,
 } from './sandbox-e2e/lib.mjs';
 import { SUITES, parseCliArgs, runLiveE2e, runSelfTest } from './sandbox-e2e/run.mjs';
-import { buildCreateProjectArgs, buildMinimalGameFiles } from './sandbox-e2e/creator-game-host.mjs';
+import { assertGameHostCookies, buildCreateProjectArgs, buildMinimalGameFiles } from './sandbox-e2e/creator-game-host.mjs';
 import { THIRD_PARTY_FAULT_MATRIX } from './sandbox-e2e/third-parties.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -461,6 +461,25 @@ test('MCP create_project arguments and minimal game bundle match backend contrac
   assert.match(files.find((f) => f.path === 'src/main.js').content, /GCP\.ready\(\)/);
   assert.match(files.find((f) => f.path === 'server/index.js').content, /\/api\/ping/);
   assert.match(files.find((f) => f.path === 'server/index.js').content, /\/api\/ssrf/);
+
+  // Game host cookie invariant: only host-only __Host-gcp_t (no Domain=, never platform session cookies)
+  const gameUrl = 'https://gcp-abc12345-preview--sandbox.hearthcade.app/~t/tok/';
+  assert.doesNotThrow(() =>
+    assertGameHostCookies(['__Host-gcp_t=tok; Path=/; HttpOnly; Secure; SameSite=None; Partitioned'], gameUrl),
+  );
+  assert.doesNotThrow(() => assertGameHostCookies([], gameUrl));
+  assert.throws(
+    () => assertGameHostCookies(['__Host-gcp_t=tok; Domain=.hearthcade.app; Path=/; HttpOnly; Secure'], gameUrl),
+    /Domain=/,
+  );
+  assert.throws(
+    () => assertGameHostCookies(['__Host-gcp_session=bad; Path=/; HttpOnly; Secure'], gameUrl),
+    /forbidden Set-Cookie/,
+  );
+  assert.throws(
+    () => assertGameHostCookies(['__Secure-gcp_session=bad; Domain=.hearthcade.com; Path=/; HttpOnly; Secure'], gameUrl),
+    /forbidden Set-Cookie/,
+  );
 });
 
 test('runLiveE2e executes mandatory finally cleanup & zero-residue read-back even when a suite throws', async () => {
