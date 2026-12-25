@@ -7979,5 +7979,11 @@
   "Ranking batches saved": "저장된 순위 배치",
   "Rubric scores ({n})": "항목별 점수 ({n})",
   "Batch rankings ({n})": "배치 순위 ({n})",
-  "No eligible entries to score yet.": "아직 채점할 수 있는 참가작이 없습니다."
+  "No eligible entries to score yet.": "아직 채점할 수 있는 참가작이 없습니다.",
+  "How HearthCade events work": "HearthCade 이벤트 진행 방식",
+  "Game jams": "게임 잼",
+  "Build a playable browser game around a shared theme in a few days. Every entry runs directly in the browser with no download, so players can try games and vote in one click.": "며칠 동안 공통 주제로 플레이 가능한 브라우저 게임을 만듭니다. 모든 참가작은 다운로드 없이 브라우저에서 바로 실행되므로 플레이어가 한 번의 클릭으로 체험하고 투표할 수 있습니다.",
+  "Store festivals": "스토어 페스티벌",
+  "Curated showcases highlighting indie web games by genre, mood or engine. Discover new browser games on phone or desktop and follow creators as they ship.": "장르, 분위기 또는 엔진별로 인디 웹 게임을 조명하는 큐레이션 쇼케이스입니다. 휴대폰이나 데스크톱에서 새 브라우저 게임을 바로 즐기고 크리에이터를 팔로우해 보세요.",
+  "Upcoming events will appear here as soon as they open. In the meantime, explore live games in the store or start building your own.": "예정된 이벤트가 열리면 이곳에 바로 표시됩니다. 그동안 스토어에 출시된 게임을 둘러보거나 직접 게임을 만들어 보세요."
 }

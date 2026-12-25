@@ -7978,5 +7978,11 @@
   "Ranking batches saved": "Lotes de clasificación guardados",
   "Rubric scores ({n})": "Puntuaciones por criterio ({n})",
   "Batch rankings ({n})": "Clasificaciones por lote ({n})",
-  "No eligible entries to score yet.": "Aún no hay obras elegibles para puntuar."
+  "No eligible entries to score yet.": "Aún no hay obras elegibles para puntuar.",
+  "How HearthCade events work": "Cómo funcionan los eventos de HearthCade",
+  "Game jams": "Game jams",
+  "Build a playable browser game around a shared theme in a few days. Every entry runs directly in the browser with no download, so players can try games and vote in one click.": "Crea en pocos días un juego web jugable en torno a un tema común. Todas las obras se ejecutan directamente en el navegador sin descargas, para que cualquiera pueda probarlas y votar con un clic.",
+  "Store festivals": "Festivales de la tienda",
+  "Curated showcases highlighting indie web games by genre, mood or engine. Discover new browser games on phone or desktop and follow creators as they ship.": "Muestras seleccionadas que destacan juegos web independientes por género, ambiente o motor. Descubre nuevos juegos al instante en móvil u ordenador y sigue a sus creadores.",
+  "Upcoming events will appear here as soon as they open. In the meantime, explore live games in the store or start building your own.": "Los próximos eventos aparecerán aquí en cuanto se abran. Mientras tanto, explora los juegos disponibles en la tienda o empieza a crear el tuyo."
 }

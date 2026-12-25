@@ -220,6 +220,10 @@ test('isPrivatePath, isNoindexPath, robotsTxt/creatorRobotsTxt, and parseSiteVer
     assert.ok(S.isNoindexPath(p), `${p} must be noindex`);
   }
   for (const r of [S.robotsTxt(O), S.creatorRobotsTxt('https://creator.hearthcade.test')]) {
+    for (const allowedApi of S.PUBLIC_RENDER_API_PATHS) {
+      assert.match(r, new RegExp(`^Allow: ${allowedApi.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'), `allows ${allowedApi}`);
+    }
+    assert.match(r, /^Disallow: \/api$/m, 'keeps private/mutation /api routes disallowed by default');
     for (const priv of ['/gifts', '/queue', '/workbench', '/team', '/projects']) {
       assert.match(r, new RegExp(`^Disallow: ${priv}$`, 'm'));
     }
@@ -443,6 +447,13 @@ test('Worker fetch(): dynamic SEO routes, noindex/404 handling, and Play/Creator
   assert.equal(hiddenGame.status, 200);
   assert.equal(hiddenGame.headers.get('x-robots-tag'), 'noindex, nofollow');
   assert.match(await hiddenGame.text(), /<meta name="robots" content="noindex, nofollow">/);
+
+  // Public SPA rendering APIs remain noindex, nofollow in HTTP headers even though allowed in robots.txt
+  for (const apiPath of ['/api/config', '/api/me', '/api/jams']) {
+    const apiRes = await worker.fetch(new Request(`https://hearthcade.com${apiPath}`), env, CTX);
+    assert.equal(apiRes.status, 200, apiPath);
+    assert.equal(apiRes.headers.get('x-robots-tag'), 'noindex, nofollow', `${apiPath} stays noindex`);
+  }
 
   // /sitemap.xml on Play & Creator
   const playSmRes = await worker.fetch(new Request('https://hearthcade.com/sitemap.xml'), env, CTX);

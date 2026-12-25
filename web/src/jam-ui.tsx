@@ -1,8 +1,9 @@
 // Game jams and festivals (src/jams.js, src/jam-prizes.ts): /jams, /jams/<slug>, store featured banner, and Creator console widget.
 import { JAM_TEXT as JAM_LIMITS } from '../../src/public-text.js';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 import { api, date, dateTime, Fail, GameTile, gbp, getLang, LANGS, Link, locale, loginUrl, navigate, num, t, useAct, useApp, useData, useLang, type GameCard } from './lib';
-import { Badge, Button, EmptyState, Field, Icon, Input, Label, Modal, Notice, Segmented, Select, Switch, Textarea, keyStyle, setDocumentKeyColor, wordFit } from './ui';
+import { Badge, Button, Card, EmptyState, Field, Icon, Input, Label, Modal, Notice, Segmented, Select, Switch, Textarea, keyStyle, setDocumentKeyColor, wordFit } from './ui';
+import { siteUrl } from './site';
 import { JamBadgePills, JamBadgesList, localizedLabel, prizeKindLabel, rankRangeLabel, trackLabel, type FrozenSnapshotRow, type JamBadge, type JamPass, type JamPrize, type WarmUpState } from './jam-badges';
 import { SectionHead } from './store';
 import './follow.css';
@@ -303,7 +304,28 @@ export function JamsPage() {
         </section>
       )}
 
-      {!data.current.length && (
+      {!data.current.length && !data.past.length && (
+        <section className="pl-sec">
+          <SectionHead title={t('How HearthCade events work', 'HearthCade 活动如何进行')} />
+          <div className="hc-grid" style={{ '--min': '260px' } as CSSProperties}>
+            <Card title={t('Game jams', '游戏创作节')} pad>
+              <p className="hc-mute">{t('Build a playable browser game around a shared theme in a few days. Every entry runs directly in the browser with no download, so players can try games and vote in one click.', '在几天内围绕共同主题制作可玩的网页游戏。所有参赛作品无需下载即可在浏览器中直接试玩，玩家一键即可体验与投票。')}</p>
+            </Card>
+            <Card title={t('Store festivals', '商店游戏节')} pad>
+              <p className="hc-mute">{t('Curated showcases highlighting indie web games by genre, mood or engine. Discover new browser games on phone or desktop and follow creators as they ship.', '按类型、氛围或引擎精选独立网页游戏的主题展映。在手机或电脑上即点即玩新游戏，并关注创作者的新作动态。')}</p>
+            </Card>
+          </div>
+          <p className="hc-mute" style={{ marginTop: 16 }}>
+            {t('Upcoming events will appear here as soon as they open. In the meantime, explore live games in the store or start building your own.', '新活动一经开启就会显示在这里。在此之前，欢迎先去商店逛逛已上线的游戏，或者开始创作你自己的作品。')}
+          </p>
+          <div className="hc-row wrap" style={{ marginTop: 12 }}>
+            <Button to="/browse" variant="ink">{t('Browse all games', '浏览全部游戏')}</Button>
+            <Button href={siteUrl('creator', '/')} variant="ghost">{t('Open HearthCade Creator', '前往创作站')}</Button>
+          </div>
+        </section>
+      )}
+
+      {!data.current.length && !!data.past.length && (
         <EmptyState icon={<Icon kind="trophy" />} title={t('Nothing on right now', '目前没有活动')}>
           {t('Check back soon, or host one.', '稍后再来看看，或者自己主办一个。')}
         </EmptyState>
