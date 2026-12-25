@@ -465,7 +465,13 @@ test('all 4 smoke modules pass against a full 1:1 mock sandbox server and clean 
         headers: { ...baseHeaders, 'content-type': 'application/javascript', 'cache-control': 'public, max-age=31536000, immutable' },
       });
     }
-    if (p === '/assets/nonexistent.js') {
+    if (p === '/sdk/nonexistent-smoke.js') {
+      return makeMockResponse('Not found', {
+        status: 404,
+        headers: { ...baseHeaders, 'access-control-allow-origin': '*' },
+      });
+    }
+    if (p === '/__smoke_nonexistent_page__') {
       return makeMockResponse('Not found', { status: 404, headers: { ...baseHeaders, 'cache-control': 'no-store' } });
     }
     if (p === '/sdk/gcp.js') {
@@ -582,7 +588,10 @@ test('all 4 smoke modules pass against a full 1:1 mock sandbox server and clean 
         },
       );
     }
-    if (p === '/.well-known/oauth-protected-resource' || p === '/.well-known/oauth-protected-resource/mcp') {
+    if (p === '/.well-known/oauth-protected-resource') {
+      return makeMockResponse('Not found', { status: 404, headers: baseHeaders });
+    }
+    if (p === '/.well-known/oauth-protected-resource/mcp') {
       return makeMockResponse({ resource: `${cfg.playOrigin}/mcp`, authorization_servers: [cfg.playOrigin] }, { status: 200, headers: baseHeaders });
     }
     if (p === '/.well-known/oauth-authorization-server') {
@@ -778,6 +787,9 @@ test('module contracts cover all 4 suites, 5 crons, 4 Tier-1 webhooks, and 9 Tie
     ['hosts-seo', 'platform-bindings', 'tier1-webhooks', 'tier2-faults'],
   );
   assert.equal(HOSTS_SEO_CONTRACT.requiredRobotsTag, 'noindex, nofollow');
+  assert.equal(HOSTS_SEO_CONTRACT.missingSdkPath, '/sdk/nonexistent-smoke.js');
+  assert.equal(HOSTS_SEO_CONTRACT.unknownRoutePath, '/__smoke_nonexistent_page__');
+  assert.deepEqual(PLATFORM_BINDINGS_CONTRACT.wellKnownProtectedPaths, ['/.well-known/oauth-protected-resource/mcp']);
   assert.equal(PLATFORM_BINDINGS_CONTRACT.cronLanes.length, 5);
   assert.equal(TIER1_WEBHOOK_CONTRACT.providers.length, 4);
   assert.equal(TIER2_VENDORS.length, 9);
