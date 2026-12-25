@@ -36,7 +36,7 @@ const { getSettings, putSettings } = await import('../src/settings.ts');
 const { default: worker } = await import('../src/index.ts');
 const { default: assistantWorker } = await import('../assistant/src/index.ts');
 const { sha256, hmacHex } = await import('../src/util.ts');
-const { clearSandboxFaults, clearSandboxInbox, readSandboxInbox, setSandboxFault, runWithSandboxContext, parseSandboxRequestContext } = await import('../src/sandbox/faults.ts');
+const { clearSandboxFaults, clearSandboxInbox, readSandboxInbox, setSandboxFault, runWithSandboxContext, parseSandboxRequestContext, resetPartialCounters } = await import('../src/sandbox/faults.ts');
 const { hasSandboxControlAuth } = await import('../src/sandbox/guards.ts');
 const { sandboxProblem } = await import('../paytest/harness.ts');
 
@@ -542,7 +542,17 @@ test('Tier 2 Email, Ads, Turnstile (+ rate-limit bypass), TURN, Sanctions, Push,
   const drained = await drainOutbox(env, 10);
   assert.equal(drained.sent, 1);
   assert.equal(drained.retried, 1);
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM settings WHERE key = '_sbx_partial:email:partial'").get().n, 1, 'partial counter persisted in D1');
   await clearSandboxFaults(env);
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM settings WHERE key LIKE '_sbx_partial:%'").get().n, 0, 'clearSandboxFaults clears D1 _sbx_partial rows');
+
+  // Verify email:partial alternates across simulated separate isolates (in-memory counters wiped between calls)
+  await setSandboxFault(env, { vendor: 'email', scenario: 'partial' });
+  assert.equal(await sendMail(env, { to: 'iso1@sandbox-e2e.invalid', subject: 'Iso 1', text: '1', html: '<p>1</p>' }, { priority: 'auth' }), true, 'isolate A call #1 succeeds');
+  resetPartialCounters(); // simulate landing on a fresh CF isolate with empty RAM
+  assert.equal(await sendMail(env, { to: 'iso2@sandbox-e2e.invalid', subject: 'Iso 2', text: '2', html: '<p>2</p>' }, { priority: 'auth' }), false, 'isolate B call #2 fails using D1 counter');
+  await clearSandboxFaults(env, 'email');
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM settings WHERE key LIKE '_sbx_partial:email%'").get().n, 0, 'clearSandboxFaults(env, "email") removes email partial counter');
 
   // #7 Reddit Ads: happy capture + 400_bad_event batch bisection recovery
   await putSettings(env, { reddit_pixel_id: 'a2_sandbox_mock' });
@@ -642,6 +652,20 @@ test('Tier 2 Email, Ads, Turnstile (+ rate-limit bypass), TURN, Sanctions, Push,
   const gonePush = await notify(env, 'u_turn', { kind: 'request', from: { id: 'u2', name: 'Alex' } });
   assert.equal(gonePush, 0);
   assert.equal(await subscribed(env, 'u_turn', ep), false, '410 must immediately delete push subscription');
+
+  // Verify push:partial alternates across simulated separate isolates sharing the same D1 DB
+  const ep1 = 'https://fcm.googleapis.com/fcm/send/sbx-partial-1';
+  const ep2 = 'https://fcm.googleapis.com/fcm/send/sbx-partial-2';
+  await saveSubscription(env, 'u_turn', await sha256('turn_tok'), { endpoint: ep1, p256dh: rawPub, auth: authSecret }, 'en', 'test');
+  await setSandboxFault(env, { vendor: 'push', scenario: 'partial' });
+  assert.equal(await notify(env, 'u_turn', { kind: 'request', from: { id: 'u2', name: 'Alex' } }), 1, 'push:partial isolate A call #1 succeeds');
+  resetPartialCounters(); // simulate landing on a fresh CF isolate
+  await saveSubscription(env, 'u_turn', await sha256('turn_tok'), { endpoint: ep2, p256dh: rawPub, auth: authSecret }, 'en', 'test');
+  await env.DB.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').bind(ep1).run();
+  assert.equal(await notify(env, 'u_turn', { kind: 'request', from: { id: 'u2', name: 'Alex' } }), 0, 'push:partial isolate B call #2 fails with 410 via D1 counter');
+  assert.equal(await subscribed(env, 'u_turn', ep2), false, 'push:partial call #2 410 prunes second subscription');
+  await clearSandboxFaults(env);
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM settings WHERE key LIKE '_sbx_partial:%'").get().n, 0, 'push partial counter cleaned up');
   void p256dh;
 
   // #13 Workers AI: default hits real env.AI, ai:ok_mock bypasses without neurons, ai:3040 throws rate limit
