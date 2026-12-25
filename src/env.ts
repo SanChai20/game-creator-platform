@@ -32,6 +32,7 @@ export interface Env {
   SHARED_MATCH?: DurableObjectNamespace;   // server-run matches on the shared host (src/shared-match.ts)
   LOADER?: WorkerLoader;            // Worker Loader: games' server code runs as Dynamic Workers (driver "shared", src/game-host.ts)
   GAME_HOST?: string;               // games are served at <script>.<GAME_HOST> (needed for "dispatch"; optional otherwise)
+  GAME_HOST_SUFFIX?: string;        // optional single-level subdomain suffix for sandbox (e.g. "--sandbox" -> <script>--sandbox.<GAME_HOST>)
   GAME_OUTBOUND?: string;           // set when the DISPATCHER binding has the outbound Worker (outbound/wrangler.jsonc)
   GAME_ZONE_ID?: string;            // zone of GAME_HOST, for per-script routes while games are still standard Workers
   GAMES_BUCKET: string;
@@ -77,6 +78,12 @@ export interface Env {
   VERIFY_ORIGIN?: string;           // dev only: origin the local verifier can reach
   /** Optional Google Search Console verification tokens (comma-separated `google<16-hex>.html` file tokens and/or `<meta>` content tokens). */
   GOOGLE_SITE_VERIFICATION?: string;
+  /** Optional Cloudflare Turnstile secret key (copyright notice verification). */
+  TURNSTILE_SECRET_KEY?: string;
+  /** Sandbox-only control plane & fault-injection bearer token (dead-code-eliminated from production). */
+  SANDBOX_CONTROL_TOKEN?: string;
+  /** Sandbox-only paytest /t/* harness key (dead-code-eliminated from production). */
+  PAYTEST_KEY?: string;
 }
 
 export interface User {

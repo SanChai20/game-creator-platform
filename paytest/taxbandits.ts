@@ -11,9 +11,10 @@
 //
 // Sandbox simulation (docs 1.7.3, Form Status Simulation and TIN Matching Simulation): a payer TIN ending in 200 is
 // ACCEPTED, 400 REJECTED, 410 stays TRANSMITTED, 414 ACCEPTEDWITHERRORS; a recipient TIN ending in 000 fails TIN matching.
-import handler from '../src/index';
 import type { Env } from '../src/env';
 import { errorCodes, forgetToken, recordEvent, statusRecords, summarize, w9State, taxbanditsMode, tb, tbCall, webhookSignature, type Fetcher, type InfoForm } from '../src/taxbandits';
+
+export type PlatformFetcher = (req: Request, env: Env, ctx: ExecutionContext) => Promise<Response>;
 
 type Step = { name: string; ok: boolean; expect: string; got: string };
 const RUNS = 'CREATE TABLE IF NOT EXISTS paytest_tb_runs (id TEXT PRIMARY KEY, at INTEGER NOT NULL, state TEXT NOT NULL)';
@@ -75,7 +76,7 @@ function faulty(plan: (number | 'drop')[], seen: { auth: number; api: number }):
 
 const ids = (r: { body: any }, key: 'Form1099Records' | 'Form1042SRecords' | 'TINMatchingRecords') => (r.body?.[key]?.SuccessRecords || []).map((x: any) => String(x.RecordId));
 
-export async function tbRoute(req: Request, env: Env, ctx: ExecutionContext, origin: string, p: string): Promise<unknown> {
+export async function tbRoute(req: Request, env: Env, ctx: ExecutionContext, origin: string, p: string, platformFetch?: PlatformFetcher): Promise<unknown> {
   const m = req.method, b: any = m === 'GET' ? {} : await req.json<any>().catch(() => ({}));
   if (!taxbanditsMode(env)) return { error: 'TaxBandits is not configured on this Worker (TAXBANDITS_CLIENT_ID / _CLIENT_SECRET / _USER_TOKEN).' };
   if (taxbanditsMode(env) !== 'sandbox') return { error: 'TaxBandits points at its live hosts; the test suite runs on the sandbox only.' };
@@ -84,12 +85,12 @@ export async function tbRoute(req: Request, env: Env, ctx: ExecutionContext, ori
   if (p === 'suite') {
     await env.DB.prepare(RUNS).run();
     if (b.phase === 'check') return check(env, String(b.run || ''));
-    return start(env, ctx, origin, String(b.taxYear || '2025'));
+    return start(env, ctx, origin, String(b.taxYear || '2025'), platformFetch);
   }
   return { error: 'Unknown TaxBandits test route.' };
 }
 
-async function start(env: Env, ctx: ExecutionContext, origin: string, taxYear: string) {
+async function start(env: Env, ctx: ExecutionContext, origin: string, taxYear: string, platformFetch?: PlatformFetcher) {
   const steps: Step[] = [], s: any = { taxYear, startedAt: Date.now(), payers: {}, forms: {}, links: {} };
   const step = async (name: string, expect: string, fn: () => Promise<[boolean, unknown]>) => {
     try { const [ok, got] = await fn(); steps.push({ name, ok, expect, got: short(got) }); return ok; }
@@ -292,7 +293,8 @@ async function start(env: Env, ctx: ExecutionContext, origin: string, taxYear: s
 
   // ---- the webhook route (signed by us with the app's own keys, as TaxBandits signs) ---------------------------------
   const hook = async (headers: Record<string, string>, payload: unknown) => {
-    const res = await handler.fetch!(new Request(origin + '/api/taxbandits/webhook', { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(payload) }) as any, env, ctx);
+    const req = new Request(origin + '/api/taxbandits/webhook', { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(payload) });
+    const res = platformFetch ? await platformFetch(req, env, ctx) : await fetch(req);
     return { status: res.status, body: await res.json<any>().catch(() => null) };
   };
   const nec = s.forms['Form1099NEC:200'];

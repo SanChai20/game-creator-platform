@@ -3,6 +3,7 @@
 import { Hono } from 'hono';
 import { AppError, bad, type Env, type User } from '../env';
 import { loginIdOf, rateLimit, requireUser, type AppVariables } from '../auth';
+import type {} from '../sandbox/stage';
 import { getSettings, type Settings } from '../settings';
 import { readLobby } from '../lobby';
 import { presenceOfUser, pushTo, socialHub, type Presence } from '../social';
@@ -68,7 +69,7 @@ social.get('/ws', async (c) => {
   if (!c.env.SOCIAL) throw new AppError(501, 'Live updates are not available here.', 'unavailable');
   const hub = socialHub(c.env, u.id);
   const prof = await hubProfile(c.env, u);
-  const login = (await loginIdOf(c.req.raw)) || '';
+  const login = (await loginIdOf(c.req.raw, c.get('site'), sites?.split ? sites.rootDomain : undefined)) || '';
   const ts = Date.now();
   const ticket = c.env.SESSION_SECRET ? await hmacHex(c.env.SESSION_SECRET, `social-ws|${u.id}|${login}|${ts}|${o}`) : '';
   const url = new URL(c.req.url);
@@ -354,7 +355,9 @@ social.get('/party/ice', async (c) => {
   const servers: Record<string, unknown>[] = [{ urls: ['stun:stun.cloudflare.com:3478'] }];
   if (c.env.TURN_KEY_ID && c.env.TURN_KEY_TOKEN) {
     try {
-      const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${c.env.TURN_KEY_ID}/credentials/generate`, { method: 'POST', headers: { authorization: `Bearer ${c.env.TURN_KEY_TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify({ ttl: 4 * 3600 }) });
+      const r = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
+        ? await (await import('../sandbox/mocks')).mockSandboxTurnFetch(c.env)
+        : await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${c.env.TURN_KEY_ID}/credentials/generate`, { method: 'POST', headers: { authorization: `Bearer ${c.env.TURN_KEY_TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify({ ttl: 4 * 3600 }) });
       const j = await r.json<{ iceServers?: Record<string, unknown> | Record<string, unknown>[] }>();
       if (r.ok && j.iceServers) servers.push(...(Array.isArray(j.iceServers) ? j.iceServers : [j.iceServers]));
     } catch (e) { console.warn('turn credentials', String((e as Error).message || e)); }

@@ -16,6 +16,7 @@ import { streamSimple as openaiStream } from '@earendil-works/pi-ai/api/openai-c
 import { Type } from 'typebox';
 import { cleanDeep, UNTRUSTED_NOTE } from '../../src/mcp/untrusted';
 import { runAi } from '../../src/ai-gateway';
+import type {} from '../../src/sandbox/stage';
 import { AI_TASKS, costMicro, parseModelOverrides } from '../../src/ai-models';
 import { ID_RE, READS, ROLE_TOOLS, readPath, readText, QUERY_KEYS, type Role } from './reads';
 import type { Handoff } from './store';
@@ -166,12 +167,21 @@ function aiFetch(env: AEnv, models: string[], roleTag = '', telemetry?: TurnTele
     let last = '';
     const rpm = Number(env.ASSISTANT_MODEL_RPM) || MODEL_RPM;
     // up to about 40 seconds of waiting for room in the next minute before saying the assistant is busy
+    let maxRounds = 6;
+    let sbxAiFaultActive = false;
+    if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+      const { getRequestFault } = await import('../../src/sandbox/faults');
+      if (getRequestFault('ai')) {
+        sbxAiFaultActive = true;
+        maxRounds = 2;
+      }
+    }
     let failed = 0;
-    for (let round = 0; round < 6; round++) {
+    for (let round = 0; round < maxRounds; round++) {
       // every model failed (not busy) in the last round: say so instead of waiting
       if (round && failed >= models.length) break;
       failed = 0;
-      if (round) await abortableSleep(Math.min(12000, 1500 * 2 ** (round - 1)) * (0.75 + Math.random() * 0.5), signal);
+      if (round) await abortableSleep(sbxAiFaultActive ? 10 : Math.min(12000, 1500 * 2 ** (round - 1)) * (0.75 + Math.random() * 0.5), signal);
       for (let attempt = 0; attempt < models.length; attempt++) {
         const model = models[attempt];
         const req = shape(model);
@@ -180,7 +190,9 @@ function aiFetch(env: AEnv, models: string[], roleTag = '', telemetry?: TurnTele
         if (!(await takeCall(env.DB, model, rpm).catch(() => true))) { last = 'platform budget for ' + model + ' spent this minute'; continue; }
         try {
           // through the HearthCade AI Gateway when AI_GATEWAY_ID names one (src/ai-gateway.ts)
-          const meta = { app: 'assistant', role: roleTag };
+          const meta: Record<string, string | number | boolean> = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
+            ? { app: 'assistant', role: roleTag, stage: 'sandbox' }
+            : { app: 'assistant', role: roleTag };
           const out = await raceSignal(runAi(env, model, req, meta).catch(async (e: unknown) => {
             if (signal?.aborted) throw abortReason(signal);
             // some paths (local development among them) cannot stream: ask once more for the whole answer
@@ -521,7 +533,15 @@ export async function runTurn(env: AEnv, c: Caller, entries: any[] | null, promp
     timeoutSignal.addEventListener('abort', onTimeoutAbort, { once: true });
   }
   let maxToolCallsReached = false;
-  const settingsManager = SettingsManager.inMemory({ compaction: { enabled: true, reserveTokens: 12000, keepRecentTokens: 16000 }, retry: { enabled: true, maxRetries: 2 } } as any);
+  let sbxFastRetry = false;
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    const { getRequestFault } = await import('../../src/sandbox/faults');
+    sbxFastRetry = !!getRequestFault('ai');
+  }
+  const settingsManager = SettingsManager.inMemory({
+    compaction: { enabled: true, reserveTokens: 12000, keepRecentTokens: 16000 },
+    retry: sbxFastRetry ? { enabled: true, maxRetries: 1, baseDelayMs: 50 } : { enabled: true, maxRetries: 2 },
+  } as any);
   const resourceLoader = new DefaultResourceLoader({
     cwd: CWD, agentDir: AGENT_DIR, settingsManager, noExtensions: false, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
     disabledBuiltinExtensions: ['mcp', 'codemode', 'tool_search'],
@@ -604,6 +624,6 @@ export async function runTurn(env: AEnv, c: Caller, entries: any[] | null, promp
       outEntries.push({ type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: MAX_TOOL_CALLS_NOTE }], timestamp: Date.now() } });
     }
   }
-  if (!failed && telemetry.httpStatus === 502) failed = telemetry.lastError || 'HTTP 502';
+  if (!failed && (telemetry.httpStatus === 502 || telemetry.httpStatus === 429)) failed = telemetry.lastError || `HTTP ${telemetry.httpStatus}`;
   return { entries: outEntries, usage, failed, httpStatus: telemetry.httpStatus, maxToolCallsReached };
 }

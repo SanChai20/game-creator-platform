@@ -24,6 +24,7 @@ import { now, rid, sha256 } from './util';
 import { wiseMode } from './wise';
 import { acquire, release } from './locks';
 import { CslReader, CsvReader, NAME_MIN, cslNames, hasNonLatin, indexList, nameScore, normalize, parseList, screen, toAlpha2, tokens, transliterateToLatin, transliterationVariants, type ListIndex, type ListedName, type Match } from './sanctions-core';
+import type {} from './sandbox/stage';
 
 /** trade.gov's Consolidated Screening List file: OFAC's SDN and non-SDN lists merged with other agencies' lists, free and
  *  without a key, updated as the agencies publish. The Treasury's entries and the Commerce Entity List and Denied Persons List are used. First choice, because OFAC's own
@@ -75,7 +76,9 @@ async function fetchCsl(fetcher: Fetcher): Promise<Fetched> {
   } else csl.rows(csv.push(await r.text()));
   csl.rows(csv.finish());
   const { sdn, cons, el, dpl, names } = cslNames(csl.entries);
-  if (el < MIN_EL || dpl < MIN_DPL) throw new Error(`the download looks incomplete (${el} Entity List and ${dpl} Denied Persons List entries)`);
+  const minEl = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') ? 10 : MIN_EL;
+  const minDpl = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') ? 5 : MIN_DPL;
+  if (el < minEl || dpl < minDpl) throw new Error(`the download looks incomplete (${el} Entity List and ${dpl} Denied Persons List entries)`);
   return { source: 'csl', hash: await sha256(JSON.stringify(csl.entries)), sdn, cons, el, dpl, names };
 }
 
@@ -96,10 +99,12 @@ async function fetchOfac(fetcher: Fetcher): Promise<Fetched> {
 /** The lists from the first source that answers in full and looks complete. */
 async function fetchLists(fetcher: Fetcher): Promise<Fetched> {
   const errors: string[] = [];
+  const minSdn = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') ? 20 : MIN_SDN;
+  const minCons = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') ? 5 : MIN_CONS;
   for (const [name, get] of [['csl', fetchCsl], ['ofac', fetchOfac]] as const) {
     try {
       const f = await get(fetcher);
-      if (f.sdn < MIN_SDN || f.cons < MIN_CONS) throw new Error(`the download looks incomplete (${f.sdn} SDN and ${f.cons} non-SDN entries)`);
+      if (f.sdn < minSdn || f.cons < minCons) throw new Error(`the download looks incomplete (${f.sdn} SDN and ${f.cons} non-SDN entries)`);
       return f;
     } catch (e) { errors.push(`${name}: ${(e as Error).message}`); }
   }
@@ -202,8 +207,12 @@ export async function refreshSanctions(env: Env, o: { fetcher?: Fetcher } = {}):
   try {
     await setState(env, { last_attempt_at: t });
     let files: Fetched | undefined;
-    try { files = await fetchLists(o.fetcher || ((u) => fetch(u, { headers: { accept: 'text/csv,text/plain,*/*' } }))); }
-    catch (e) { return await failed(env, (e as Error).message); }
+    try {
+      const defaultFetcher: Fetcher = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
+        ? await (await import('./sandbox/mocks')).mockSandboxSanctionsFetcher(env)
+        : ((u) => fetch(u, { headers: { accept: 'text/csv,text/plain,*/*' } }));
+      files = await fetchLists(o.fetcher || defaultFetcher);
+    } catch (e) { return await failed(env, (e as Error).message); }
     const hash = files!.hash, version = hash.slice(0, 16);
     const cur = await env.DB.prepare('SELECT version, hash FROM sanctions_lists WHERE current = 1').first<{ version: string; hash: string }>();
     if (cur?.hash === hash) {

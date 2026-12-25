@@ -22,6 +22,7 @@ import { getSettings } from './settings';
 import type { TokenExchange } from './routes/device';
 import { dropGrantLinks } from './grant-links';
 import { WORKBENCH_CLIENT } from './mcp/workbench';
+import type {} from './sandbox/stage';
 
 type App = { Bindings: Env; Variables: AppVariables };
 
@@ -82,24 +83,50 @@ noruloApi.post('/session', async (c) => {
   await rateLimit(c.env, 'norulo-session:' + u.id, 30, 600);
   // The bench acts on every game of the account, so a sign-in's first opening asks for the confirmation that connecting
   // any other agent asks for.
-  const login = await loginIdOf(c.req.raw, c.get('site'));
+  const sites = c.get('sites');
+  const login = await loginIdOf(c.req.raw, c.get('site'), sites?.split ? sites.rootDomain : undefined);
   if (!(await c.env.DB.prepare('SELECT 1 FROM workbench_logins WHERE login_id = ? AND user_id = ?').bind(login, u.id).first())) await requireConfirmed(c as unknown as Ctx);
   // recorded only while the sign-in stands, before the count is read: a stop landing in between leaves this bench on the old count
   const noted = await c.env.DB.prepare('INSERT INTO workbench_logins (login_id, user_id, opened_at) SELECT id, user_id, ?3 FROM sessions WHERE id = ?1 AND user_id = ?2 ON CONFLICT(login_id) DO UPDATE SET opened_at = excluded.opened_at')
     .bind(login, u.id, now()).run();
   if (!noted.meta.changes) throw new AppError(401, 'Sign in first.', 'unauthenticated');
   const gen = (await c.env.DB.prepare('SELECT workbench_gen AS n FROM users WHERE id = ?').bind(u.id).first<{ n: number }>())?.n || 0;
-  const r = await fetch(`${NORULO_API}/v1/bench/sessions`, {
-    method: 'POST',
-    headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ external_user: { id: externalId(u.id, gen), name: u.name }, return_url: `${c.get('sites').creator}/console` }),
-  });
+  const reqBody = { external_user: { id: externalId(u.id, gen), name: u.name }, return_url: `${c.get('sites').creator}/console` };
+  let r: Response;
+  let sbxBenchKey = '';
+  let sbxSdkUrl = '';
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    const sbxMocks = await import('./sandbox/mocks');
+    sbxBenchKey = sbxMocks.SANDBOX_NORULO_BENCH_KEY;
+    sbxSdkUrl = sbxMocks.SANDBOX_NORULO_SDK_URL;
+    try {
+      r = await sbxMocks.mockSandboxNoruloSession(c.env, reqBody);
+    } catch (e) {
+      console.warn('norulo session sandbox fault', String((e as Error)?.message || e).slice(0, 200));
+      throw new AppError(502, 'The workbench could not be opened. Try again in a minute.', 'upstream');
+    }
+  } else {
+    r = await fetch(`${NORULO_API}/v1/bench/sessions`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+      body: JSON.stringify(reqBody),
+    });
+  }
   if (!r.ok) {
     console.warn('norulo session', r.status, (await r.text().catch(() => '')).slice(0, 300));
     throw new AppError(502, 'The workbench could not be opened. Try again in a minute.', 'upstream');
   }
   const j = await r.json<{ client_secret?: string; url?: string }>();
   if (!j.client_secret) throw new AppError(502, 'The workbench could not be opened. Try again in a minute.', 'upstream');
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    return c.json({
+      client_secret: j.client_secret,
+      publishable_key: sbxBenchKey,
+      bench_key: sbxBenchKey,
+      sdk: sbxSdkUrl,
+      sdk_url: sbxSdkUrl,
+    }, 200, noStore);
+  }
   return c.json({ client_secret: j.client_secret, publishable_key: NORULO_BENCH_KEY, sdk: NORULO_SDK }, 200, noStore);
 });
 
@@ -197,7 +224,8 @@ async function oauthApiFor(env: Env) {
   if (!env.OAUTH_KV) return null;
   const { getOAuthApi } = await import('@cloudflare/workers-oauth-provider');
   const noRoute = { fetch: () => new Response(null, { status: 404 }) };
-  return getOAuthApi<Env>({ apiRoute: '/mcp', apiHandler: noRoute as never, defaultHandler: noRoute as never, authorizeEndpoint: '/authorize', tokenEndpoint: '/oauth/token', resourceMetadata: { resource: 'https://hearthcade.com/mcp' } }, env);
+  const resource = `${(env.PUBLIC_ORIGIN || 'https://hearthcade.com').replace(/\/+$/, '')}/mcp`;
+  return getOAuthApi<Env>({ apiRoute: '/mcp', apiHandler: noRoute as never, defaultHandler: noRoute as never, authorizeEndpoint: '/authorize', tokenEndpoint: '/oauth/token', resourceMetadata: { resource } }, env);
 }
 
 /** A suspended or deleted account: revokes the grants the workbench was given for it, and the upload and download links
