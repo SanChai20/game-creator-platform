@@ -19,34 +19,81 @@ export const SUITE_NAME = 'creator-game-host';
 
 const PIPELINE_RUNNING = new Set(['queued', 'deploying', 'verifying']);
 
-function buildMinimalGameFiles(runId) {
+export function buildMinimalGameFiles(runId) {
   const indexHtml = `<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
   <title>Sandbox E2E ${runId}</title>
-  <style>html,body{margin:0;height:100%;background:#101828;overflow:hidden}canvas{display:block;width:100%;height:100%}</style>
+  <style>
+    html, body { height: 100%; margin: 0; background: #0b0d0f; color: #e8e4da; overflow: hidden; font: 14px/1.4 system-ui, sans-serif; -webkit-user-select: none; user-select: none; }
+    #view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  </style>
 </head>
 <body>
-  <canvas id="c" width="320" height="180"></canvas>
-  <script>
-    const cv = document.getElementById('c');
-    const g = cv.getContext('2d');
-    let tick = 0;
-    function frame() {
-      tick++;
-      g.fillStyle = 'hsl(' + (tick % 360) + ', 65%, 45%)';
-      g.fillRect(0, 0, cv.width, cv.height);
-      g.fillStyle = '#ffffff';
-      g.fillRect((tick * 3) % 260, 60, 48, 48);
-      requestAnimationFrame(frame);
-    }
-    requestAnimationFrame(frame);
-    if (window.GCP && typeof window.GCP.ready === 'function') window.GCP.ready();
-  </script>
+  <canvas id="view"></canvas>
+  <script type="module" src="src/main.js"></script>
 </body>
 </html>`;
+
+  const mainJs = `import { run, createLoop } from '@gcp/core.js';
+
+run(async (boot) => {
+  const canvas = document.getElementById('view');
+  const ctx = canvas.getContext('2d');
+  const view = { w: 0, h: 0 };
+  const resize = () => {
+    const d = Math.min(devicePixelRatio || 1, 2);
+    view.w = innerWidth || 640;
+    view.h = innerHeight || 360;
+    canvas.width = view.w * d;
+    canvas.height = view.h * d;
+    ctx.setTransform(d, 0, 0, d, 0, 0);
+  };
+  addEventListener('resize', resize);
+  resize();
+
+  await boot.step(0.5, 'Getting ready');
+  const dot = { x: view.w / 2, y: view.h / 2, tx: view.w / 2, ty: view.h / 2 };
+  canvas.addEventListener('pointermove', (e) => { dot.tx = e.clientX; dot.ty = e.clientY; });
+  canvas.addEventListener('pointerdown', (e) => { dot.tx = e.clientX; dot.ty = e.clientY; });
+  addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowRight' || e.key === 'd') dot.tx = Math.min(view.w - 20, dot.tx + 40);
+    if (e.key === 'ArrowLeft' || e.key === 'a') dot.tx = Math.max(20, dot.tx - 40);
+    if (e.key === 'ArrowDown' || e.key === 's') dot.ty = Math.min(view.h - 20, dot.ty + 40);
+    if (e.key === 'ArrowUp' || e.key === 'w') dot.ty = Math.max(20, dot.ty - 40);
+  });
+
+  function update(dt, time) {
+    dot.x += (dot.tx - dot.x) * Math.min(1, dt * 8);
+    dot.y += (dot.ty - dot.y) * Math.min(1, dt * 8);
+    ctx.fillStyle = '#10151a';
+    ctx.fillRect(0, 0, view.w, view.h);
+    for (let i = 0; i < 40; i++) {
+      ctx.fillStyle = \`hsl(\${(i * 9 + time * 40) % 360} 70% 60% / .65)\`;
+      ctx.fillRect((i * 97 + time * 30) % view.w, (i * 53) % view.h, 12, 12);
+    }
+    ctx.fillStyle = '#ffb347';
+    ctx.beginPath();
+    ctx.arc(dot.x, dot.y, 18, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.font = '14px system-ui, sans-serif';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = '#e8e4da';
+    ctx.fillText('Sandbox E2E ' + ${JSON.stringify(runId)}, 12, 12);
+  }
+
+  if (window.GCP) {
+    GCP.test.onCapture(() => canvas);
+    GCP.test.onState(() => ({ aim: { x: Math.round(dot.tx), y: Math.round(dot.ty) } }));
+  }
+  update(0, 0);
+  if (window.GCP) GCP.ready();
+  boot.done();
+  createLoop({ update }).start();
+});
+`;
 
   const serverIndexJs = `export default {
   async fetch(request, env) {
@@ -84,8 +131,17 @@ function buildMinimalGameFiles(runId) {
 
   return [
     { path: 'index.html', content: indexHtml },
+    { path: 'src/main.js', content: mainJs },
     { path: 'server/index.js', content: serverIndexJs },
   ];
+}
+
+export function buildCreateProjectArgs(run) {
+  return {
+    title: run.projectTitle('Arena'),
+    tagline: 'Sandbox E2E build',
+    tags: ['casual', 'minimalist'],
+  };
 }
 
 export async function runCreatorGameHostSuite(shared) {
@@ -119,7 +175,7 @@ export async function runCreatorGameHostSuite(shared) {
         method: 'tools/call',
         params: { name, arguments: args },
       }),
-      signal: AbortSignal.timeout(45_000),
+      signal: AbortSignal.timeout(90_000),
     });
     assert.equal(res.status, 200, `MCP ${name} HTTP ${res.status}`);
     const body = await res.json();
@@ -268,14 +324,13 @@ export async function runCreatorGameHostSuite(shared) {
   await check('Creator project CRUD and minimal HTML5/JS + server/index.js game upload', async () => {
     assert.ok(accessToken && creatorSiteClient, 'OAuth accessToken & creatorSiteClient required');
 
-    const created = await mcpOk('create_project', {
-      title: run.projectTitle('Arena'),
-      slug: run.slug('arena'),
-      tagline: 'Sandbox E2E build',
-      tags: ['casual', 'minimalist'],
-    });
+    const created = await mcpOk('create_project', buildCreateProjectArgs(run));
     projectId = created.project;
     assert.ok(projectId, `create_project missing id: ${JSON.stringify(created)}`);
+    assert.ok(
+      String(created.slug || '').startsWith(run.slugPrefix),
+      `expected slug derived from title to start with ${run.slugPrefix}, got "${created.slug}"`,
+    );
 
     const detail = await mcpOk('list_projects', { project: projectId });
     projectSlug = detail.slug;
@@ -289,6 +344,13 @@ export async function runCreatorGameHostSuite(shared) {
       ownerClient: creatorSiteClient,
       origin: config.creator,
     });
+
+    // MCP update_project CRUD check
+    const updated = await mcpOk('update_project', {
+      project: projectId,
+      controls: 'Move pointer or arrow keys',
+    });
+    assert.equal(updated.ok, true, `update_project failed: ${JSON.stringify(updated)}`);
 
     // Console Read & Update (PATCH) on creator-sandbox.hearthcade.com
     const consoleRead = await creatorSiteClient.get(`/api/console/projects/${encodeURIComponent(projectId)}`);
@@ -323,13 +385,13 @@ export async function runCreatorGameHostSuite(shared) {
   await check('Real Pipeline verification (BROWSER) and preview host serving on *--sandbox.hearthcade.app', async () => {
     assert.ok(projectId && creatorSiteClient, 'project required');
 
-    let ver = await mcpOk('deploy_preview', { project: projectId, note: `e2e ${run.id}` });
+    let ver = await mcpOk('deploy_preview', { project: projectId, note: `e2e ${run.id}`, wait_seconds: 25 });
     assert.ok(ver.version, `deploy_preview did not create version: ${JSON.stringify(ver)}`);
 
     const deadline = Date.now() + 180_000;
     while (PIPELINE_RUNNING.has(ver.status) && Date.now() < deadline) {
       await sleep(3000);
-      ver = await mcpOk('list_versions', { project: projectId, version: ver.version });
+      ver = await mcpOk('list_versions', { project: projectId, version: ver.version, wait_seconds: 25 });
     }
     assert.equal(
       ver.status,
@@ -489,7 +551,14 @@ export async function runCreatorGameHostSuite(shared) {
     assert.equal(freq.status, 200, `friend request failed (${freq.status}): ${freq.text.slice(0, 200)}`);
 
     const delivered = await waitUntil(
-      () => socialWs.inbox.find((m) => m && (m.kind === 'request' || m.t === 'event' || JSON.stringify(m).includes(player.userId))),
+      () =>
+        socialWs.inbox.find(
+          (m) =>
+            m &&
+            ((m.t === 'event' && m.ev?.kind === 'request' && m.ev?.from?.id === player.userId) ||
+              m.kind === 'request' ||
+              JSON.stringify(m).includes(player.userId)),
+        ),
       'SocialHub live friend request push',
       10_000,
     );

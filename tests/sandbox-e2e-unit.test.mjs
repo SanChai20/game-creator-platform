@@ -36,6 +36,7 @@ import {
   validateSandboxOrigin,
 } from './sandbox-e2e/lib.mjs';
 import { SUITES, parseCliArgs, runLiveE2e, runSelfTest } from './sandbox-e2e/run.mjs';
+import { buildCreateProjectArgs, buildMinimalGameFiles } from './sandbox-e2e/creator-game-host.mjs';
 import { THIRD_PARTY_FAULT_MATRIX } from './sandbox-e2e/third-parties.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -440,6 +441,26 @@ test('runLiveE2e refuses invalid suite filter cleanly after prod-host validation
     () => runLiveE2e({}, { only: ['nonexistent-suite'] }),
     /No matching suites/,
   );
+});
+
+test('MCP create_project arguments and minimal game bundle match backend contract', () => {
+  const run = createRunIdentity(1798215625000, 'c5f4d276');
+  const args = buildCreateProjectArgs(run);
+  const allowedKeys = new Set(['title', 'tagline', 'description', 'genre', 'tags']);
+  for (const k of Object.keys(args)) {
+    assert.ok(allowedKeys.has(k), `create_project arg "${k}" is not accepted by MCP create_project schema`);
+  }
+  assert.ok(!('slug' in args), 'create_project must NOT pass slug (derived from title on server)');
+  assert.ok(args.title.startsWith(run.id), 'title must start with run.id so slug & title match prefix cleanup');
+  assert.ok(args.title.length >= 2 && args.title.length <= 80, `title length ${args.title.length} outside 2..80`);
+  assert.ok(args.tagline.length <= 140);
+
+  const files = buildMinimalGameFiles(run.id);
+  const paths = files.map((f) => f.path);
+  assert.deepEqual(paths, ['index.html', 'src/main.js', 'server/index.js']);
+  assert.match(files.find((f) => f.path === 'src/main.js').content, /GCP\.ready\(\)/);
+  assert.match(files.find((f) => f.path === 'server/index.js').content, /\/api\/ping/);
+  assert.match(files.find((f) => f.path === 'server/index.js').content, /\/api\/ssrf/);
 });
 
 test('runLiveE2e executes mandatory finally cleanup & zero-residue read-back even when a suite throws', async () => {
