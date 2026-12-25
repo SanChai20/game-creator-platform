@@ -342,24 +342,43 @@ export function wise(env: Env): WiseApi {
     }
     if (r!.status === 429) { api.rateLimited = true; throw new WiseRateLimited('Rate limited. Try again in a moment.'); }
     r = r!;
-    const j = await r.json<any>().catch(() => ({}));
+    let raw: string;
+    try { raw = await r.text(); }
+    catch (e) {
+      console.error(JSON.stringify({ event: 'wise_unreadable_body', method, path, status: r.status, detail: redact((e as Error).message).slice(0, 200) }));
+      throw new WiseUnknown('The payout service returned an unreadable response. Try again.');
+    }
     if (r.status >= 500) {
       console.error(JSON.stringify({ event: 'wise_5xx', method, path, status: r.status }));
       throw new WiseUnknown('The payout service could not be reached. Try again.');
     }
+    const trimmed = raw.trim();
+    let j: any = undefined;
+    let jsonOk = false;
+    if (trimmed.length > 0) {
+      try { j = JSON.parse(trimmed); jsonOk = true; } catch { jsonOk = false; }
+    }
     if (!r.ok) {
-      const errs = Array.isArray(j?.errors) ? j.errors : [];
+      const errBody = jsonOk && j && typeof j === 'object' ? j : {};
+      const errs = Array.isArray(errBody?.errors) ? errBody.errors : [];
       if (/accounts|account-requirements/.test(path) && errs.some((e: any) => e?.path)) {
         throw new WiseFieldError(errs.map((e: any) => ({ path: String(e.path || ''), message: stripVendor(redact(e.message || e.code || 'Not valid')) })));
       }
-      const rawMsg = redact(errs[0]?.message || j?.message || j?.error || `HTTP ${r.status}`);
-      const rawCode = String(errs[0]?.code || j?.errorCode || '');
+      const rawMsg = redact(errs[0]?.message || errBody?.message || errBody?.error || `HTTP ${r.status}`);
+      const rawCode = String(errs[0]?.code || errBody?.errorCode || '');
       const code = stripVendor(rawCode, 'provider');
       console.error(JSON.stringify({ event: 'wise_error', method, path, status: r.status, code: code || null, detail: rawMsg.slice(0, 200) }));
       throw Object.assign(
         new AppError(502, 'The payout service could not complete this request. Try again.', 'wise_error', /transferwise|wise/i.test(rawCode) ? undefined : (code || undefined)),
         { httpStatus: r.status, field: errs[0]?.field ? String(errs[0].field).slice(0, 60) : undefined, detail: rawMsg.slice(0, 200) },
       );
+    }
+    if (r.status === 204 || ((method === 'DELETE' || method === 'PATCH') && trimmed.length === 0)) {
+      return {} as T;
+    }
+    if (!jsonOk || j === null || typeof j !== 'object') {
+      console.error(JSON.stringify({ event: 'wise_bad_json', method, path, status: r.status, length: raw.length }));
+      throw new WiseUnknown('The payout service returned an unreadable response. Try again.');
     }
     return j as T;
   };
@@ -425,9 +444,15 @@ export function wise(env: Env): WiseApi {
     },
     async createTransfer(a) {
       const r = await call<any>('POST', '/v1/transfers', { targetAccount: Number(a.recipientId), quoteUuid: a.quoteId, customerTransactionId: a.customerTransactionId, details: { ...(a.details || {}), reference: a.reference } });
+      const id = r?.id != null ? String(r.id).trim() : '';
+      const status = r?.status != null ? String(r.status).trim() : '';
+      if (!/^\d+$/.test(id) || !status) {
+        console.error(JSON.stringify({ event: 'wise_bad_transfer', id: id || null, status: status || null }));
+        throw new WiseUnknown('The payout service returned an incomplete transfer response. Try again.');
+      }
       // what the transfer delivers is kept (retest 2026-12-14: it was dropped here, so a transfer below what the creator
       // authorised was funded; the in-memory Wise returned it, so the tests did not see it)
-      return { id: String(r.id), status: String(r.status), customerTransactionId: r.customerTransactionId, targetValue: r.targetValue != null ? toMinor(r.targetValue, String(r.targetCurrency)) : undefined, targetCurrency: r.targetCurrency, rate: r.rate != null && Number.isFinite(Number(r.rate)) ? Number(r.rate) : undefined };
+      return { id, status, customerTransactionId: r.customerTransactionId, targetValue: r.targetValue != null ? toMinor(r.targetValue, String(r.targetCurrency)) : undefined, targetCurrency: r.targetCurrency, rate: r.rate != null && Number.isFinite(Number(r.rate)) ? Number(r.rate) : undefined };
     },
     async transferRequirements(a) {
       const list = await call<any[]>('POST', '/v1/transfer-requirements', { targetAccount: Number(a.recipientId), quoteUuid: a.quoteId, details: a.details });
@@ -446,9 +471,11 @@ export function wise(env: Env): WiseApi {
         if (err instanceof AppError && ((err as any).httpStatus === 409 || err.hint === 'payment.exists') && !(err instanceof WiseUnknown)) return { status: 'REJECTED', errorCode: 'payment.exists' };
         throw err;
       }
-      if (r.status === 'COMPLETED') return { status: 'COMPLETED' };
-      if (r.status === 'CREATED') return { status: 'CREATED' };
-      return { status: 'REJECTED', errorCode: String(r.errorCode || 'rejected') };
+      if (r?.status === 'COMPLETED') return { status: 'COMPLETED' };
+      if (r?.status === 'CREATED') return { status: 'CREATED' };
+      if (r?.status === 'REJECTED') return { status: 'REJECTED', errorCode: String(r.errorCode || 'rejected') };
+      console.error(JSON.stringify({ event: 'wise_bad_fund', id, status: r?.status ?? null }));
+      throw new WiseUnknown('The payout service returned an unexpected funding response. Try again.');
     },
     async getTransfer(id) {
       const r = await call<any>('GET', `/v1/transfers/${id}`);

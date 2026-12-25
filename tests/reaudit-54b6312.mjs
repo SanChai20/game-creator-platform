@@ -112,8 +112,8 @@ test('R04: dismissing reports never lifts a hiding for a confirmed finding or a 
   // a confirmed offplatform finding routes through takedownGame('offplatform_money', ...) per PR-1B
   const src = readFileSync(new URL('../src/risk-admin.ts', import.meta.url), 'utf8');
   assert.match(src, /f === 'offplatform' \? 'offplatform_money'/);
-  // sanctions hide the creator's games over a weaker hiding only (the helper keeps that hiding: review 2026-12-20 F5)
-  assert.match(src, /hideOwnerGamesStmt\(env\.DB, creatorId, 'risk_sanctions', at, \['reports', 'admin', 'risk_offplatform'\]\)/);
+  // sanctions hide the creator's games over a weaker hiding (including owner_suspended so unsuspending never unhides sanctioned games: A084 F5)
+  assert.match(src, /hideOwnerGamesStmt\(env\.DB, creatorId, 'risk_sanctions', at, \['reports', 'admin', 'risk_offplatform', 'owner_suspended'\]\)/);
   assert.match(readFileSync(new URL('../src/risk.ts', import.meta.url), 'utf8'), /WHERE owner_id = \?3 AND \(hidden_at IS NULL OR hidden_reason IN \(SELECT value FROM json_each\(\?4\)\)\)/);
 });
 

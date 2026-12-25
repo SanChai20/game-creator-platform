@@ -378,9 +378,11 @@ export function payoutCountryOpen(s: Partial<Pick<Settings, 'payout_countries' |
   return c === 'CN' || ((c === 'HK' || c === 'MO') && String(currency || '').toUpperCase() === 'CNY');
 }
 
-export function currencyAllowed(s: Partial<Pick<Settings, 'payout_recipient_currencies'>>, currency: string): boolean {
+export function currencyAllowed(s: Partial<Pick<Settings, 'payout_recipient_currencies' | 'payout_alipay_enabled'>>, currency: string): boolean {
+  const c = currency.toUpperCase();
   const list = String(s.payout_recipient_currencies || '').toUpperCase().split(/[\s,]+/).filter(Boolean);
-  return !list.length || list.includes(currency.toUpperCase());
+  if (!list.length || list.includes(c)) return true;
+  return c === 'CNY' && !!s.payout_alipay_enabled;
 }
 
 type RecipientSettings = Pick<Settings, 'payout_alipay_enabled' | 'payout_account_hold_hours' | 'payout_recipient_currencies' | 'payout_requirements_cache_hours' | 'payout_verification_retries' | 'payout_min_cents'>;
@@ -798,7 +800,7 @@ export function disclosure(p: PayoutRow & { rate?: number | null }) {
 
 /** Step 1: the creator asks for a GBP amount. Checks eligibility, the minimum and what is available, and gets a quote.
  *  Nothing is reserved yet. */
-export type RequestSettings = Pick<Settings, 'payout_min_cents' | 'payouts_enabled' | 'payout_fee_cap_percent' | 'backup_withholding_percent' | 'payout_recipient_currencies'> & GateSettings;
+export type RequestSettings = Pick<Settings, 'payout_min_cents' | 'payouts_enabled' | 'payout_fee_cap_percent' | 'backup_withholding_percent' | 'payout_recipient_currencies'> & Partial<Pick<Settings, 'payout_alipay_enabled'>> & GateSettings;
 
 /** Why a withdrawal cannot be requested now, as the creator reads it. */
 const GATE_TEXT: Record<string, string> = {
@@ -1046,11 +1048,15 @@ async function refundedPence(env: Env, transferId: string): Promise<number | nul
   return r.refund_amount;
 }
 
+/** SQL guard preventing pre-fund hold/quote updates from clobbering a funding-in-flight marker (#678 / OPEN-1). */
+const FUNDING_MARKER_GUARD = " AND COALESCE(hold_reason, '') NOT LIKE 'fund_created:%' AND COALESCE(hold_reason, '') NOT IN ('fund_unknown', 'cancel_fund_unknown')";
+
 /** A guarded status change: only from one of `from`. `unsent` also requires that nothing was created at Wise for it yet
- *  (no transfer id, never funded), for every change made before a transfer exists. */
-async function setStatus(env: Env, id: string, from: string[], patch: Record<string, unknown>, unsent = false): Promise<boolean> {
+ *  (no transfer id, never funded), for every change made before a transfer exists. `preserveFundingMarker` enforces in SQL
+ *  that an existing fund_created:* / fund_unknown / cancel_fund_unknown marker is never overwritten. */
+async function setStatus(env: Env, id: string, from: string[], patch: Record<string, unknown>, unsent = false, preserveFundingMarker = false): Promise<boolean> {
   const keys = Object.keys(patch), t = now();
-  const r = await env.DB.prepare(`UPDATE payouts SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ? AND status IN (${from.map(() => '?').join(', ')})${unsent ? ' AND wise_transfer_id IS NULL AND funded_at IS NULL' : ''}`)
+  const r = await env.DB.prepare(`UPDATE payouts SET ${keys.map((k) => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ? AND status IN (${from.map(() => '?').join(', ')})${unsent ? ' AND wise_transfer_id IS NULL AND funded_at IS NULL' : ''}${preserveFundingMarker ? FUNDING_MARKER_GUARD : ''}`)
     .bind(...keys.map((k) => patch[k]), t, id, ...from).run();
   return !!r.meta.changes;
 }
@@ -1139,8 +1145,15 @@ async function runQueue(env: Env, s: RunSettings, api: WiseApi, max: number, lea
       // Move a stuck unfunded authorized payout out of 'authorized' so it does not block newer creators' fundings
       // through olderWaiting while still being retried on future runs (never on transient Wise outages or rate limits).
       if (!(e instanceof WiseUnknown) && p.status === 'authorized' && !p.wise_transfer_id && !p.funded_at) {
-        await env.DB.prepare("UPDATE payouts SET status = 'held', hold_reason = 'step_error', updated_at = ?1 WHERE id = ?2 AND status = 'authorized' AND wise_transfer_id IS NULL AND funded_at IS NULL")
+        const moved = await env.DB.prepare("UPDATE payouts SET status = 'held', hold_reason = 'step_error', updated_at = ?1 WHERE id = ?2 AND status = 'authorized' AND wise_transfer_id IS NULL AND funded_at IS NULL")
           .bind(now(), p.id).run().catch(() => null);
+        if (moved?.meta.changes) {
+          await alertOnce(env, p, 'step_error', 'a withdrawal was held after an unexpected step error', [
+            `Withdrawal ${p.id} (${gbp(p.amount_pence)}) by ${p.user_id} hit an unexpected error before a Wise transfer was created and was moved to held (step_error) so it does not block newer withdrawals.`,
+            `Error: ${String((e as Error).message || e).slice(0, 300)}`,
+            'Inspect logs and resolve or retry the withdrawal in Admin, Payouts.',
+          ]).catch(() => 0);
+        }
       }
     }
   }
@@ -1172,8 +1185,15 @@ async function runQueue(env: Env, s: RunSettings, api: WiseApi, max: number, lea
       // Move a stuck unfunded authorized payout out of 'authorized' so it does not block newer creators' fundings
       // through olderWaiting while still being retried on future runs (never on transient Wise outages or rate limits).
       if (!(e instanceof WiseUnknown) && p.status === 'authorized' && !p.wise_transfer_id && !p.funded_at) {
-        await env.DB.prepare("UPDATE payouts SET status = 'held', hold_reason = 'step_error', updated_at = ?1 WHERE id = ?2 AND status = 'authorized' AND wise_transfer_id IS NULL AND funded_at IS NULL")
+        const moved = await env.DB.prepare("UPDATE payouts SET status = 'held', hold_reason = 'step_error', updated_at = ?1 WHERE id = ?2 AND status = 'authorized' AND wise_transfer_id IS NULL AND funded_at IS NULL")
           .bind(now(), p.id).run().catch(() => null);
+        if (moved?.meta.changes) {
+          await alertOnce(env, p, 'step_error', 'a withdrawal was held after an unexpected step error', [
+            `Withdrawal ${p.id} (${gbp(p.amount_pence)}) by ${p.user_id} hit an unexpected error before a Wise transfer was created and was moved to held (step_error) so it does not block newer withdrawals.`,
+            `Error: ${String((e as Error).message || e).slice(0, 300)}`,
+            'Inspect logs and resolve or retry the withdrawal in Admin, Payouts.',
+          ]).catch(() => 0);
+        }
       }
     }
   }
@@ -1270,18 +1290,61 @@ async function needsFirstReview(env: Env, s: Pick<Settings, 'payout_first_review
 }
 
 /** Total GBP cash floor that cannot be spent on new withdrawals: owner-approved operating reserve, open disputes/EFWs,
- *  unremitted GBP tax withholding held in the balance, and pending/refunding GBP Stripe refunds. */
+ *  unremitted GBP tax withholding held in the Wise balance, and pending/refunding GBP Stripe refunds (including pending
+ *  non-GBP Adaptive Pricing refunds of GBP purchases, estimated safely in GBP until gbp_debit settles). */
 export async function reserveFloor(env: Env, s: Pick<Settings, 'payout_reserve_floor_cents' | 'dispute_fee_cents'>): Promise<number> {
   const [disputes, wRow, srRow, rrRow] = await Promise.all([
     disputeExposure(env, s),
-    env.DB.prepare("SELECT COALESCE(-SUM(amount), 0) AS n FROM finance_journal WHERE account = 'withholding' AND currency = ?1").bind(CURRENCY).first<{ n: number }>(),
-    env.DB.prepare(`SELECT COALESCE(SUM(COALESCE(sr.gbp_debit, sr.amount)), 0) AS n FROM stripe_refunds sr
-      WHERE sr.status IN ('pending', 'requires_action') AND COALESCE(LOWER(sr.currency), ?1) = ?1
-        AND NOT EXISTS (SELECT 1 FROM purchases p WHERE p.id = sr.purchase_id AND p.dispute_open_at IS NOT NULL)`).bind(CURRENCY).first<{ n: number }>(),
-    env.DB.prepare(`SELECT COALESCE(SUM(rr.price_cents), 0) AS n FROM refund_requests rr
+    env.DB.prepare(`SELECT COALESCE(-SUM(fj.amount), 0) AS n FROM finance_journal fj
+      WHERE fj.account = 'withholding' AND fj.currency = ?1
+        AND NOT EXISTS (SELECT 1 FROM finance_journal c WHERE c.entry = fj.entry AND c.account = 'company_cash')`).bind(CURRENCY).first<{ n: number }>(),
+    env.DB.prepare(`SELECT COALESCE(SUM(
+        CASE
+          WHEN sr.gbp_debit IS NOT NULL THEN sr.gbp_debit
+          WHEN COALESCE(LOWER(sr.currency), ?1) = ?1 THEN sr.amount
+          WHEN LOWER(COALESCE(p.currency, sp.currency, '')) = ?1 THEN
+            CASE
+              WHEN COALESCE(p.presentment_amount, sp.presentment_amount, 0) > 0
+                AND LOWER(COALESCE(p.presentment_currency, sp.presentment_currency, '')) = LOWER(sr.currency)
+              THEN MIN(
+                COALESCE(p.price_cents, sp.price_cents),
+                (COALESCE(p.price_cents, sp.price_cents) * sr.amount + COALESCE(p.presentment_amount, sp.presentment_amount) - 1) / COALESCE(p.presentment_amount, sp.presentment_amount)
+              )
+              ELSE MAX(0, COALESCE(p.price_cents, sp.price_cents) - COALESCE(p.refunded_cents, sp.refunded_cents, 0))
+            END
+          WHEN pay.id IS NOT NULL THEN
+            CASE
+              WHEN COALESCE(pay.presentment_amount, 0) > 0
+                AND LOWER(COALESCE(pay.presentment_currency, '')) = LOWER(sr.currency)
+              THEN MIN(
+                pay.amount_cents,
+                (pay.amount_cents * sr.amount + pay.presentment_amount - 1) / pay.presentment_amount
+              )
+              ELSE pay.amount_cents
+            END
+          ELSE 0
+        END
+      ), 0) AS n
+      FROM stripe_refunds sr
+      LEFT JOIN purchases p ON p.id = sr.purchase_id
+      LEFT JOIN skill_purchases sp ON sp.id = sr.purchase_id
+      LEFT JOIN payments pay ON sr.purchase_id IS NULL AND pay.id = (
+        SELECT id FROM payments WHERE payment_intent = sr.payment_intent AND LOWER(currency) = ?1 ORDER BY id DESC LIMIT 1
+      )
+      WHERE sr.status IN ('pending', 'requires_action')
+        AND NOT EXISTS (SELECT 1 FROM purchases dp WHERE dp.id = sr.purchase_id AND dp.dispute_open_at IS NOT NULL)
+        AND NOT EXISTS (SELECT 1 FROM skill_purchases dsp WHERE dsp.id = sr.purchase_id AND dsp.dispute_open_at IS NOT NULL)`).bind(CURRENCY).first<{ n: number }>(),
+    env.DB.prepare(`SELECT COALESCE(SUM(
+        CASE
+          WHEN p.id IS NOT NULL THEN MAX(0, p.price_cents - COALESCE(p.refunded_cents, 0))
+          ELSE rr.price_cents
+        END
+      ), 0) AS n
+      FROM refund_requests rr
+      LEFT JOIN purchases p ON p.id = rr.purchase_id
       WHERE rr.status = 'refunding'
-        AND NOT EXISTS (SELECT 1 FROM stripe_refunds sr WHERE sr.purchase_id = rr.purchase_id)
-        AND NOT EXISTS (SELECT 1 FROM purchases p WHERE p.id = rr.purchase_id AND p.dispute_open_at IS NOT NULL)`).first<{ n: number }>(),
+        AND NOT EXISTS (SELECT 1 FROM stripe_refunds sr WHERE sr.purchase_id = rr.purchase_id AND sr.status IN ('pending', 'requires_action'))
+        AND NOT EXISTS (SELECT 1 FROM purchases dp WHERE dp.id = rr.purchase_id AND dp.dispute_open_at IS NOT NULL)`).first<{ n: number }>(),
   ]);
   return Math.max(0, s.payout_reserve_floor_cents) + disputes + Math.max(0, wRow?.n || 0) + Math.max(0, srRow?.n || 0) + Math.max(0, rrRow?.n || 0);
 }
@@ -1428,13 +1491,9 @@ async function requote(env: Env, p: PayoutRow): Promise<string> {
 /** The quote of an unfunded transfer could not be read: it stays unfunded, the admins are told once, and the next run
  *  reads it again (a transfer Wise leaves unfunded is cancelled by Wise after 14 days, which the follow-up returns). */
 async function quoteUnreadable(env: Env, p: PayoutRow): Promise<string> {
-  // Never overwrite an existing fund_created:* / fund_unknown / cancel_fund_unknown marker: those prove a funding call
-  // was sent or may have succeeded (issue #678).
-  const hr = String((p as PayoutRow & { hold_reason?: string | null }).hold_reason || '');
-  const hasFundingMarker = hr.startsWith('fund_created:') || hr === 'fund_unknown' || hr === 'cancel_fund_unknown';
-  if (!hasFundingMarker) {
-    await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: 'prefund:quote_unreadable' });
-  }
+  // Never overwrite an existing fund_created:* / fund_unknown / cancel_fund_unknown marker: enforce directly in SQL so
+  // a stale in-memory PayoutRow cannot clobber a concurrent funding marker (issue #678 / OPEN-1).
+  await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: 'prefund:quote_unreadable' }, false, true);
   await alertOnce(env, p, 'quote_unreadable', 'a withdrawal waits: its Wise quote could not be read', [`Withdrawal ${p.id} (Wise transfer ${p.wise_transfer_id}): reading quote ${p.quote_id} back from Wise failed, so what it delivers cannot be checked against what the creator authorised.`,
     'It is not funded and the read is repeated each run. Check the quote in Wise, or cancel the withdrawal in Admin, Payouts.']);
   return 'quote_unreadable';
@@ -1804,7 +1863,7 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: {
       }
       const c = await api.cancelTransfer(p.wise_transfer_id!).catch((err) => { if (err instanceof WiseUnknown || (err as AppError)?.code === 'wise_error') return null; throw err; });
       if (c?.status === WISE_CANCELLED) return requote(env, p);
-      await setStatus(env, p.id, ['funding', 'unknown', 'held'], { status: 'funding', hold_reason: 'prefund:quote_expired' });
+      await setStatus(env, p.id, ['funding', 'unknown', 'held'], { status: 'funding', hold_reason: 'prefund:quote_expired' }, false, true);
       return 'cancel_pending';
     }
     // after the expired-quote check above, which tells the admins about such a transfer under its own reason (the two
@@ -1829,7 +1888,7 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: {
       if (stop) {
         const c = await api.cancelTransfer(p.wise_transfer_id!).catch((err) => { if (err instanceof WiseUnknown || (err as AppError)?.code === 'wise_error') return null; throw err; });
         if (c?.status === WISE_CANCELLED) return (await restore(env, p, 'canceled', stop[0])) ? stop[1] : 'raced';
-        await setStatus(env, p.id, ['funding', 'unknown', 'held'], { status: 'funding', hold_reason: `prefund:${block}` });
+        await setStatus(env, p.id, ['funding', 'unknown', 'held'], { status: 'funding', hold_reason: `prefund:${block}` }, false, true);
         return 'cancel_pending';
       }
       const ends = ACTION_REASONS.has(block) || ENDING_REASONS.has(block) || block === 'currency_closed';
@@ -1838,7 +1897,7 @@ async function follow(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings, o: {
       if (!ends && block !== 'payouts_paused') await alertOnce(env, p, `prefund:${block}`, 'a withdrawal waits before funding', [`Withdrawal ${p.id} (${gbp(p.amount_pence)}, Wise transfer ${p.wise_transfer_id}) by ${p.user_id} was not funded: ${block}.`,
         'The transfer stays unfunded at Wise. Lift the condition and the next run funds it, or cancel it in Admin, Payouts.']);
       const nd = nextDue({ action_due_at: p.action_due_at, hold_reason: heldReason(p) }, block, s.payout_action_days, ends);
-      if (await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `prefund:${block}`, action_due_at: nd.due }) && nd.fresh && ACTION_REASONS.has(block))
+      if (await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `prefund:${block}`, action_due_at: nd.due }, false, true) && nd.fresh && ACTION_REASONS.has(block))
         await payoutActionMail(env, p.user_id, block, { until: nd.due! }).catch((e) => console.error('payout action mail failed', e));
       return 'prefund_hold';
     }
@@ -2144,15 +2203,15 @@ async function fundGate(env: Env, api: WiseApi, p: PayoutRow, s: RunSettings): P
     || await fundBlock(env, s, p);
   if (block) {
     const nd = nextDue({ action_due_at: p.action_due_at, hold_reason: heldReason(p) }, block, s.payout_action_days);
-    if (await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `prefund:${block}`, action_due_at: nd.due }) && nd.fresh && ACTION_REASONS.has(block))
+    if (await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: `prefund:${block}`, action_due_at: nd.due }, false, true) && nd.fresh && ACTION_REASONS.has(block))
       await payoutActionMail(env, p.user_id, block, { until: nd.due! }).catch((e) => console.error('payout action mail failed', e));
     return 'prefund_hold';
   }
-  if (!s.payout_reserve_floor_set) { await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: 'reserve_floor_unset' }); return 'reserve_floor_unset'; }
+  if (!s.payout_reserve_floor_set) { await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: 'reserve_floor_unset' }, false, true); return 'reserve_floor_unset'; }
   const claimed = await claimedCash(env, p.id) + await olderWaiting(env, p);
   const floor = await reserveFloor(env, s);
   if ((await api.gbpBalance()) - floor - claimed < (cur.source_debit_pence || p.source_debit_pence || p.net_pence)) {
-    await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: 'insufficient_cash' });
+    await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: 'insufficient_cash' }, false, true);
     return 'insufficient_cash';
   }
   // The checks above wait on Wise and on several reads: the lease can run out and another consumer take over, or an
@@ -2191,10 +2250,31 @@ async function lastGate(env: Env, s: RunSettings, p: PayoutRow): Promise<string 
   if (!row || row.funded_at || (row.status !== 'funding' && row.status !== 'unknown')) return 'raced';
   if (p.final && !row.settling) return 'settlement_closed';
   if ((row.account !== 'active' && !(p.final && row.settling)) || row.eligibility !== 'approved' || row.wise_recipient_id !== row.recipient_id) {
-    await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: 'prefund:account_restricted' });
+    await setStatus(env, p.id, ['funding', 'unknown'], { status: 'funding', hold_reason: 'prefund:account_restricted' }, false, true);
     return 'prefund_hold';
   }
   return null;
+}
+
+/** Explicit creator-safe fields projected by payoutView() (PAY-2: never expose sanctions_status, name_check_note,
+ *  reviewer IDs, provider refs, or internal account hashes to the creator). */
+const CREATOR_PROFILE_KEYS = [
+  'legal_name', 'country', 'tax_form', 'currency', 'agreement_version', 'agreement_accepted_at',
+  'eligibility', 'identity_status', 'tax_status', 'tax_form_ref', 'tax_expires_at',
+  'recipient_currency', 'recipient_type', 'recipient_summary', 'recipient_verified_at', 'recipient_usable_at',
+  'recipient_country', 'recipient_holder', 'recipient_last4',
+  'verification_status', 'verification_resolved_name', 'tier2_status',
+  'transliterated_name', 'name_check_status', 'submitted_at', 'updated_at',
+] as const;
+
+export type CreatorPayoutProfile = Pick<PayoutProfile, typeof CREATOR_PROFILE_KEYS[number]>;
+
+function creatorProfileView(p: PayoutProfile | null): CreatorPayoutProfile | null {
+  if (!p) return null;
+  const src = p as unknown as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const k of CREATOR_PROFILE_KEYS) out[k] = src[k] ?? null;
+  return out as CreatorPayoutProfile;
 }
 
 /** The creator's own withdrawals and ledger, newest first. */
@@ -2209,7 +2289,7 @@ export async function payoutView(env: Env, userId: string, s?: GateSettings) {
   const gate = s && profile && eligible(env, profile).ok && profile.wise_recipient_id ? await payoutGate(env, s, profile) : null;
   return {
     balance: extra ? { ...balance, reserve: extra.reserve, withdrawable: extra.available } : balance,
-    profile, eligibility: eligible(env, profile), gate,
+    profile: creatorProfileView(profile), eligibility: eligible(env, profile), gate,
     payouts: payouts.results, ledger: ledger.results, recipients: recipients.results,
   };
 }

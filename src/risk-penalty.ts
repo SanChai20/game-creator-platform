@@ -37,12 +37,16 @@ export const penaltyRate = (v: unknown) => Math.min(RISK_PENALTY_MAX_PCT, Math.m
 /** The penalty part of a released share, rounded down in the creator's favour. */
 export const penaltyOf = (released: number, pct: number) => Math.floor(Math.max(0, Math.round(released)) * penaltyRate(pct) / 100);
 
+/** SQL: the penalty part currently held on hold alias `ph`, capped at what is left of that sale's share beyond
+ *  `free_pence` so a full or partial refund during the 30-day appeal window immediately releases the refunded portion. */
+export const EFFECTIVE_HELD = (ph: string) => `MIN(${ph}.held_pence, MAX(0, (SELECT COALESCE(SUM(l.amount_cents), 0) FROM creator_ledger l WHERE l.ref = ${ph}.purchase_id AND l.user_id = ${ph}.owner_id AND l.currency = '${CURRENCY}' AND l.kind NOT IN (${PENALTY_KINDS})) - ${ph}.free_pence) * ${ph}.pct / 100)`;
+
 /** SQL: the penalty parts held now (not booked, not released) for the owner bound at `owner`, optionally by project. */
-export const PENALTY_HELD = (owner: string) => `(SELECT COALESCE(SUM(ph.held_pence), 0) FROM risk_penalty_holds ph WHERE ph.owner_id = ${owner} AND ph.status = 'held')`;
+export const PENALTY_HELD = (owner: string) => `(SELECT COALESCE(SUM(${EFFECTIVE_HELD('ph')}), 0) FROM risk_penalty_holds ph WHERE ph.owner_id = ${owner} AND ph.status = 'held')`;
 
 /** SQL: per project (pid, n), the penalty parts held now for the owner bound at ?1, one project (?2) when `one`
  *  (src/project-ledger.ts). */
-export const PENALTY_HELD_BY_PROJECT = (one: boolean) => `SELECT ph.project_id AS pid, COALESCE(SUM(ph.held_pence), 0) AS n FROM risk_penalty_holds ph
+export const PENALTY_HELD_BY_PROJECT = (one: boolean) => `SELECT ph.project_id AS pid, COALESCE(SUM(${EFFECTIVE_HELD('ph')}), 0) AS n FROM risk_penalty_holds ph
   WHERE ph.owner_id = ?1 AND ph.status = 'held'${one ? ' AND ph.project_id = ?2' : ''} GROUP BY ph.project_id`;
 
 /** The ledger kinds of a penalty. A sale's share is every other line on it (src/earnings.ts takes back only that). */
@@ -67,13 +71,14 @@ export function penaltyAdjustStmts(env: Env, saleId: string, kind: string, at: n
     ...([['creator_payable', -1], ['platform_penalty', 1]] as const).map(([account, sign]) => env.DB.prepare(`INSERT OR IGNORE INTO finance_journal (entry, ref, kind, account, amount, currency, evidence, created_at)
         SELECT ?2, ?1, ?3, ?4, ?5 * amount_cents, currency, note, created_at FROM creator_ledger WHERE event_key = ?6`).bind(saleId, `${saleId}:${kind}`, kind, account, sign, key)),
     env.DB.prepare(`UPDATE risk_penalty_holds SET booked_pence = -(SELECT COALESCE(SUM(l.amount_cents), 0) FROM creator_ledger l WHERE l.ref = ?1 AND l.kind IN (${PENALTY_KINDS})) WHERE purchase_id = ?1 AND status = 'booked' AND EXISTS (SELECT 1 FROM creator_ledger WHERE event_key = ?2)`).bind(saleId, key),
+    // Also adjust any appeal-window held penalty in place (and restore it up to the original penalty if a refund fails
+    // or a dispute is won), so settlement and views never see stale held_pence after a refund during the 30-day window.
+    env.DB.prepare(`UPDATE risk_penalty_holds SET held_pence = MIN(MAX(held_pence, base_pence * pct / 100), MAX(0, (SELECT COALESCE(SUM(l.amount_cents), 0) FROM creator_ledger l WHERE l.ref = risk_penalty_holds.purchase_id AND l.user_id = risk_penalty_holds.owner_id AND l.currency = ?2 AND l.kind NOT IN (${PENALTY_KINDS})) - free_pence) * pct / 100) WHERE purchase_id = ?1 AND status = 'held'`).bind(saleId, CURRENCY),
   ];
 }
 
 /** The event name of an adjustment that follows the change `tok` of a sale. */
 export const penaltyAdjusted = (tok: string) => `risk_penalty_adjusted:${tok}`;
-/** How many statements penaltyAdjustStmts returns. */
-const PENALTY_ADJUSTS = 4;
 
 /** SQL (hold alias h): no open appeal about its finding, and the finding was not withdrawn. */
 const BOOKABLE = `NOT EXISTS (SELECT 1 FROM risk_appeals a WHERE a.finding_ref = h.finding_ref AND a.status = 'open')
@@ -91,6 +96,7 @@ async function bookOne(env: Env, h: Hold, why: string, at: number): Promise<bool
   // batch marks it booked, so a second run, or the job racing an admin, writes nothing more)
   const sql = `EXISTS (SELECT 1 FROM risk_penalty_holds h WHERE h.purchase_id = ? AND h.status = 'held' AND ${BOOKABLE})`;
   const guard = { sql, args: [h.purchase_id] };
+  const adjust = penaltyAdjustStmts(env, h.purchase_id, penaltyAdjusted(crypto.randomUUID()), at);
   const res = await env.DB.batch([
     ...(amount > 0 ? [
       env.DB.prepare(`INSERT OR IGNORE INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key, buyer_country) SELECT ?, 'risk_penalty', ?, ?, ?, ?, ?, ?, ?, ? WHERE ${sql}`)
@@ -100,9 +106,9 @@ async function bookOne(env: Env, h: Hold, why: string, at: number): Promise<bool
     env.DB.prepare(`UPDATE risk_penalty_holds SET status = ?, booked_pence = ?, decided_at = ?, note = ? WHERE purchase_id = ? AND status = 'held' AND ${BOOKABLE.replace(/h\.finding_ref/g, 'risk_penalty_holds.finding_ref')}`)
       .bind(amount > 0 ? 'booked' : 'released', amount, at, (amount > 0 ? why : `${why}; nothing left to charge (refunded or charged back)`).slice(0, 300), h.purchase_id),
     // a refund or dispute that landed between the read and this batch: the part just booked follows it
-    ...penaltyAdjustStmts(env, h.purchase_id, penaltyAdjusted(crypto.randomUUID()), at),
+    ...adjust,
   ]);
-  return !!res[res.length - PENALTY_ADJUSTS - 1].meta.changes;
+  return !!res[res.length - adjust.length - 1].meta.changes;
 }
 
 /**
@@ -192,9 +198,9 @@ export async function fileFindingAppeal(env: Env, st: RiskSettings, creatorId: s
 /** What the creator sees of their penalty parts (console earnings): one entry per finding, newest first, with the
  *  amounts held, booked and released, the end of the appeal window, and whether an appeal can be filed. */
 export async function creatorPenaltyView(env: Env, creatorId: string, at = now()) {
-  const rows = (await env.DB.prepare(`SELECT h.finding_ref, h.pct, h.status, h.held_pence, COALESCE(h.booked_pence, 0) AS booked, h.held_at, h.due_at, h.decided_at, p.title
+  const rows = (await env.DB.prepare(`SELECT h.finding_ref, h.pct, h.status, h.held_pence, ${EFFECTIVE_HELD('h')} AS effective_held, COALESCE(h.booked_pence, 0) AS booked, h.held_at, h.due_at, h.decided_at, p.title
       FROM risk_penalty_holds h LEFT JOIN projects p ON p.id = h.project_id WHERE h.owner_id = ? ORDER BY h.held_at DESC LIMIT 500`).bind(creatorId)
-    .all<{ finding_ref: string; pct: number; status: string; held_pence: number; booked: number; held_at: number; due_at: number; decided_at: number | null; title: string | null }>()).results;
+    .all<{ finding_ref: string; pct: number; status: string; held_pence: number; effective_held: number; booked: number; held_at: number; due_at: number; decided_at: number | null; title: string | null }>()).results;
   const appeals = (await env.DB.prepare('SELECT finding_ref, status, outcome, created_at, answered_at FROM risk_appeals WHERE creator_id = ? AND finding_ref IS NOT NULL').bind(creatorId)
     .all<{ finding_ref: string; status: string; outcome: string | null; created_at: number; answered_at: number | null }>()).results;
   const by = new Map<string, { finding: string; title: string | null; pct: number; held: number; booked: number; released: number; reversed: number; held_at: number; until: number | null; decided_at: number | null; appeal: { status: string; outcome: string | null; at: number } | null; can_appeal: boolean }>();
@@ -202,7 +208,7 @@ export async function creatorPenaltyView(env: Env, creatorId: string, at = now()
     let g = by.get(r.finding_ref);
     if (!g) by.set(r.finding_ref, g = { finding: r.finding_ref, title: r.title, pct: r.pct, held: 0, booked: 0, released: 0, reversed: 0, held_at: r.held_at, until: null, decided_at: null, appeal: null, can_appeal: false });
     g.held_at = Math.min(g.held_at, r.held_at);
-    if (r.status === 'held') { g.held += r.held_pence; g.until = Math.max(g.until ?? 0, r.due_at); }
+    if (r.status === 'held') { g.held += r.effective_held; g.until = Math.max(g.until ?? 0, r.due_at); }
     else if (r.status === 'booked') g.booked += r.booked;
     else if (r.status === 'reversed') g.reversed += r.booked;
     else g.released += r.held_pence;

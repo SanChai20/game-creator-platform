@@ -249,42 +249,53 @@ export async function saveJuryRanking(
   if (order.length < 2 || new Set(order).size !== order.length) {
     throw bad('order must list at least 2 distinct project IDs.');
   }
-  const validRows = (
-    await db
-      .prepare(
-        `SELECT project_id FROM jam_entries
-         WHERE jam_id = ? AND disqualified_at IS NULL AND project_id IN (${order.map(() => '?').join(',')})`,
-      )
-      .bind(jam.id, ...order)
-      .all<{ project_id: string }>()
-  ).results;
-  const validSet = new Set(validRows.map((r) => r.project_id));
+  const CHUNK = 80;
+  const validSet = new Set<string>();
+  for (let i = 0; i < order.length; i += CHUNK) {
+    const chunk = order.slice(i, i + CHUNK);
+    const rows = (
+      await db
+        .prepare(
+          `SELECT project_id FROM jam_entries
+           WHERE jam_id = ? AND disqualified_at IS NULL AND project_id IN (${chunk.map(() => '?').join(',')})`,
+        )
+        .bind(jam.id, ...chunk)
+        .all<{ project_id: string }>()
+    ).results;
+    for (const r of rows) validSet.add(r.project_id);
+  }
   const missing = order.filter((pid) => !validSet.has(pid));
   if (missing.length) throw bad(`Unknown or disqualified jam entries in order: ${missing.join(', ')}.`);
-  const conflicts = (
-    await db
-      .prepare(
-        `SELECT e.project_id, e.user_id, e.locked_members_json, p.owner_id,
-                EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = e.project_id AND m.user_id = ?) AS member
-         FROM jam_entries e JOIN projects p ON p.id = e.project_id
-         WHERE e.jam_id = ? AND e.project_id IN (${order.map(() => '?').join(',')})`,
-      )
-      .bind(judgeId, jam.id, ...order)
-      .all<{ project_id: string; user_id: string; locked_members_json: string | null; owner_id: string; member: number }>()
-  ).results.filter((r) => entryHasConflict(r, !!r.member, judgeId));
+  const conflicts: { project_id: string }[] = [];
+  for (let i = 0; i < order.length; i += CHUNK) {
+    const chunk = order.slice(i, i + CHUNK);
+    const rows = (
+      await db
+        .prepare(
+          `SELECT e.project_id, e.user_id, e.locked_members_json, p.owner_id,
+                  EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = e.project_id AND m.user_id = ?) AS member
+           FROM jam_entries e JOIN projects p ON p.id = e.project_id
+           WHERE e.jam_id = ? AND e.project_id IN (${chunk.map(() => '?').join(',')})`,
+        )
+        .bind(judgeId, jam.id, ...chunk)
+        .all<{ project_id: string; user_id: string; locked_members_json: string | null; owner_id: string; member: number }>()
+    ).results;
+    for (const r of rows) if (entryHasConflict(r, !!r.member, judgeId)) conflicts.push(r);
+  }
   if (conflicts.length) {
     throw new AppError(403, 'A judge cannot rank a project they own or collaborate on.', 'conflict_of_interest');
   }
   const note = String(b.note ?? b.comment ?? '').trim().slice(0, 1000) || null;
+  const rankedJson = JSON.stringify(order.map((pid, idx) => ({ pid, rank: idx + 1 })));
   await db.batch([
     db.prepare('DELETE FROM jam_jury_rankings WHERE jam_id = ? AND batch_id = ? AND judge_id = ?').bind(jam.id, batchId, judgeId),
-    ...order.map((pid, idx) =>
-      db
-        .prepare(
-          'INSERT INTO jam_jury_rankings (jam_id, batch_id, judge_id, project_id, rank_pos, note, at, entered_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-        )
-        .bind(jam.id, batchId, judgeId, pid, idx + 1, note, t, meId),
-    ),
+    db
+      .prepare(
+        `INSERT INTO jam_jury_rankings (jam_id, batch_id, judge_id, project_id, rank_pos, note, at, entered_by)
+         SELECT ?1, ?2, ?3, CAST(json_extract(value, '$.pid') AS TEXT), CAST(json_extract(value, '$.rank') AS INTEGER), ?4, ?5, ?6
+         FROM json_each(?7)`,
+      )
+      .bind(jam.id, batchId, judgeId, note, t, meId, rankedJson),
   ]);
   return { batch_id: batchId, count: order.length };
 }

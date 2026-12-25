@@ -20,14 +20,36 @@ export interface Match { name: ListedName; screened: string; score: number; coun
 
 // ---- names ------------------------------------------------------------------------------------------------------------
 
-/** Words that do not identify anyone: titles, joining particles, company forms. */
-const NOISE = new Set(['mr', 'mrs', 'ms', 'miss', 'dr', 'prof', 'sir', 'sheikh', 'shaikh', 'haji', 'hajji', 'al', 'el', 'bin', 'ibn', 'bint', 'ben', 'abu', 'abd', 'de', 'del', 'della', 'der', 'den', 'van', 'von', 'da', 'di', 'du', 'dos', 'das', 'la', 'le', 'y', 'and', 'the', 'of',
+/** Non-name noise words: titles, English conjunctions, and company legal forms. */
+const NOISE_DROP = new Set(['mr', 'mrs', 'ms', 'miss', 'dr', 'prof', 'sir', 'sheikh', 'shaikh', 'haji', 'hajji', 'and', 'the', 'of',
   'ltd', 'limited', 'llc', 'inc', 'incorporated', 'corp', 'corporation', 'co', 'company', 'plc', 'gmbh', 'ag', 'sa', 'sarl', 'srl', 'bv', 'nv', 'oy', 'ab', 'as', 'jsc', 'ojsc', 'pjsc', 'cjsc', 'ooo', 'oao', 'zao', 'pao', 'llp', 'lp', 'fze', 'fzco', 'fzc', 'pte', 'pty', 'sdn', 'bhd', 'kg', 'group', 'holding', 'holdings']);
+/** Joining particles that are dropped when 2+ distinctive tokens remain, but preserved when they are part of short
+ *  surnames or given names (e.g. "Le Van An", "Yi Du", "Van De La Co"). */
+const PARTICLES = new Set(['al', 'el', 'bin', 'ibn', 'bint', 'ben', 'abu', 'abd', 'de', 'del', 'della', 'der', 'den', 'van', 'von', 'da', 'di', 'du', 'dos', 'das', 'la', 'le', 'y']);
+/** Words that do not identify anyone on their own: titles, joining particles, company forms. */
+const NOISE = new Set([...NOISE_DROP, ...PARTICLES]);
 
-/** Lower case ASCII words: accents dropped, punctuation and hyphens split words, a few letters spelled out. */
+/** Extended Latin letters that NFKD does not decompose into ASCII (Turkish, Azerbaijani, Polish, Nordic, Slavic, etc.). */
+const LATIN_FOLD: Record<string, string> = {
+  'ß': 'ss', 'ẞ': 'ss', 'æ': 'ae', 'Æ': 'ae', 'œ': 'oe', 'Œ': 'oe',
+  'ø': 'o', 'Ø': 'o', 'ɵ': 'o', 'Ɵ': 'o', 'ɔ': 'o', 'Ɔ': 'o',
+  'ł': 'l', 'Ł': 'l', 'đ': 'd', 'Đ': 'd', 'ð': 'd', 'Ð': 'd', 'ɗ': 'd', 'Ɗ': 'd', 'ɖ': 'd', 'Ɖ': 'd',
+  'ı': 'i', 'İ': 'i', 'ɨ': 'i', 'Ɨ': 'i',
+  'ə': 'a', 'Ə': 'a', 'ⱥ': 'a', 'Ⱥ': 'a',
+  'þ': 'th', 'Þ': 'th', 'ħ': 'h', 'Ħ': 'h', 'ŋ': 'ng', 'Ŋ': 'ng',
+  'ŧ': 't', 'Ŧ': 't', 'ʈ': 't', 'Ʈ': 't', 'ⱦ': 't', 'Ⱦ': 't',
+  'ĸ': 'k', 'ƙ': 'k', 'Ƙ': 'k', 'ƒ': 'f', 'Ƒ': 'f', 'ƣ': 'gh', 'Ƣ': 'gh',
+  'ƶ': 'z', 'Ƶ': 'z', 'ɓ': 'b', 'Ɓ': 'b', 'ƴ': 'y', 'Ƴ': 'y', 'ɏ': 'y', 'Ɏ': 'y',
+  'ɛ': 'e', 'Ɛ': 'e', 'ɇ': 'e', 'Ɇ': 'e', 'ʋ': 'v', 'Ʋ': 'v', 'ɣ': 'g', 'Ɣ': 'g',
+  'ɲ': 'n', 'Ɲ': 'n', 'ɽ': 'r', 'Ɽ': 'r', 'ɍ': 'r', 'Ɍ': 'r', 'ȼ': 'c', 'Ȼ': 'c', 'ʉ': 'u', 'Ʉ': 'u',
+  'ɂ': '', 'Ɂ': '',
+};
+const LATIN_FOLD_RE = new RegExp(`[${Object.keys(LATIN_FOLD).join('')}]`, 'g');
+
+/** Lower case ASCII words: combining marks dropped, extended Latin folded to ASCII, punctuation/hyphens split words. */
 export function normalize(s: string): string {
-  return String(s || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
-    .replace(/ß/g, 'ss').replace(/[æÆ]/g, 'ae').replace(/[øØ]/g, 'o').replace(/[łŁ]/g, 'l').replace(/[đĐ]/g, 'd').replace(/[ıİ]/g, 'i')
+  return String(s || '').normalize('NFKD').replace(/\p{M}/gu, '')
+    .replace(LATIN_FOLD_RE, (ch) => LATIN_FOLD[ch] ?? ch)
     .toLowerCase().replace(/&/g, ' and ').replace(/['’`]/g, '').replace(/[^a-z0-9]+/g, ' ').trim().replace(/\s+/g, ' ');
 }
 
@@ -417,9 +439,17 @@ export function phoneticKey(word: string): string {
   return raw.slice(0, 6);
 }
 
-/** The words of a name that identify it. */
+/** The words of a name that identify it. Preserves short surname/given-name particles (e.g. "Le Van An", "Yi Du",
+ *  "Van De La Co") whenever stripping them would leave fewer than two distinctive tokens. */
 export function tokens(norm: string): string[] {
-  return norm.split(' ').filter((w) => w && !NOISE.has(w));
+  const all = norm.split(' ').filter(Boolean);
+  const strict = all.filter((w) => !NOISE.has(w));
+  if (strict.length >= 2) return strict;
+  const withParticles = all.filter((w) => !NOISE_DROP.has(w));
+  if (withParticles.length >= 2 && !withParticles.every((w) => PARTICLES.has(w))) return withParticles;
+  if (strict.length === 1 && strict[0].length >= 4 && withParticles.length === 1) return strict;
+  if (all.length >= 2 && all.some((w) => !NOISE_DROP.has(w))) return all;
+  return strict;
 }
 
 /** Jaro-Winkler similarity of two words, 0 to 1. */
@@ -464,6 +494,9 @@ export function nameScore(a: string[], b: string[]): number {
   if (!a.length || !b.length) return 0;
   const [s, l] = a.length <= b.length ? [a, b] : [b, a];
   if (s.length === 1) return l.length === 1 && s[0] === l[0] && s[0].length >= 4 ? 1 : 0;
+  // A name composed solely of noise/particle tokens (e.g. "De La" or "Van De La Co") must match token-for-token
+  // without partial-subset matching, preventing "De La" from flooding matches against longer names.
+  if (s.every((w) => NOISE.has(w)) && s.length !== l.length) return 0;
   if (s.length / l.length < 0.5) return 0;
   const used = new Set<number>();
   let sum = 0;
