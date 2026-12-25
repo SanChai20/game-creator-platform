@@ -128,7 +128,7 @@ export async function markPrizePaid(env: Env, adminId: string, paymentId: string
   const rate = usd == null ? null : String(usd);
   if (await env.DB.prepare('SELECT 1 FROM jam_prize_payments WHERE method = ? AND external_ref = ? AND id != ?').bind(p.method, ref, p.id).first())
     throw new AppError(409, 'This transaction id is already recorded for another prize.', 'prize_ref_used');
-  const lines: JournalLine[] = [['platform_prize_expense', p.gross_amount], ['provider_expense', fee], ['withholding', -p.withheld_amount], [cashAccount(from), -(p.net_amount + fee)]];
+  const lines: JournalLine[] = [['platform_prize_expense', p.gross_amount], ['provider_expense', fee], [withholdingAccount(from), -p.withheld_amount], [cashAccount(from), -(p.net_amount + fee)]];
   const guard = { sql: "EXISTS (SELECT 1 FROM jam_prize_payments WHERE id = ? AND status = 'paid' AND recorded_at = ?)", args: [p.id, at] };
   const [u] = await env.DB.batch([
     env.DB.prepare(`UPDATE jam_prize_payments SET status = 'paid', external_ref = ?1, paid_at = ?2, paid_by = ?3, recorded_at = ?4, sent_currency = ?5, sent_amount = ?6, fee_amount = ?7, funded_from = ?8, usd_rate = ?9,
@@ -157,6 +157,10 @@ export async function alertPaidStopped(env: Env, award: JamAwardRow, net: string
 
 /** The books' account the money left: the balance that also pays creators (src/cash.ts), or any other of the company's. */
 const cashAccount = (from: PrizePaymentRow['funded_from']) => (from === 'other_account' ? 'company_cash' : 'wise_cash');
+/** Tax withheld on a prize paid from the Wise balance stays in Wise GBP cash ('withholding'); tax withheld on an
+ *  off-balance payment from another company account is kept separate ('prize_withholding') so it does not inflate the
+ *  Wise GBP reserve floor. */
+const withholdingAccount = (from: PrizePaymentRow['funded_from']) => (from === 'other_account' ? 'prize_withholding' : 'withholding');
 
 /** The admin started the payment but sent nothing: the prize can be paid again. */
 export async function releasePrizePayment(env: Env, adminId: string, paymentId: string, b: { reason?: unknown; nothing_sent?: unknown }, at = now()): Promise<PrizePaymentRow> {
@@ -185,7 +189,7 @@ export async function returnPrizePayment(env: Env, adminId: string, paymentId: s
     env.DB.prepare("UPDATE jam_prize_payments SET status = 'returned', closed_by = ?, closed_at = ?, closed_reason = ?, returned_amount = ? WHERE id = ? AND status = 'paid'").bind(adminId, at, reason, back, p.id),
     env.DB.prepare(`UPDATE jam_awards SET status = CASE WHEN status = 'fulfilled' THEN 'checking' ELSE status END, fulfilled_at = NULL, check_reason = NULL, pay_ready_at = NULL, updated_at = ?1 WHERE id = ?2 AND EXISTS (SELECT 1 FROM jam_prize_payments WHERE id = ?3 AND status = 'returned' AND closed_at = ?1)`).bind(at, p.award_id, p.id),
     // what the bank kept on the way back is a cost of sending it, not part of the prize
-    ...journal(env, p.id, 'prize_returned', [[cashAccount(p.funded_from), back], ['provider_expense', p.net_amount - back], ['withholding', p.withheld_amount], ['platform_prize_expense', -p.gross_amount]], { evidence: `${p.method} ${p.external_ref}`, currency: p.currency.toLowerCase(), at, guard }),
+    ...journal(env, p.id, 'prize_returned', [[cashAccount(p.funded_from), back], ['provider_expense', p.net_amount - back], [withholdingAccount(p.funded_from), p.withheld_amount], ['platform_prize_expense', -p.gross_amount]], { evidence: `${p.method} ${p.external_ref}`, currency: p.currency.toLowerCase(), at, guard }),
   ]);
   if (!u.meta.changes) throw new AppError(409, 'This payment is closed.', 'prize_payment_closed');
   await recheck(env, p.award_id, at);

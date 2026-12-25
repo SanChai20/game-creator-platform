@@ -17,7 +17,7 @@ import { stopWorkbench } from './norulo';
 import { undeployGame } from './deploy';
 import { suspendedRatingsStmts } from './store-quality';
 import { moneyAlertMail } from './mail';
-import { FINDING_STANDS, bookDuePenalties, penaltyRate } from './risk-penalty';
+import { EFFECTIVE_HELD, FINDING_STANDS, bookDuePenalties, penaltyRate } from './risk-penalty';
 
 const DAY = 86400000;
 const TABLE = (item: string) => (item === 'skill' ? 'skill_purchases' : 'purchases');
@@ -50,7 +50,7 @@ export async function riskCase(env: Env, creatorId: string) {
   ]);
   // confirmed findings, with their penalty parts (src/risk-penalty.ts), so a reviewer can withdraw one that was wrong
   const findings = (await env.DB.prepare(`SELECT f.*, g.title AS game_title,
-      (SELECT COALESCE(SUM(h.held_pence), 0) FROM risk_penalty_holds h WHERE h.finding_ref = f.id AND h.status = 'held') AS penalty_held,
+      (SELECT COALESCE(SUM(${EFFECTIVE_HELD('h')}), 0) FROM risk_penalty_holds h WHERE h.finding_ref = f.id AND h.status = 'held') AS penalty_held,
       (SELECT COALESCE(SUM(h.booked_pence), 0) FROM risk_penalty_holds h WHERE h.finding_ref = f.id AND h.status = 'booked') AS penalty_booked,
       (SELECT MAX(h.due_at) FROM risk_penalty_holds h WHERE h.finding_ref = f.id AND h.status = 'held') AS penalty_until
     FROM risk_findings f LEFT JOIN projects g ON g.id = f.game_id WHERE f.creator_id = ? ORDER BY f.at DESC LIMIT 100`).bind(creatorId).all()).results;
@@ -94,14 +94,27 @@ async function allowFor(env: Env, s: Record<string, any>, adminId: string, note:
   return put.length;
 }
 
-/** Releases the model's holds on these sales, unless another active signal in hold mode still names them. */
+/** Releases the model's holds on these sales, unless another active signal in hold mode still names them.
+ *  When a takedown wrapped an earlier risk-model hold behind " || was: risk model: ...", strips that wrapped suffix
+ *  so lifting the takedown later does not resurrect a cleared hold (#717). */
 async function releaseModelHolds(env: Env, st: RiskSettings, sales: SaleRef[], note: string): Promise<number> {
   let n = 0;
+  const wrappedModel = ` ${TAKEDOWN_WAS}risk model:`;
   for (const r of sales) {
     const still = await env.DB.prepare(`SELECT s.code FROM risk_signal_sales l JOIN risk_signals s ON s.id = l.signal_id WHERE l.sale_id = ? AND s.status IN ('active', 'confirmed') AND s.shadow = 0 AND s.strength != 'weak'`).bind(r.id).all<{ code: string }>();
     if (still.results.some((x) => (st as Record<string, unknown>)[`risk_mode_${x.code}`] === 'hold')) continue;
     const h = await env.DB.prepare(`SELECT x.risk_hold, EXISTS (SELECT 1 FROM projects g WHERE g.id = x.project_id AND g.takedown_category IS NOT NULL AND g.takedown_category != 'minor' AND x.created_at >= COALESCE(g.removal_refund_since, 0) AND x.created_at <= COALESCE(g.takedown_at, x.created_at)) AS takedown FROM ${TABLE(r.item)} x WHERE x.id = ?`).bind(r.id).first<{ risk_hold: string | null; takedown: number }>();
-    if (h && !(r.item === 'game' && h.takedown) && h.risk_hold?.startsWith('risk model:') && await releaseRiskHold(env, r.item, r.id, note, { onlyPrefix: 'risk model:' })) n++;
+    if (!h?.risk_hold) continue;
+    if (h.risk_hold.startsWith('takedown:')) {
+      const idx = h.risk_hold.indexOf(wrappedModel);
+      if (idx > 0) {
+        const upd = await env.DB.prepare(`UPDATE ${TABLE(r.item)} SET risk_hold = ? WHERE id = ? AND risk_hold = ?`)
+          .bind(h.risk_hold.slice(0, idx), r.id, h.risk_hold).run();
+        if (upd.meta.changes) n++;
+      }
+      continue;
+    }
+    if (!(r.item === 'game' && h.takedown) && h.risk_hold.startsWith('risk model:') && await releaseRiskHold(env, r.item, r.id, note, { onlyPrefix: 'risk model:' })) n++;
   }
   return n;
 }
@@ -139,7 +152,14 @@ export async function riskAction(env: Env, st: RiskSettings, adminId: string, cr
     if (!s) throw new AppError(404, 'No such signal on this case.', 'not_found');
     if (action === 'clear') {
       await env.DB.prepare("UPDATE risk_signals SET status = 'cleared', decided_by = ?, decided_at = ?, note = ? WHERE id = ?").bind(adminId, at, note.slice(0, 500), s.id).run();
-      out = { allowed: await allowFor(env, s, adminId, note, at), released: await releaseModelHolds(env, st, await signalSales(env, s.id), `risk review: ${note}`) };
+      let released = await releaseModelHolds(env, st, await signalSales(env, s.id), `risk review: ${note}`);
+      // Also strip wrapped takedown suffixes matching this cleared signal code even when not linked in risk_signal_sales.
+      const wrappedCode = ` ${TAKEDOWN_WAS}risk model: ${s.code}`;
+      for (const item of ['game', 'skill'] as const) {
+        const extra = (await env.DB.prepare(`SELECT id FROM ${TABLE(item)} WHERE owner_id = ?1 AND risk_hold LIKE 'takedown:%' AND instr(risk_hold, ?2) > 0`).bind(creatorId, wrappedCode).all<{ id: string }>()).results;
+        if (extra.length) released += await releaseModelHolds(env, st, extra.map((x) => ({ item, id: x.id })), `risk review: ${note}`);
+      }
+      out = { allowed: await allowFor(env, s, adminId, note, at), released };
     } else {
       await env.DB.prepare("UPDATE risk_signals SET status = 'confirmed', expires_at = NULL, decided_by = ?, decided_at = ?, note = ? WHERE id = ?").bind(adminId, at, note.slice(0, 500), s.id).run();
     }
@@ -184,14 +204,15 @@ export async function riskAction(env: Env, st: RiskSettings, adminId: string, cr
         await releaseModelHolds(env, st, await signalSales(env, sg.id), `risk appeal: ${note}`);
       }
       // sales held for two weak facts have no signal of their own: the appeal answers them too (retest 2026-12-14: £8.50
-      // stayed held after an overturned appeal), including when a takedown wrapped the earlier hold behind "|| was: ".
+      // stayed held after an overturned appeal). Also strip ANY wrapped " || was: risk model: ..." suffix from active
+      // takedown holds so lifting the takedown later cannot resurrect a cleared risk-model hold (#717).
       if (!again) for (const item of ['game', 'skill'] as const) {
         const twoWeak = 'risk model: two weak facts on one sale';
         const held = (await env.DB.prepare(`SELECT id FROM ${TABLE(item)} WHERE owner_id = ? AND risk_hold = ?`).bind(creatorId, twoWeak).all<{ id: string }>()).results;
         for (const h of held) await releaseRiskHold(env, item, h.id, `risk appeal: ${note}`, { onlyPrefix: 'risk model:' });
-        const wrappedSuffix = ` ${TAKEDOWN_WAS}${twoWeak}`;
-        await env.DB.prepare(`UPDATE ${TABLE(item)} SET risk_hold = substr(risk_hold, 1, length(risk_hold) - ?) WHERE owner_id = ? AND risk_hold LIKE ?`)
-          .bind(wrappedSuffix.length, creatorId, `%${wrappedSuffix}`).run();
+        const wrappedModel = ` ${TAKEDOWN_WAS}risk model:`;
+        await env.DB.prepare(`UPDATE ${TABLE(item)} SET risk_hold = substr(risk_hold, 1, instr(risk_hold, ?1) - 1) WHERE owner_id = ?2 AND risk_hold LIKE 'takedown:%' AND instr(risk_hold, ?1) > 0`)
+          .bind(wrappedModel, creatorId).run();
       }
       if (!again) await env.DB.prepare('UPDATE risk_cases SET manual_level = NULL WHERE creator_id = ?').bind(creatorId).run();
     }
@@ -285,7 +306,7 @@ async function confirmFinding(env: Env, adminId: string, creatorId: string, find
     takedown = r; removed = r.removed; held = r.held;
   }
   if (f === 'sanctions') {
-    await hideOwnerGamesStmt(env.DB, creatorId, 'risk_sanctions', at, ['reports', 'admin', 'risk_offplatform']).run();
+    await hideOwnerGamesStmt(env.DB, creatorId, 'risk_sanctions', at, ['reports', 'admin', 'risk_offplatform', 'owner_suspended']).run();
   }
   if (suspend) await env.DB.batch([
     env.DB.prepare("UPDATE users SET status = 'suspended' WHERE id = ?").bind(creatorId),

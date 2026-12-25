@@ -19,6 +19,7 @@ import {
   cancelPayout,
   cancelUnfunded,
   confirmReceipt,
+  creatorProfileView,
   payoutRequirements,
   payoutView,
   requestPayout,
@@ -273,7 +274,7 @@ api.put('/console/payout-profile', async (c) => {
   await requireMfaIfStrong(c);
   await rateLimit(c.env, 'payoutprof:' + u.id, 10, 3600);
   const b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
-  return c.json({ profile: await setProfile(c.env, u.id, b, await getSettings(c.env)) });
+  return c.json({ profile: creatorProfileView(await setProfile(c.env, u.id, b, await getSettings(c.env))) });
 });
 
 api.get('/console/identity', async (c) => {
@@ -318,7 +319,7 @@ api.put('/console/payout-recipient', async (c) => {
   await rateLimit(c.env, 'payoutrcpt:' + u.id, 10, 3600);
   await rateLimit(c.env, 'wisequotes', WISE_QUOTE_PER_MIN, 60);
   const b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
-  return c.json({ profile: await bindRecipient(c.env, await getSettings(c.env), u.id, b) });
+  return c.json({ profile: creatorProfileView(await bindRecipient(c.env, await getSettings(c.env), u.id, b)) });
 });
 
 // Delegated payout changes per project

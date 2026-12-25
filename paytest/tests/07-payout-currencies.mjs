@@ -132,12 +132,14 @@ async function prepare(cur) {
   // 2. the account
   const b = await cr.put('/api/console/payout-recipient', { type: p.type, details: d });
   const prof = b.json?.profile || {};
-  const wr = prof.wise_recipient_id ? (await wise('GET', '/v2/accounts/' + prof.wise_recipient_id)).json : null;
-  const kept = JSON.stringify([await sql('SELECT * FROM payout_profiles WHERE user_id = ?', [cr.id]), await sql('SELECT * FROM payout_recipients WHERE user_id = ?', [cr.id])]);
+  const dbProfRows = await sql('SELECT * FROM payout_profiles WHERE user_id = ?', [cr.id]);
+  const dbProf = dbProfRows[0] || {};
+  const wr = dbProf.wise_recipient_id ? (await wise('GET', '/v2/accounts/' + dbProf.wise_recipient_id)).json : null;
+  const kept = JSON.stringify([dbProfRows, await sql('SELECT * FROM payout_recipients WHERE user_id = ?', [cr.id])]);
   const leaked = secretsOf(d).filter((v) => kept.includes(v));
   check(S, `${cur} 2 account: the recipient is created at Wise in ${cur}, in the creator's legal name; the platform keeps Wise's id and the last four characters only`,
-    b.status === 200 && !!wr && wr.active === true && wr.currency === cur && wr.name?.fullName === prof.legal_name && leaked.length === 0 && !!prof.recipient_hash,
-    b.status === 200 ? { recipient: prof.wise_recipient_id, wise_type: wr?.type, wise_country: wr?.country, last4: prof.recipient_last4, name_check: prof.verification_status, account_hash: prof.recipient_hash ? 'stored' : null, leaked } : { status: b.status, code: b.json?.code, fields: b.json?.fields, error: b.text.slice(0, 200) });
+    b.status === 200 && !!wr && wr.active === true && wr.currency === cur && wr.name?.fullName === prof.legal_name && leaked.length === 0 && !!dbProf.recipient_hash && prof.wise_recipient_id === undefined && prof.recipient_hash === undefined,
+    b.status === 200 ? { recipient: dbProf.wise_recipient_id, wise_type: wr?.type, wise_country: wr?.country, last4: prof.recipient_last4, name_check: prof.verification_status, account_hash: dbProf.recipient_hash ? 'stored' : null, leaked } : { status: b.status, code: b.json?.code, fields: b.json?.fields, error: b.text.slice(0, 200) });
   if (b.status === 409 && b.json?.code === 'payout_route_unsupported') {
     const name = (await sql('SELECT legal_name FROM payout_profiles WHERE user_id = ?', [cr.id]))[0]?.legal_name;
     const left = ((await wise('GET', `/v2/accounts?profileId=${PROFILE}&currency=${cur}&active=true&size=100`)).json?.content || []).filter((a) => a.name?.fullName === name);

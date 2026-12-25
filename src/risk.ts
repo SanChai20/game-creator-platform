@@ -12,7 +12,7 @@ import type { Env } from './env';
 import type { Settings } from './settings';
 import { now } from './util';
 import { AppError } from './env';
-import { holdSale, type Item } from './earnings';
+import { RISK_PENDING, type Item } from './earnings';
 import { SANCTIONED, prohibitedPlace } from './regions';
 import { withLease } from './locks';
 import { moneyAlertMail, riskCreatorMail } from './mail';
@@ -568,19 +568,24 @@ export async function evaluateCreator(env: Env, st: RiskSettings, creatorId: str
         .bind(id, creatorId, s.code, s.family, s.strength, shadow, s.redline ? 1 : 0, episode, at, at, expires, JSON.stringify({ ...s.evidence, keys: s.keys })).run();
       events.push(['signal', { code: s.code, strength: s.strength, shadow: !!shadow, cause }]);
     }
-    for (const r of s.sales) await env.DB.prepare('INSERT OR IGNORE INTO risk_signal_sales (signal_id, item, sale_id) VALUES (?, ?, ?)').bind(id, r.item, r.id).run();
+    if (s.sales.length) await batchLinkSignalSales(env, id!, s.sales);
     // only strong or conclusive evidence in hold mode holds money, and only on the sales it names (I3, I5)
     // a sale a person already released stays released: their decision stands over the same evidence
-    if (mode === 'hold' && s.strength !== 'weak') for (const r of s.sales) if (!(await decided(env, r))) await holdSale(env, r.item, r.id, `risk model: ${s.code}`);
+    if (mode === 'hold' && s.strength !== 'weak' && s.sales.length) {
+      await batchHoldModelSales(env, s.sales, `risk model: ${s.code}`);
+    }
   }
 
   // a single sale with two weak facts of different kinds is held for review (only that sale)
-  if (st.risk_mode_sale_double_weak === 'hold') for (const r of doubleWeakSales(facts, st, allow)) {
-    if (!(await heldOrDecided(env, r))) {
-      await holdSale(env, r.item, r.id, 'risk model: two weak facts on one sale');
-      // the hold has a case, so it is in the queue and on the case page even with no creator-level signal
-      await env.DB.prepare('INSERT OR IGNORE INTO risk_cases (creator_id, level, level_since, updated_at) VALUES (?, 0, ?, ?)').bind(creatorId, at, at).run();
-      events.push(['double_weak_hold', { sale: r.id, item: r.item }]);
+  if (st.risk_mode_sale_double_weak === 'hold') {
+    const dw = doubleWeakSales(facts, st, allow);
+    if (dw.length) {
+      const held = await batchHoldDoubleWeakSales(env, dw, 'risk model: two weak facts on one sale');
+      if (held.length) {
+        // the hold has a case, so it is in the queue and on the case page even with no creator-level signal
+        await env.DB.prepare('INSERT OR IGNORE INTO risk_cases (creator_id, level, level_since, updated_at) VALUES (?, 0, ?, ?)').bind(creatorId, at, at).run();
+        for (const r of held) events.push(['double_weak_hold', { sale: r.id, item: r.item }]);
+      }
     }
   }
 
@@ -589,11 +594,89 @@ export async function evaluateCreator(env: Env, st: RiskSettings, creatorId: str
   return { ...(await updateCase(env, creatorId, facts, st, at, events)), signals: found };
 }
 
-const holdOf = async (env: Env, r: SaleRef) =>
-  (await env.DB.prepare(`SELECT risk_hold FROM ${r.item === 'skill' ? 'skill_purchases' : 'purchases'} WHERE id = ?`).bind(r.id).first<{ risk_hold: string | null }>())?.risk_hold ?? null;
-/** A person released this sale's hold before. */
-const decided = async (env: Env, r: SaleRef) => !!(await holdOf(env, r))?.startsWith('resolved:');
-const heldOrDecided = async (env: Env, r: SaleRef) => !!(await holdOf(env, r));
+const RISK_BATCH_CHUNK = 1000;
+
+async function batchLinkSignalSales(env: Env, signalId: string, sales: SaleRef[]): Promise<void> {
+  const seen = new Set<string>(), uniq: SaleRef[] = [];
+  for (const r of sales) {
+    const k = `${r.item}\u0000${r.id}`;
+    if (!seen.has(k)) { seen.add(k); uniq.push(r); }
+  }
+  for (let i = 0; i < uniq.length; i += RISK_BATCH_CHUNK) {
+    const payload = JSON.stringify(uniq.slice(i, i + RISK_BATCH_CHUNK));
+    await env.DB.prepare(
+      `INSERT OR IGNORE INTO risk_signal_sales (signal_id, item, sale_id)
+       SELECT ?1, CAST(json_extract(value, '$.item') AS TEXT), CAST(json_extract(value, '$.id') AS TEXT)
+       FROM json_each(?2)`,
+    ).bind(signalId, payload).run();
+  }
+}
+
+function splitSaleIdsByItem(sales: SaleRef[]): { game: string[]; skill: string[] } {
+  const game = new Set<string>(), skill = new Set<string>();
+  for (const r of sales) (r.item === 'skill' ? skill : game).add(r.id);
+  return { game: [...game], skill: [...skill] };
+}
+
+/** Batched equivalent of `if (!(await decided(env, r))) await holdSale(env, r.item, r.id, reason)` using json_each so
+ *  hundreds of sales on a creator stay well under D1's 1,000-queries-per-invocation cap (RSK-1). */
+async function batchHoldModelSales(env: Env, sales: SaleRef[], reason: string): Promise<void> {
+  const byItem = splitSaleIdsByItem(sales);
+  const clipped = reason.slice(0, 300);
+  for (const [item, ids] of [['game', byItem.game], ['skill', byItem.skill]] as const) {
+    if (!ids.length) continue;
+    const table = item === 'skill' ? 'skill_purchases' : 'purchases';
+    const kind = item === 'skill' ? 'skill_sale' : 'sale';
+    for (let i = 0; i < ids.length; i += RISK_BATCH_CHUNK) {
+      const payload = JSON.stringify(ids.slice(i, i + RISK_BATCH_CHUNK));
+      await env.DB.batch([
+        env.DB.prepare(
+          `UPDATE ${table} SET risk_hold = ?1, hold_free_pence = 0
+           WHERE id IN (SELECT value FROM json_each(?2))
+             AND (risk_hold IS NULL OR risk_hold = '${RISK_PENDING}' OR risk_hold = 'charge risk check pending')`,
+        ).bind(clipped, payload),
+        env.DB.prepare(
+          `UPDATE creator_ledger SET evidence_hold = 1
+           WHERE kind = ?1 AND amount_cents > 0 AND ref IN (SELECT value FROM json_each(?2))
+             AND EXISTS (SELECT 1 FROM ${table} x WHERE x.id = creator_ledger.ref AND x.risk_hold IS NOT NULL AND x.risk_hold NOT LIKE 'resolved:%')`,
+        ).bind(kind, payload),
+      ]);
+    }
+  }
+}
+
+/** Batched equivalent of `if (!(await heldOrDecided(env, r))) await holdSale(...)` for double-weak sales (RSK-1). */
+async function batchHoldDoubleWeakSales(env: Env, sales: SaleRef[], reason: string): Promise<SaleRef[]> {
+  const byItem = splitSaleIdsByItem(sales);
+  const clipped = reason.slice(0, 300);
+  const held: SaleRef[] = [];
+  for (const [item, ids] of [['game', byItem.game], ['skill', byItem.skill]] as const) {
+    if (!ids.length) continue;
+    const table = item === 'skill' ? 'skill_purchases' : 'purchases';
+    const kind = item === 'skill' ? 'skill_sale' : 'sale';
+    for (let i = 0; i < ids.length; i += RISK_BATCH_CHUNK) {
+      const payload = JSON.stringify(ids.slice(i, i + RISK_BATCH_CHUNK));
+      const open = (await env.DB.prepare(
+        `SELECT id FROM ${table} WHERE id IN (SELECT value FROM json_each(?1)) AND risk_hold IS NULL`,
+      ).bind(payload).all<{ id: string }>()).results;
+      if (!open.length) continue;
+      const openPayload = JSON.stringify(open.map((r) => r.id));
+      await env.DB.batch([
+        env.DB.prepare(
+          `UPDATE ${table} SET risk_hold = ?1, hold_free_pence = 0
+           WHERE id IN (SELECT value FROM json_each(?2)) AND risk_hold IS NULL`,
+        ).bind(clipped, openPayload),
+        env.DB.prepare(
+          `UPDATE creator_ledger SET evidence_hold = 1
+           WHERE kind = ?1 AND amount_cents > 0 AND ref IN (SELECT value FROM json_each(?2))
+             AND EXISTS (SELECT 1 FROM ${table} x WHERE x.id = creator_ledger.ref AND x.risk_hold IS NOT NULL AND x.risk_hold NOT LIKE 'resolved:%')`,
+        ).bind(kind, openPayload),
+      ]);
+      for (const r of open) held.push({ item, id: r.id });
+    }
+  }
+  return held;
+}
 
 async function signalId(creator: string, code: string, episode: number): Promise<string> {
   const d = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${creator}|${code}|${episode}`)));
@@ -640,7 +723,19 @@ export async function updateCase(env: Env, creatorId: string, facts: Facts | nul
   const was = prev?.level ?? 0;
   if (was < 3 && level >= 3) await riskCreatorMail(env, creatorId, 'paused', { reason: pauseReason(counted.map((s) => s.code)), until: due }).catch(() => false);
   if (was >= 3 && level < 3) await riskCreatorMail(env, creatorId, 'cleared').catch(() => false);
-  for (const [type, detail] of events) await logRisk(env, creatorId, 'system', type, detail, at);
+  if (events.length === 1) {
+    await logRisk(env, creatorId, 'system', events[0][0], events[0][1], at);
+  } else if (events.length > 1) {
+    const CHUNK = 500;
+    for (let i = 0; i < events.length; i += CHUNK) {
+      const payload = JSON.stringify(events.slice(i, i + CHUNK).map(([type, detail]) => ({ type, detail: JSON.stringify(detail).slice(0, 4000) })));
+      await env.DB.prepare(
+        `INSERT INTO risk_events (creator_id, at, actor, type, detail)
+         SELECT ?1, ?2, 'system', CAST(json_extract(value, '$.type') AS TEXT), CAST(json_extract(value, '$.detail') AS TEXT)
+         FROM json_each(?3)`,
+      ).bind(creatorId, at, payload).run();
+    }
+  }
   return { level, shadowLevel };
 }
 
