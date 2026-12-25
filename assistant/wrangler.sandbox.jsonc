@@ -24,7 +24,7 @@
   },
   "ai": { "binding": "AI" },
   "browser": { "binding": "BROWSER" },
-  "d1_databases": [{ "binding": "DB", "database_name": "gcp-sandbox-db", "database_id": "00000000-0000-0000-0000-000000000001" }],
+  "d1_databases": [{ "binding": "DB", "database_name": "gcp-sandbox-db", "database_id": "45fe6bba-e103-43c9-aa85-2362f7f365c9" }],
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "gcp-sandbox-games" }],
   "services": [{ "binding": "PLATFORM", "service": "game-creator-platform-sandbox" }],
   "triggers": { "crons": ["23 * * * *"] },

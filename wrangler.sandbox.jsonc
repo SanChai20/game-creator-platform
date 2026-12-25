@@ -26,12 +26,12 @@
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/*", "!/assets/*", "!/fonts/*", "!/icons/*"]
   },
-  // Disjoint Sandbox D1, R2, and KV (placeholder IDs replaced during live Sandbox provisioning)
+  // Disjoint Sandbox D1, R2, and KV (provisioned strictly for Sandbox; never shared with production)
   "d1_databases": [
-    { "binding": "DB", "database_name": "gcp-sandbox-db", "database_id": "00000000-0000-0000-0000-000000000001", "migrations_dir": "migrations" }
+    { "binding": "DB", "database_name": "gcp-sandbox-db", "database_id": "45fe6bba-e103-43c9-aa85-2362f7f365c9", "migrations_dir": "migrations" }
   ],
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "gcp-sandbox-games" }],
-  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "00000000000000000000000000000001" }],
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "e828e900fe5c4b08b0339c8e3e4ceab0" }],
   "durable_objects": {
     "bindings": [
       { "name": "ROOMS", "class_name": "GameRoom" },

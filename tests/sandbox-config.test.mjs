@@ -152,7 +152,16 @@ test('sandbox-guard rejects all production hosts, gcp-staging, live secrets, and
 
   assert.throws(() => assertSandboxConfig(prodPlatform, 'wrangler.jsonc'), (e) => e.exitCode === 2);
   assert.throws(() => assertSandboxConfig({ ...sbxPlatform, send_email: [{ name: 'EMAIL' }] }, 'bad'), (e) => e.exitCode === 2);
-  assert.throws(() => assertSandboxConfig(sbxPlatform, 'wrangler.sandbox.jsonc', { requireProvisionedIds: true }), (e) => e.exitCode === 2);
+  assert.doesNotThrow(() => assertSandboxConfig(sbxPlatform, 'wrangler.sandbox.jsonc', { requireProvisionedIds: true }));
+  assert.doesNotThrow(() => assertSandboxConfig(sbxAssistant, 'assistant/wrangler.sandbox.jsonc', { requireProvisionedIds: true }));
+  assert.throws(
+    () => assertSandboxConfig({ ...sbxPlatform, d1_databases: [{ ...sbxPlatform.d1_databases[0], database_id: '00000000-0000-0000-0000-000000000001' }] }, 'placeholder-d1', { requireProvisionedIds: true }),
+    (e) => e.exitCode === 2,
+  );
+  assert.throws(
+    () => assertSandboxConfig({ ...sbxPlatform, kv_namespaces: [{ ...sbxPlatform.kv_namespaces[0], id: '00000000000000000000000000000001' }] }, 'placeholder-kv', { requireProvisionedIds: true }),
+    (e) => e.exitCode === 2,
+  );
 });
 
 test('package.json scripts, CI workflow dry-run + DCE gate, and paytest migration defaults are wired', () => {
