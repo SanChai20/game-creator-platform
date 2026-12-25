@@ -23,7 +23,7 @@ export async function mockSandboxSendEmail(env: Env, m: Mail, brand: string): Pr
   if (fault === '500' || fault === '503') throw new Error(`HTTP ${fault}: email service transient error (sandbox mock)`);
   if (fault === 'timeout') throw new DOMException('Email send timed out (sandbox mock)', 'AbortError');
   if (fault === 'partial') {
-    const n = nextPartialCounter('email:partial');
+    const n = await nextPartialCounter(env, 'email:partial');
     if (n % 2 === 0) throw new Error('HTTP 500: partial batch recipient failure (sandbox mock)');
   }
   let host = 'sandbox.hearthcade.com';
@@ -164,7 +164,7 @@ export async function mockSandboxPostReddit(
     if (events.length > 1) {
       return { ok: false, status: 400, retryAfterMs: 0, detail: 'batch contains invalid event (sandbox mock bisection)' };
     }
-    if (events.length === 1 && !/good/i.test(clickOf(events[0])) && nextPartialCounter('ads:400_bad_event') % 2 === 1) {
+    if (events.length === 1 && !/good/i.test(clickOf(events[0])) && (await nextPartialCounter(env, 'ads:400_bad_event')) % 2 === 1) {
       return { ok: false, status: 400, retryAfterMs: 0, detail: 'isolated bad event (sandbox mock)' };
     }
   }
@@ -332,7 +332,7 @@ export async function mockSandboxPushFetch(
   if (fault === '429') return new Response('rate limited (sandbox mock)', { status: 429, headers: { 'retry-after': '10' } });
   if (fault === '500' || fault === '503') return new Response('push service error (sandbox mock)', { status: Number(fault) });
   if (fault === 'partial') {
-    const n = nextPartialCounter('push:partial');
+    const n = await nextPartialCounter(env, 'push:partial');
     if (n % 2 === 0) return new Response('subscription gone in partial batch (sandbox mock)', { status: 410 });
   }
   await recordSandboxInbox(env, 'push', {

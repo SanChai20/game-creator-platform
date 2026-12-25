@@ -47,25 +47,46 @@ function getMemInbox(): Map<SandboxChannel, SandboxInboxItem[]> {
 }
 
 let partialCounters: Map<string, number> | null = null;
-export function nextPartialCounter(key: string): number {
-  if (!partialCounters) partialCounters = new Map();
-  const next = (partialCounters.get(key) || 0) + 1;
-  partialCounters.set(key, next);
-  return next;
-}
 
-export function resetPartialCounters(): void {
-  if (partialCounters) partialCounters.clear();
+export function resetPartialCounters(vendor?: string): void {
+  if (!partialCounters) return;
+  if (!vendor) {
+    partialCounters.clear();
+    return;
+  }
+  const prefix = `${vendor.trim().toLowerCase()}:`;
+  for (const k of partialCounters.keys()) {
+    if (k === vendor.trim().toLowerCase() || k.startsWith(prefix)) partialCounters.delete(k);
+  }
 }
 
 const KV_FAULT_PREFIX = 'sbx:fault:';
 const KV_INBOX_PREFIX = (channel: SandboxChannel) => `sbx:inbox:${channel}:`;
 const D1_FAULT_PREFIX = '_sbx_fault:';
 const D1_FAULT_UPPER = '_sbx_fault;'; // ASCII ':' (58) -> ';' (59)
+const D1_PARTIAL_PREFIX = '_sbx_partial:';
+const D1_PARTIAL_UPPER = '_sbx_partial;';
 const D1_INBOX_PREFIX = (channel: SandboxChannel) => `_sbx_inbox:${channel}:`;
 const D1_INBOX_UPPER = (channel: SandboxChannel) => `_sbx_inbox:${channel};`;
 const INBOX_TTL_S = 86400;
 const INBOX_CAP = 200;
+
+/** Atomically increments a partial-failure sequence counter in D1 `settings` (`_sbx_partial:<key>`) across isolates. */
+export async function nextPartialCounter(env: SandboxStoreEnv, key: string): Promise<number> {
+  if (env?.DB) {
+    const dbKey = D1_PARTIAL_PREFIX + key;
+    const row = await env.DB.prepare(
+      `INSERT INTO settings (key, value, updated_at) VALUES (?1, '1', ?2)
+       ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT), updated_at = excluded.updated_at
+       RETURNING CAST(value AS INTEGER) AS n`,
+    ).bind(dbKey, Date.now()).first<{ n: number }>().catch(() => null);
+    if (row && typeof row.n === 'number' && Number.isFinite(row.n)) return row.n;
+  }
+  if (!partialCounters) partialCounters = new Map();
+  const next = (partialCounters.get(key) || 0) + 1;
+  partialCounters.set(key, next);
+  return next;
+}
 
 function isFaultExpired(spec: SandboxFaultSpec, nowMs: number): boolean {
   const ttlS = Number(spec.ttl_s) || 600;
@@ -207,10 +228,17 @@ export async function setSandboxFault(
     await env.DB.prepare(
       'INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at',
     ).bind(key, JSON.stringify(spec), spec.set_at).run();
+    // Reset any prior partial-batch counter for this vendor so each new fault sequence starts cleanly at 1.
+    await env.DB.prepare('DELETE FROM settings WHERE key = ?1 OR (key >= ?2 AND key < ?3)')
+      .bind(`${D1_PARTIAL_PREFIX}${vendor}`, `${D1_PARTIAL_PREFIX}${vendor}:`, `${D1_PARTIAL_PREFIX}${vendor};`)
+      .run()
+      .catch(() => {});
+    resetPartialCounters(vendor);
     return spec;
   }
   if (env?.OAUTH_KV) {
     await env.OAUTH_KV.put(KV_FAULT_PREFIX + vendor, JSON.stringify(spec), { expirationTtl: ttl_s });
+    resetPartialCounters(vendor);
   }
   return spec;
 }
@@ -258,17 +286,26 @@ export async function listSandboxFaults(env: SandboxStoreEnv): Promise<SandboxFa
 export async function clearSandboxFaults(env: SandboxStoreEnv, vendor?: string): Promise<number> {
   if (env?.DB) {
     if (vendor) {
-      const r = await env.DB.prepare('DELETE FROM settings WHERE key = ?').bind(D1_FAULT_PREFIX + vendor.trim().toLowerCase()).run().catch(() => null);
+      const v = vendor.trim().toLowerCase();
+      const r = await env.DB.prepare('DELETE FROM settings WHERE key = ?').bind(D1_FAULT_PREFIX + v).run().catch(() => null);
+      await env.DB.prepare('DELETE FROM settings WHERE key = ?1 OR (key >= ?2 AND key < ?3)')
+        .bind(`${D1_PARTIAL_PREFIX}${v}`, `${D1_PARTIAL_PREFIX}${v}:`, `${D1_PARTIAL_PREFIX}${v};`)
+        .run()
+        .catch(() => {});
+      resetPartialCounters(v);
       return Number(r?.meta?.changes ?? 0);
     }
     const r = await env.DB.prepare('DELETE FROM settings WHERE key >= ?1 AND key < ?2').bind(D1_FAULT_PREFIX, D1_FAULT_UPPER).run().catch(() => null);
+    await env.DB.prepare('DELETE FROM settings WHERE key >= ?1 AND key < ?2').bind(D1_PARTIAL_PREFIX, D1_PARTIAL_UPPER).run().catch(() => {});
     resetPartialCounters();
     return Number(r?.meta?.changes ?? 0);
   }
 
   if (!env?.OAUTH_KV) return 0;
   if (vendor) {
-    await env.OAUTH_KV.delete(KV_FAULT_PREFIX + vendor.trim().toLowerCase()).catch(() => {});
+    const v = vendor.trim().toLowerCase();
+    await env.OAUTH_KV.delete(KV_FAULT_PREFIX + v).catch(() => {});
+    resetPartialCounters(v);
     return 1;
   }
   const listed = await env.OAUTH_KV.list({ prefix: KV_FAULT_PREFIX }).catch(() => ({ keys: [] as { name: string }[] }));
