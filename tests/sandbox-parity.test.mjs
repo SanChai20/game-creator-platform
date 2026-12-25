@@ -32,7 +32,7 @@ const { stripe, verifyWebhook } = await import('../src/stripe.ts');
 const { wise } = await import('../src/wise.ts');
 const { applyDecision } = await import('../src/identity.ts');
 const { tbCall } = await import('../src/taxbandits.ts');
-const { putSettings } = await import('../src/settings.ts');
+const { getSettings, putSettings } = await import('../src/settings.ts');
 const { default: worker } = await import('../src/index.ts');
 const { default: assistantWorker } = await import('../assistant/src/index.ts');
 const { sha256, hmacHex } = await import('../src/util.ts');
@@ -403,6 +403,66 @@ test('Control plane (/__sandbox/*) auth, health, faults, inbox, state cleanup, n
   assert.equal((await worker.fetch(new Request('https://sandbox.hearthcade.com/t/env'), env, CTX)).status, 401);
   assert.equal((await worker.fetch(new Request('https://sandbox.hearthcade.com/t/env', { headers: { 'x-paytest-key': SBX_PAYTEST_KEY.slice(0, -1) + '0' } }), env, CTX)).status, 401);
   assert.equal((await worker.fetch(new Request('https://sandbox.hearthcade.com/t/state', { headers: { 'x-paytest-key': SBX_PAYTEST_KEY } }), env, CTX)).status, 200);
+
+  // Unauthenticated /t/env returns 401 even when STRIPE_SECRET_KEY is unset; authenticated POST /t/ai works with ai:ok_mock without Stripe/Wise keys
+  const noPayEnv = makeSandboxEnv({ STRIPE_SECRET_KEY: '', STRIPE_WEBHOOK_SECRET: '', WISE_API_TOKEN: '', WISE_PROFILE_ID: '' });
+  assert.equal((await worker.fetch(new Request('https://sandbox.hearthcade.com/t/env'), noPayEnv, CTX)).status, 401, 'unauthenticated /t/env returns 401 even without STRIPE_SECRET_KEY');
+  assert.equal((await worker.fetch(new Request('https://sandbox.hearthcade.com/t/env', { headers: { 'x-paytest-key': SBX_PAYTEST_KEY } }), noPayEnv, CTX)).status, 503, 'authenticated /t/env still enforces sandboxProblem when Stripe is unset');
+  const aiProbeRes = await worker.fetch(new Request('https://sandbox.hearthcade.com/t/ai', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-paytest-key': SBX_PAYTEST_KEY,
+      'x-sandbox-token': SBX_CONTROL_TOKEN,
+      'x-sandbox-fault': 'ai:ok_mock',
+    },
+    body: JSON.stringify({ text: 'Hello gateway' }),
+  }), noPayEnv, CTX);
+  assert.equal(aiProbeRes.status, 200, 'authenticated POST /t/ai succeeds without STRIPE_SECRET_KEY');
+  const aiProbeJson = await aiProbeRes.json();
+  assert.equal(aiProbeJson.gateway, 'hearthcade-sandbox');
+  // Fail-closed safety still blocks live Stripe keys on /t/ai
+  const livePayEnv = makeSandboxEnv({ STRIPE_SECRET_KEY: 'sk_live_forbidden' });
+  assert.equal((await worker.fetch(new Request('https://sandbox.hearthcade.com/t/ai', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-paytest-key': SBX_PAYTEST_KEY },
+    body: JSON.stringify({ text: 'Should be blocked' }),
+  }), livePayEnv, CTX)).status, 503, 'POST /t/ai refuses live Stripe key fail-closed');
+
+  // Strongly consistent D1 _sbx_fault:* / _sbx_inbox:* storage (works with OAUTH_KV omitted & invisible to getSettings)
+  const d1OnlyEnv = makeSandboxEnv({ OAUTH_KV: undefined });
+  const setFaultRes = await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/faults', {
+    method: 'POST',
+    headers: { ...auth, 'content-type': 'application/json' },
+    body: JSON.stringify({ vendor: 'email', scenario: '429', remaining: 2 }),
+  }), d1OnlyEnv, CTX);
+  assert.equal(setFaultRes.status, 200);
+  const gotFaults = await (await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/faults', { headers: auth }), d1OnlyEnv, CTX)).json();
+  assert.equal(gotFaults.faults.length, 1, 'D1 fault immediately visible after POST without KV');
+  assert.equal(gotFaults.faults[0].vendor, 'email');
+  assert.equal(d1OnlyEnv.DB.sql.prepare("SELECT COUNT(*) AS n FROM settings WHERE key = '_sbx_fault:email'").get().n, 1);
+
+  await clearSandboxFaults(d1OnlyEnv);
+  await sendMail(d1OnlyEnv, { to: 'd1_inbox@sandbox-e2e.invalid', subject: 'D1 Inbox Check', text: 'Body', html: '<p>Body</p>' }, { priority: 'auth' });
+  const gotInbox = await (await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/inbox/email', { headers: auth }), d1OnlyEnv, CTX)).json();
+  assert.equal(gotInbox.items.length, 1, 'D1 inbox immediately visible after write without KV');
+  assert.equal(gotInbox.items[0].to, 'd1_inbox@sandbox-e2e.invalid');
+  assert.equal(d1OnlyEnv.DB.sql.prepare("SELECT COUNT(*) AS n FROM settings WHERE key LIKE '_sbx_inbox:email:%'").get().n, 1);
+
+  // Verify getSettings(env, true) completely ignores _sbx_* rows in settings table
+  await setSandboxFault(d1OnlyEnv, { vendor: 'norulo', scenario: '503' });
+  const loadedSettings = await getSettings(d1OnlyEnv, true);
+  assert.equal(Object.keys(loadedSettings).some((k) => k.startsWith('_sbx_')), false, 'getSettings must ignore _sbx_* internal keys');
+
+  // Verify DELETE /__sandbox/state immediately clears both D1 faults & D1 inboxes with zero residue
+  const delD1State = await (await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/state?prefix=sbx_d1_clean', { method: 'DELETE', headers: auth }), d1OnlyEnv, CTX)).json();
+  assert.equal(delD1State.ok, true);
+  assert.ok(delD1State.cleared_faults >= 1);
+  assert.ok(delD1State.cleared_inboxes >= 1);
+  const checkD1State = await (await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/state?prefix=sbx_d1_clean', { headers: auth }), d1OnlyEnv, CTX)).json();
+  assert.equal(checkD1State.faults, 0);
+  assert.deepEqual(checkD1State.inboxes, { email: 0, ads: 0, push: 0, norulo: 0 });
+  assert.equal(d1OnlyEnv.DB.sql.prepare("SELECT COUNT(*) AS n FROM settings WHERE key LIKE '_sbx_%'").get().n, 0);
 });
 
 // ---- 4. Tier 1 Fail-Closed Live Guards ------------------------------------------------------------------------------

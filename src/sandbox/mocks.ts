@@ -377,7 +377,7 @@ export async function mockSandboxDesktopFetch(env: Env, url: string): Promise<Re
 
 // ---- #13 Workers AI + AI Gateway fault override (`ai`) --------------------------------------------------------------
 export async function mockSandboxAiIntercept(
-  env: Partial<Pick<Env, 'OAUTH_KV'>>,
+  env: Partial<Pick<Env, 'DB' | 'OAUTH_KV'>>,
   model: string,
   input: unknown,
 ): Promise<{ intercepted: false } | { intercepted: true; result: unknown }> {
@@ -429,7 +429,7 @@ export async function mockSandboxAiIntercept(
 
 // ---- Tier 1 Optional Outbound Fault Overrides (`stripe`, `wise`, `didit`, `taxbandits`) -----------------------------
 export async function maybeSandboxTier1Fault(
-  env: Partial<Pick<Env, 'OAUTH_KV'>>,
+  env: Partial<Pick<Env, 'DB' | 'OAUTH_KV'>>,
   vendor: 'stripe' | 'wise' | 'didit' | 'taxbandits',
 ): Promise<Response | null> {
   const fault = await takeSandboxFault(env, vendor);

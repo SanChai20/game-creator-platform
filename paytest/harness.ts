@@ -21,6 +21,7 @@ import { dailyRisk, runRiskQueue } from '../src/risk';
 import { totpAt, unbase32 } from '../src/two-factor';
 import { now, rid, safeEqual } from '../src/util';
 import { resolveSiteOrigins } from '../src/sites';
+import { sandboxConfigProblems } from '../src/sandbox/guards';
 import { CONSOLE_HTML } from './console';
 import { tbRoute } from './taxbandits';
 import { taxbanditsMode } from '../src/taxbandits';
@@ -460,28 +461,27 @@ async function envReport(env: Env) {
   };
 }
 
-/** Handles all `/t` and `/t/*` paytest harness routes. Gated by `sandboxProblem()` + `PAYTEST_KEY`. */
+/** Handles all `/t` and `/t/*` paytest harness routes. Authenticates `PAYTEST_KEY` first, then enforces fail-closed sandbox safety. */
 export async function handlePaytestRequest(req: Request, rawEnv: Env, ctx: Ctx, hooks: PlatformHooks): Promise<Response> {
-  const env = withOutbox(rawEnv);
-  const problem = sandboxProblem(env);
-  if (problem) return J({ error: `The payments test harness refuses to run: ${problem}.` }, 503);
   const url = new URL(req.url);
   const origin = url.origin, p = url.pathname.replace(/^\/t\/?/, ''), m = req.method;
-  const k = paytestKey(env);
+  const k = paytestKey(rawEnv);
   const cookieKey = (req.headers.get('cookie') || '').match(/(?:^|;\s*)paytest=([^;]+)/)?.[1] || '';
   const queryKey = url.searchParams.get('key') || '';
-  if (queryKey && safeEqual(queryKey, k)) {
+  if (k.length >= 24 && queryKey && safeEqual(queryKey, k)) {
     return new Response(null, { status: 302, headers: { location: '/t/', 'set-cookie': `paytest=${k}; Path=/t; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000`, 'x-robots-tag': 'noindex, nofollow' } });
   }
   const headerKey = req.headers.get('x-paytest-key') || '';
-  if (!safeEqual(headerKey, k) && !safeEqual(cookieKey, k)) {
+  if (k.length < 24 || (!safeEqual(headerKey, k) && !safeEqual(cookieKey, k))) {
     return J({ error: 'The payments test harness needs its key (x-paytest-key, or /t/?key=...).' }, 401);
   }
-  await ready(env);
+  const safetyProblems = sandboxConfigProblems(rawEnv);
+  if (safetyProblems.length) {
+    return J({ error: `The payments test harness refuses to run: ${safetyProblems.join('; ')}.` }, 503);
+  }
+  const env = withOutbox(rawEnv);
   const body = async () => (m === 'GET' || m === 'HEAD' ? {} : await req.json<any>().catch(() => ({})));
 
-  if (p === '' && m === 'GET') return new Response(CONSOLE_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': 'noindex, nofollow' } });
-  if (p === 'env') return J(await envReport(env));
   if (p === 'ai' && m === 'POST') {
     const b = await body(), e = { ...env, ...('gateway' in b ? { AI_GATEWAY_ID: String(b.gateway || '') } : {}) } as Env;
     const started = Date.now();
@@ -493,6 +493,13 @@ export async function handlePaytestRequest(req: Request, rawEnv: Env, ctx: Ctx, 
     const last = await env.DB.prepare('SELECT model, ok, error, ms, tokens_in FROM ai_calls WHERE at >= ? ORDER BY id DESC LIMIT 8').bind(started).all().catch(() => null);
     return J({ gateway: e.AI_GATEWAY_ID || null, result: r, logId: (e.AI as any)?.aiGatewayLogId ?? null, calls: last?.results ?? null });
   }
+
+  const problem = sandboxProblem(env);
+  if (problem) return J({ error: `The payments test harness refuses to run: ${problem}.` }, 503);
+  await ready(env);
+
+  if (p === '' && m === 'GET') return new Response(CONSOLE_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': 'noindex, nofollow' } });
+  if (p === 'env') return J(await envReport(env));
   if (p === 'user' && m === 'POST') return J(await makeUser(hooks, env, ctx, origin, await body()));
   if (p === 'two-factor' && m === 'POST') return J(await twoFactor(hooks, env, ctx, origin, String((await body()).user || '')));
   if (p === 'pay' && m === 'POST') return J(await pay(hooks, env, ctx, origin, await body()));

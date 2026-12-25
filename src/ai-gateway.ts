@@ -10,7 +10,7 @@
 import type { Env } from './env';
 import type {} from './sandbox/stage';
 
-export interface GatewayEnv { AI_GATEWAY_ID?: string; PUBLIC_ORIGIN?: string; PLAY_ORIGIN?: string; OAUTH_KV?: Env['OAUTH_KV'] }
+export interface GatewayEnv { AI_GATEWAY_ID?: string; PUBLIC_ORIGIN?: string; PLAY_ORIGIN?: string; DB?: Env['DB']; OAUTH_KV?: Env['OAUTH_KV'] }
 
 /** The gateway's name, or '' when calls go straight to Workers AI. */
 export const gatewayId = (env: GatewayEnv) => String(env.AI_GATEWAY_ID || '').trim();

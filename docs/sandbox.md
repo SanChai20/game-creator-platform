@@ -92,15 +92,15 @@ Optional outbound fault overrides (`stripe`, `wise`, `didit`, `taxbandits`: `401
 
 ## 5. Sandbox Control Plane (`/__sandbox/*`)
 
-All endpoints except `/__sandbox/norulo-bench.js` require `Authorization: Bearer <SANDBOX_CONTROL_TOKEN>` (or `X-Sandbox-Token: <SANDBOX_CONTROL_TOKEN>`). Uses `OAUTH_KV` under `sbx:*` prefixes with TTL (**zero D1 migrations**).
+All endpoints except `/__sandbox/norulo-bench.js` require `Authorization: Bearer <SANDBOX_CONTROL_TOKEN>` (or `X-Sandbox-Token: <SANDBOX_CONTROL_TOKEN>`). Stateful faults and mock inboxes are stored in strongly consistent D1 `settings` rows under `_`-prefixed internal keys (`_sbx_fault:<vendor>` and `_sbx_inbox:<channel>:<ts>_<rand>`, capped to 200 items / 24h per channel; **zero D1 migrations** and invisible to `src/settings.ts` which scans `key >= 'a' AND key < '{'`). This eliminates Cloudflare KV `list()` eventual-consistency lag across isolates; KV/memory fallback is used only when `env.DB` is omitted in unit tests.
 
 - `GET /__sandbox/health` — verifies `stage: "sandbox"`, `platform` + `assistant` service binding health, Tier 1 modes, `send_email_bound: false`, `cf_api_token_set: false`, and zero safety `problems`.
-- `GET /__sandbox/inbox/:channel` (`email` | `ads` | `push` | `norulo`, optional `?to=&limit=`) — inspects captured mock deliveries.
-- `DELETE /__sandbox/inbox/:channel` — clears that mock inbox.
-- `GET /__sandbox/faults`, `POST /__sandbox/faults` (`{ vendor, scenario, ttl_s?, remaining? | count? | once? }`), `DELETE /__sandbox/faults(/:vendor)` — stateful fault injection for Cron/webhook/background flows.
+- `GET /__sandbox/inbox/:channel` (`email` | `ads` | `push` | `norulo`, optional `?to=&limit=`) — inspects captured mock deliveries (strongly consistent read-after-write).
+- `DELETE /__sandbox/inbox/:channel` — immediately clears that mock inbox across all isolates.
+- `GET /__sandbox/faults`, `POST /__sandbox/faults` (`{ vendor, scenario, ttl_s?, remaining? | count? | once? }`), `DELETE /__sandbox/faults(/:vendor)` — strongly consistent stateful fault injection for Cron/webhook/background flows.
 - Per-request synchronous fault header: `X-Sandbox-Fault: <vendor>:<scenario>` paired with `X-Sandbox-Token: <SANDBOX_CONTROL_TOKEN>` (also bypasses D1 `rateLimit()` during automated matrices unless `X-Sandbox-Rate-Limit: enforce` is sent).
 - `POST /__sandbox/cron` (`{ cron }`) — synchronously runs any of the 5 production cron lanes.
-- `GET /__sandbox/state?prefix=<runId>` & `DELETE /__sandbox/state?prefix=<runId>` — checks and purges synthetic test users, projects, R2 files, KV faults, and KV inboxes.
+- `GET /__sandbox/state?prefix=<runId>` & `DELETE /__sandbox/state?prefix=<runId>` — checks and purges synthetic test users, projects, R2 files, D1 `_sbx_fault:*` faults, and D1 `_sbx_inbox:*` inboxes.
 - `GET /__sandbox/norulo-bench.js` — deterministic mock Norulo embed SDK (public on Sandbox only).
 
 ---
