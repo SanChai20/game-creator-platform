@@ -516,8 +516,12 @@ export function createControlClient(config, run) {
     runCron: (cron) => call('POST', '/__sandbox/cron', { cron }, { timeoutMs: 120_000 }),
     getState: (prefix = run?.prefix || '') =>
       call('GET', `/__sandbox/state?prefix=${encodeURIComponent(prefix)}`),
-    deleteState: (prefix = run?.prefix || '') =>
-      call('DELETE', `/__sandbox/state?prefix=${encodeURIComponent(prefix)}`),
+    deleteState: (prefix = run?.prefix || '', extra = {}) =>
+      call('DELETE', `/__sandbox/state?prefix=${encodeURIComponent(prefix)}`, {
+        prefix,
+        ...(Array.isArray(extra.user_ids) && extra.user_ids.length ? { user_ids: extra.user_ids } : {}),
+        ...(Array.isArray(extra.project_ids) && extra.project_ids.length ? { project_ids: extra.project_ids } : {}),
+      }),
     async waitForEmail(to, regex, timeoutMs = 15_000) {
       const deadline = Date.now() + timeoutMs;
       let lastStatus = 0;
@@ -751,13 +755,15 @@ export function createCleanupLedger(run) {
             if (r.ok) report.clearedInboxes.push(ch);
           });
         }
+        const userIds = [...new Set(state.accounts.map((a) => a.userId).filter(Boolean))];
+        const projectIds = [...new Set(state.projects.map((p) => p.id).filter(Boolean))];
         await safe(`DELETE /__sandbox/state?prefix=${run.id}`, async () => {
-          const r = await control.deleteState(run.id);
+          const r = await control.deleteState(run.id, { user_ids: userIds, project_ids: projectIds });
           report.stateDeleteResult = { status: r.status, body: r.json };
         });
         if (run.slugPrefix !== run.id) {
           await safe(`DELETE /__sandbox/state?prefix=${run.slugPrefix}`, async () => {
-            await control.deleteState(run.slugPrefix);
+            await control.deleteState(run.slugPrefix, { user_ids: userIds, project_ids: projectIds });
           });
         }
       }

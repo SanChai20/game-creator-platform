@@ -319,7 +319,12 @@ test('cleanup execution + verifyZeroResidue: passes when clean and throws Cleanu
     assert.equal(report.deletedAccounts, 1);
     assert.equal(report.clearedFaults, true);
     assert.deepEqual(report.clearedInboxes, [...INBOX_CHANNELS]);
-    assert.ok(calls.some((c) => c.method === 'DELETE' && c.path === `/__sandbox/state?prefix=${run.id}`));
+    const stateDelCall = calls.find((c) => c.method === 'DELETE' && c.path === `/__sandbox/state?prefix=${run.id}`);
+    assert.ok(stateDelCall, `expected DELETE /__sandbox/state?prefix=${run.id}`);
+    const stateDelBody = JSON.parse(stateDelCall.body || '{}');
+    assert.equal(stateDelBody.prefix, run.id);
+    assert.deepEqual(stateDelBody.user_ids, ['u_mock']);
+    assert.deepEqual(stateDelBody.project_ids, ['p_mock']);
 
     // Clean read-back passes
     residualMode = 'clean';
