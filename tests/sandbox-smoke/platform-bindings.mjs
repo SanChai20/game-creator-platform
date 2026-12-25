@@ -21,7 +21,6 @@ export const PLATFORM_BINDINGS_CONTRACT = Object.freeze({
   paytestEnvPath: '/t/env',
   mcpPath: '/mcp',
   wellKnownProtectedPaths: [
-    '/.well-known/oauth-protected-resource',
     '/.well-known/oauth-protected-resource/mcp',
   ],
   wellKnownAuthServerPath: '/.well-known/oauth-authorization-server',

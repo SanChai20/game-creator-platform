@@ -19,7 +19,8 @@ export const HOSTS_SEO_CONTRACT = Object.freeze({
   suite: SUITE_NAME,
   requiredRobotsTag: 'noindex, nofollow',
   gscProbePath: '/google0123456789abcdef.html',
-  staleAssetPath: '/assets/nonexistent.js',
+  missingSdkPath: '/sdk/nonexistent-smoke.js',
+  unknownRoutePath: '/__smoke_nonexistent_page__',
   sdkPath: '/sdk/gcp.js',
   prodShadowCookie: '__Secure-gcp_session=fake_prod_token_should_never_leak; __Secure-gcp_ads=fake_prod_ads',
 });
@@ -89,11 +90,18 @@ export async function runHostsSeo({ config, http, quiet = false }) {
     assertRobotsNoindex(res, '/sdk/gcp.js');
   });
 
-  await r.check('stale asset (/assets/nonexistent.js) returns 404 + Cache-Control: no-store', async () => {
-    const res = await http.get(`${playOrigin}${HOSTS_SEO_CONTRACT.staleAssetPath}`);
-    assert.equal(res.status, 404, `stale asset expected 404, got ${res.status}`);
-    assert.match(String(res.header('cache-control') || ''), /no-store/i, 'stale asset 404 must include Cache-Control: no-store');
-    assertRobotsNoindex(res, 'stale asset 404');
+  await r.check(`missing SDK module (${HOSTS_SEO_CONTRACT.missingSdkPath}) returns 404 + CORS * + X-Robots-Tag: noindex, nofollow`, async () => {
+    const res = await http.get(`${playOrigin}${HOSTS_SEO_CONTRACT.missingSdkPath}`);
+    assert.equal(res.status, 404, `missing SDK expected 404, got ${res.status}`);
+    assert.equal(res.header('access-control-allow-origin'), '*', 'missing SDK 404 must keep CORS *');
+    assertRobotsNoindex(res, 'missing SDK 404');
+  });
+
+  await r.check(`unknown SPA route (${HOSTS_SEO_CONTRACT.unknownRoutePath}) returns 404 + Cache-Control: no-store + noindex`, async () => {
+    const res = await http.get(`${playOrigin}${HOSTS_SEO_CONTRACT.unknownRoutePath}`);
+    assert.equal(res.status, 404, `unknown SPA route expected 404, got ${res.status}`);
+    assert.match(String(res.header('cache-control') || ''), /no-store/i, 'unknown SPA route 404 must include Cache-Control: no-store');
+    assertRobotsNoindex(res, 'unknown SPA route 404');
   });
 
   // 3. Anti-indexing red line across ALL 4 hosts: /robots.txt, /sitemap.xml, /google*.html
