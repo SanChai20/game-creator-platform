@@ -23,6 +23,7 @@ const SC = await load('src/sanctions-core.ts');
 const JP = await load('src/jam-prizes.ts');
 const JJ = await load('src/jam-jury.ts');
 const { admin } = await load('src/routes/admin.ts');
+const { earningsRoutes } = await load('src/routes/api/earnings.ts');
 const { SETTING_DEFS, putSettings } = await load('src/settings.ts');
 const { devOutbox } = await load('src/mail.ts');
 const { Hono } = await import('hono');
@@ -406,6 +407,73 @@ test('PAY-2: payoutView projects only creator-safe fields and never leaks intern
   assert.equal(view.profile.tier2_status, 'approved');
   // Gate computation STILL ran on the full internal profile before projection
   assert.deepEqual(view.gate, { reason: 'sanctions_review' });
+
+  // Also verify HTTP creator write endpoints PUT /api/console/payout-profile & PUT /api/console/payout-recipient
+  // project through creatorProfileView() and never leak internal payout_profiles fields
+  const origin = 'https://creator.hearthcade.test';
+  const sessionId = createHash('sha256').update('creator_tok').digest('hex');
+  sql.prepare("UPDATE users SET creator = 1, creator_plan = 'lifetime', totp_enabled_at = 1 WHERE id = 'u_maker'").run();
+  sql.prepare(
+    "INSERT OR IGNORE INTO sessions (id, user_id, created_at, expires_at, mfa_at, confirmed_at, site) VALUES (?, 'u_maker', ?, ?, ?, ?, 'app')",
+  ).run(sessionId, t, t + DAY, t, t);
+  const app = new Hono();
+  app.use('*', async (c, next) => {
+    const u = sql.prepare("SELECT * FROM users WHERE id = 'u_maker'").get();
+    c.set('user', { ...u, has_creator: true });
+    c.set('sites', { admin: origin, play: origin, creator: origin, split: true });
+    c.set('site', 'creator');
+    c.set('origin', origin);
+    c.set('reqOrigin', origin);
+    await next();
+  });
+  app.route('/api', earningsRoutes);
+  app.onError((e) => Response.json({ error: e.message, code: e.code }, { status: e.status || 500 }));
+  const headers = { cookie: '__Secure-gcp_session=creator_tok', 'content-type': 'application/json' };
+
+  const putProf = await app.request(
+    origin + '/api/console/payout-profile',
+    {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ legal_name: 'Jane Maker', country: 'GB', tax_form: 'W-8BEN', currency: 'GBP', confirm: true, accept: true }),
+    },
+    env,
+  );
+  assert.equal(putProf.status, 200);
+  const profBody = await putProf.json();
+  assert.ok(profBody.profile);
+  assert.equal(profBody.profile.legal_name, 'Jane Maker');
+  for (const forbidden of [
+    'sanctions_status', 'name_check_note', 'reviewed_by', 'tier2_ref', 'recipient_hash', 'wise_recipient_id',
+    'tin_match', 'tax_treaty', 'eligibility_source', 'verification_type', 'verification_outcome',
+  ]) {
+    assert.equal(forbidden in profBody.profile, false, `PUT /console/payout-profile must not expose ${forbidden}`);
+  }
+
+  // Re-seed internal markers and test PUT /api/console/payout-recipient (using mockWise via env.WISE_API_BASE='mock')
+  sql.prepare(
+    "UPDATE payout_profiles SET eligibility = 'approved', eligibility_source = 'fixture', identity_status = 'approved', tax_status = 'approved', tier2_status = 'approved', tier2_ref = 'didit_secret_2', reviewed_by = 'u_admin', sanctions_status = 'review', name_check_note = 'SECRET OPS NOTE 2' WHERE user_id = 'u_maker'",
+  ).run();
+  const putRec = await app.request(
+    origin + '/api/console/payout-recipient',
+    {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ type: 'sort_code', details: { sortCode: '040004', accountNumber: '87654321' } }),
+    },
+    env,
+  );
+  assert.equal(putRec.status, 200);
+  const recBody = await putRec.json();
+  assert.ok(recBody.profile);
+  assert.equal(recBody.profile.recipient_currency, 'GBP');
+  assert.equal(recBody.profile.recipient_last4, '4321');
+  for (const forbidden of [
+    'sanctions_status', 'name_check_note', 'reviewed_by', 'tier2_ref', 'recipient_hash', 'wise_recipient_id',
+    'tin_match', 'tax_treaty', 'eligibility_source', 'verification_type', 'verification_outcome',
+  ]) {
+    assert.equal(forbidden in recBody.profile, false, `PUT /console/payout-recipient must not expose ${forbidden}`);
+  }
 });
 
 // =========================================================================================================

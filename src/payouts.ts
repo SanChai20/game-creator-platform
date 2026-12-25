@@ -2269,7 +2269,7 @@ const CREATOR_PROFILE_KEYS = [
 
 export type CreatorPayoutProfile = Pick<PayoutProfile, typeof CREATOR_PROFILE_KEYS[number]>;
 
-function creatorProfileView(p: PayoutProfile | null): CreatorPayoutProfile | null {
+export function creatorProfileView(p: PayoutProfile | null): CreatorPayoutProfile | null {
   if (!p) return null;
   const src = p as unknown as Record<string, unknown>;
   const out: Record<string, unknown> = {};
