@@ -379,6 +379,22 @@ test('Control plane (/__sandbox/*) auth, health, faults, inbox, state cleanup, n
   assert.equal(postState.users, 0);
   assert.equal(postState.projects, 0);
 
+  // GDPR soft-delete tombstones (`status='deleted'`, `email='deleted-<id>@deleted.invalid'`) are purged by both
+  // user_ids-scoped DELETE /__sandbox/state?prefix=... AND default DELETE /__sandbox/state (sandbox:reset)
+  env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_gdpr_1', 'deleted-u_gdpr_1@deleted.invalid', 'Deleted account', '', 'user', 'deleted', ?)").run(tState);
+  env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_gdpr_2', 'deleted-u_gdpr_2@deleted.invalid', 'Deleted account', '', 'user', 'deleted', ?)").run(tState);
+  const delById = await (await worker.fetch(new Request(`https://sandbox.hearthcade.com/__sandbox/state?prefix=${runPrefix}`, {
+    method: 'DELETE',
+    headers: { ...auth, 'content-type': 'application/json' },
+    body: JSON.stringify({ prefix: runPrefix, user_ids: ['u_gdpr_1'] }),
+  }), env, CTX)).json();
+  assert.equal(delById.deleted_users, 1);
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM users WHERE id = 'u_gdpr_1'").get().n, 0);
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM users WHERE id = 'u_gdpr_2'").get().n, 1);
+  const delDefault = await (await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/state', { method: 'DELETE', headers: auth }), env, CTX)).json();
+  assert.equal(delDefault.deleted_users, 1);
+  assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM users').get().n, 0, 'all GDPR tombstones purged to 0 rows');
+
   // Dual Authorization: Bearer <oauth> + X-Sandbox-Token: <control> still authenticates sandbox control & faults
   const dualReq = new Request('https://sandbox.hearthcade.com/mcp', {
     headers: {
