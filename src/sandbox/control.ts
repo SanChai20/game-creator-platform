@@ -44,7 +44,7 @@ function likePrefix(raw: string): string {
 }
 
 const DEFAULT_SYNTHETIC_EMAIL_WHERE =
-  "(email LIKE 'e2e-%@example.com' OR email LIKE 'sbx-%@example.com' OR email LIKE 'sbx\\_%' ESCAPE '\\' OR email LIKE 'smoke-%@example.com' OR email LIKE 'pt-%@example.com' OR email LIKE 'pt-%@%.creators.example.net' OR email LIKE '%@sandbox-e2e.invalid' OR email LIKE '%@sandbox.invalid')";
+  "(email LIKE 'e2e-%@example.com' OR email LIKE 'sbx-%@example.com' OR email LIKE 'sbx\\_%' ESCAPE '\\' OR email LIKE 'smoke-%@example.com' OR email LIKE 'pt-%@example.com' OR email LIKE 'pt-%@%.creators.example.net' OR email LIKE '%@sandbox-e2e.invalid' OR email LIKE '%@sandbox.invalid' OR (status = 'deleted' AND email LIKE 'deleted-%@deleted.invalid'))";
 
 async function countSandboxState(env: Env, prefix: string | null) {
   let users = 0;
