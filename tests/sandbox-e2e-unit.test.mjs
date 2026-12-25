@@ -1,0 +1,454 @@
+// Offline unit tests for the Persistent Mirror Sandbox E2E suite (Track 3).
+// Runs automatically under `npm test` with zero external network dependencies.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import {
+  CleanupVerificationError,
+  INBOX_CHANNELS,
+  PROD_GUARD_EXIT_CODE,
+  ProdGuardError,
+  RUN_ID_RE,
+  SANDBOX_DEFAULTS,
+  assertNoLiveSecretsOrIds,
+  assertSandboxOrigins,
+  createCleanupLedger,
+  createControlClient,
+  createHttpClient,
+  createRunIdentity,
+  makePkce,
+  makePushSubscription,
+  parseSseEvents,
+  planCleanupSteps,
+  resolveSandboxConfig,
+  signDiditWebhook,
+  signNoruloAssertion,
+  signStripeWebhook,
+  signTaxBanditsWebhook,
+  totpAtStep,
+  totpNow,
+  validateSandboxOrigin,
+} from './sandbox-e2e/lib.mjs';
+import { SUITES, parseCliArgs, runLiveE2e, runSelfTest } from './sandbox-e2e/run.mjs';
+import { THIRD_PARTY_FAULT_MATRIX } from './sandbox-e2e/third-parties.mjs';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+
+test('prod-host guard: accepts valid sandbox origins and rejects prod, non---sandbox .hearthcade.app, and gcp-staging*', () => {
+  const valid = assertSandboxOrigins(SANDBOX_DEFAULTS);
+  assert.equal(valid.play, 'https://sandbox.hearthcade.com');
+  assert.equal(valid.creator, 'https://creator-sandbox.hearthcade.com');
+  assert.equal(valid.admin, 'https://admin-sandbox.hearthcade.com');
+  assert.equal(valid.pluginUiOrigin, 'https://plugin-ui--sandbox.hearthcade.app');
+
+  assert.equal(
+    validateSandboxOrigin('https://gcp-ab12cd34-preview--sandbox.hearthcade.app/index.html', 'preview'),
+    'https://gcp-ab12cd34-preview--sandbox.hearthcade.app',
+  );
+  assert.equal(
+    validateSandboxOrigin('https://gcp-ab12cd34-live--sandbox.hearthcade.app/', 'live'),
+    'https://gcp-ab12cd34-live--sandbox.hearthcade.app',
+  );
+
+  const forbidden = [
+    'https://hearthcade.com',
+    'https://HEARTHCADE.COM',
+    'https://hearthcade.com.',
+    'https://www.hearthcade.com',
+    'https://creator.hearthcade.com',
+    'https://admin.hearthcade.com',
+    'https://staging.hearthcade.com',
+    'https://hearthcade.app',
+    'https://gcp-abc12345-live.hearthcade.app',
+    'https://gcp-abc12345-preview.hearthcade.app',
+    'https://plugin-ui.hearthcade.app',
+    'https://nested.gcp-abc12345-live--sandbox.hearthcade.app',
+    'https://gcp-staging.sanchai-a65.workers.dev',
+    'https://gcp-staging-2.sanchai-a65.workers.dev',
+    'https://foo.gcp-staging.workers.dev',
+    'http://sandbox.hearthcade.com',
+    'ftp://sandbox.hearthcade.com',
+    'not-a-url',
+    '',
+  ];
+  for (const target of forbidden) {
+    assert.throws(
+      () => validateSandboxOrigin(target, 'test-target'),
+      (err) => err instanceof ProdGuardError && err.exitCode === PROD_GUARD_EXIT_CODE && err.code === 'PROD_GUARD_VIOLATION',
+      `Expected ProdGuardError(exitCode=2) for "${target}"`,
+    );
+  }
+
+  assert.throws(
+    () => assertSandboxOrigins({ ...SANDBOX_DEFAULTS, gameHostSuffix: '' }),
+    (err) => err instanceof ProdGuardError && err.exitCode === PROD_GUARD_EXIT_CODE,
+  );
+  assert.throws(
+    () => assertSandboxOrigins({ ...SANDBOX_DEFAULTS, gameHost: 'evil.example' }),
+    (err) => err instanceof ProdGuardError && err.exitCode === PROD_GUARD_EXIT_CODE,
+  );
+});
+
+test('prod-host guard: rejects live Stripe/Wise/TaxBandits keys and prod/paytest CF resource IDs', () => {
+  const badEnvs = [
+    { STRIPE_SECRET_KEY: 'sk_live_51abcdef' },
+    { STRIPE_SECRET_KEY: 'rk_live_51abcdef' },
+    { WISE_API_BASE: 'https://api.wise.com' },
+    { TAXBANDITS_ENV: 'live' },
+    { SANDBOX_DB_ID: '111e0b7d-ed5f-4e81-97bd-8ba0444e54bf' },
+    { SANDBOX_DB_ID: '9515f845-fe1a-4f43-879a-e0ae9761fda1' },
+    { SANDBOX_KV_ID: 'd573f7e6dbe34a35993fd1ac678687c0' },
+    { SANDBOX_KV_ID: '64f5549cd4be46db9a7d80f9cbb45be4' },
+    { SANDBOX_BUCKET: 'gcp-games' },
+    { SANDBOX_BUCKET: 'gcp-staging-games' },
+  ];
+  for (const env of badEnvs) {
+    assert.throws(
+      () => assertNoLiveSecretsOrIds(env),
+      (err) => err instanceof ProdGuardError && err.exitCode === PROD_GUARD_EXIT_CODE,
+      `Expected ProdGuardError for ${JSON.stringify(env)}`,
+    );
+  }
+
+  // Safe test/sandbox env passes cleanly
+  assert.doesNotThrow(() =>
+    assertNoLiveSecretsOrIds({
+      STRIPE_SECRET_KEY: 'sk_test_sandbox_ok',
+      WISE_API_BASE: 'https://api.wise-sandbox.com',
+      TAXBANDITS_ENV: 'sandbox',
+      SANDBOX_BUCKET: 'gcp-sandbox-games',
+    }),
+  );
+});
+
+test('CLI subprocess exits with code 2 when given a production or gcp-staging origin', () => {
+  for (const badOrigin of [
+    'https://hearthcade.com',
+    'https://creator.hearthcade.com',
+    'https://gcp-staging.sanchai-a65.workers.dev',
+  ]) {
+    const r = spawnSync(process.execPath, ['scripts/e2e/sandbox-full.mjs'], {
+      cwd: root,
+      env: { ...process.env, SANDBOX_PLAY_ORIGIN: badOrigin },
+      encoding: 'utf8',
+    });
+    assert.equal(r.status, PROD_GUARD_EXIT_CODE, `Expected exit code 2 for ${badOrigin}, got ${r.status}: ${r.stderr}`);
+    assert.match(r.stderr, /PROD GUARD REFUSED/);
+  }
+});
+
+test('unique run-ID tagging: prefix format, isolation across runs, emails, slugs, keys, and belongsToRun', () => {
+  const a = createRunIdentity();
+  const b = createRunIdentity();
+  assert.match(a.id, RUN_ID_RE);
+  assert.match(b.id, RUN_ID_RE);
+  assert.notEqual(a.id, b.id);
+
+  assert.match(a.email('creator'), new RegExp(`^${a.id}_creator@sandbox-e2e\\.invalid$`));
+  assert.match(a.email('alt', 'example.com'), new RegExp(`^${a.id}_alt@example\\.com$`));
+  assert.ok(a.slug('My Game!').startsWith(`${a.slugPrefix}-my-game`));
+  assert.ok(a.projectTitle('Arena').startsWith(a.id));
+  assert.ok(a.kvKey('state').startsWith(`${a.id}:state`));
+  assert.ok(a.r2Key('build').startsWith(`${a.id}/build`));
+  assert.ok(a.room('Lobby').startsWith(`${a.slugPrefix}-lobby`));
+
+  assert.equal(a.belongsToRun(a.email('creator')), true);
+  assert.equal(a.belongsToRun(a.slug('arena')), true);
+  assert.equal(a.belongsToRun(b.email('creator')), false);
+  assert.equal(a.belongsToRun('unrelated@hearthcade.com'), false);
+});
+
+test('cleanup plan invariants: LIFO ordering, full teardown, state delete, and zero-residue verification', () => {
+  const run = createRunIdentity(1798200000000, 'deadbeef');
+  const ledger = createCleanupLedger(run);
+  ledger.addSocket({ readyState: 3, close() {} }, 'sock-1');
+  ledger.addSocket({ readyState: 3, close() {} }, 'sock-2');
+  ledger.addPushSubscription({}, 'https://fcm.googleapis.com/fcm/send/ep1');
+  ledger.addAssistantSession({}, 'as_0123456789abcdef01234567', SANDBOX_DEFAULTS.play);
+  ledger.addProject({ id: 'proj1', slug: run.slug('proj1') });
+  ledger.addAccount({ email: run.email('a1'), userId: 'u1' });
+  ledger.addSession({}, 'sess1');
+  ledger.trackFault('norulo');
+
+  const steps = planCleanupSteps(ledger.snapshot(), run.id);
+  // Sockets closed in LIFO order first
+  assert.deepEqual(
+    steps.slice(0, 2),
+    [
+      { kind: 'close_socket', label: 'sock-2' },
+      { kind: 'close_socket', label: 'sock-1' },
+    ],
+  );
+  const idx = (k) => steps.findIndex((s) => s.kind === k);
+  assert.ok(idx('close_socket') < idx('unsubscribe_push'));
+  assert.ok(idx('unsubscribe_push') < idx('delete_assistant_session'));
+  assert.ok(idx('delete_assistant_session') < idx('offline_project'));
+  assert.ok(idx('offline_project') < idx('delete_project'));
+  assert.ok(idx('delete_project') < idx('delete_account'));
+  assert.ok(idx('delete_account') < idx('logout_session'));
+  assert.ok(idx('logout_session') < idx('clear_faults'));
+  assert.ok(idx('clear_faults') < idx('clear_inboxes'));
+  assert.ok(idx('clear_inboxes') < idx('delete_sandbox_state'));
+  assert.equal(steps[steps.length - 1].kind, 'verify_zero_residue');
+  assert.equal(steps[steps.length - 1].prefix, run.id);
+  assert.deepEqual(steps[idx('clear_inboxes')].channels, [...INBOX_CHANNELS]);
+});
+
+test('cleanup execution + verifyZeroResidue: passes when clean and throws CleanupVerificationError on any residue', async () => {
+  const calls = [];
+  let residualMode = 'clean'; // 'clean' | 'fault' | 'user' | 'project'
+
+  const srv = createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    calls.push({ method: req.method, path: url.pathname + url.search, body });
+    const send = (status, obj) => {
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(obj));
+    };
+
+    if (req.method === 'GET' && url.pathname === '/__sandbox/faults') {
+      return send(200, { faults: residualMode === 'fault' ? [{ vendor: 'email', scenario: '500' }] : [] });
+    }
+    if (req.method === 'DELETE' && url.pathname.startsWith('/__sandbox/faults')) {
+      return send(200, { ok: true });
+    }
+    if (req.method === 'DELETE' && url.pathname.startsWith('/__sandbox/inbox/')) {
+      return send(200, { ok: true });
+    }
+    if (req.method === 'GET' && url.pathname.startsWith('/__sandbox/inbox/')) {
+      return send(200, { items: [] });
+    }
+    if (req.method === 'DELETE' && url.pathname === '/__sandbox/state') {
+      return send(200, { ok: true, deleted_users: 1, deleted_projects: 1, cleared_faults: 1, cleared_inboxes: 4 });
+    }
+    if (req.method === 'GET' && url.pathname === '/__sandbox/state') {
+      return send(200, {
+        prefix: url.searchParams.get('prefix'),
+        users: residualMode === 'user' ? ['u_leaked'] : [],
+        projects: residualMode === 'project' ? ['p_leaked'] : [],
+        sessions: [],
+        faults: [],
+        inboxes: {},
+      });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/me') {
+      return send(200, { user: null });
+    }
+    if (req.method === 'GET' && url.pathname.startsWith('/api/games/')) {
+      return send(404, { error: 'Not found' });
+    }
+    return send(200, { ok: true });
+  });
+
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const port = srv.address().port;
+  const origin = `http://127.0.0.1:${port}`;
+
+  try {
+    const config = resolveSandboxConfig(
+      {
+        SANDBOX_PLAY_ORIGIN: origin,
+        SANDBOX_CREATOR_ORIGIN: origin,
+        SANDBOX_ADMIN_ORIGIN: origin,
+        SANDBOX_PLUGIN_UI_ORIGIN: origin,
+        SANDBOX_GAME_HOST: '127.0.0.1',
+        SANDBOX_GAME_HOST_SUFFIX: '--sandbox',
+        SANDBOX_CONTROL_TOKEN: 'test_control_token_1234567890',
+      },
+      { allowLocalhost: true },
+    );
+    const run = createRunIdentity(1798200001000, 'cafebabe');
+    const control = createControlClient(config, run);
+    const ledger = createCleanupLedger(run);
+    const client = createHttpClient(origin, { allowLocalhost: true, controlToken: config.controlToken });
+
+    let socketClosed = false;
+    ledger.addSocket({ readyState: 1, close() { socketClosed = true; } }, 'mock-ws');
+    ledger.addProject({ id: 'p_mock', slug: run.slug('mock'), ownerClient: client, origin });
+    ledger.addAccount({ email: run.email('mock'), userId: 'u_mock', client, origin });
+    ledger.trackFault('email');
+
+    const report = await ledger.executeCleanup(control);
+    assert.equal(socketClosed, true);
+    assert.equal(report.deletedProjects, 1);
+    assert.equal(report.deletedAccounts, 1);
+    assert.equal(report.clearedFaults, true);
+    assert.deepEqual(report.clearedInboxes, [...INBOX_CHANNELS]);
+    assert.ok(calls.some((c) => c.method === 'DELETE' && c.path === `/__sandbox/state?prefix=${run.id}`));
+
+    // Clean read-back passes
+    residualMode = 'clean';
+    const verified = await ledger.verifyZeroResidue(control, config);
+    assert.equal(verified.ok, true);
+
+    // Residual fault causes loud CleanupVerificationError
+    residualMode = 'fault';
+    await assert.rejects(() => ledger.verifyZeroResidue(control, config), CleanupVerificationError);
+
+    // Residual user causes loud CleanupVerificationError
+    residualMode = 'user';
+    await assert.rejects(() => ledger.verifyZeroResidue(control, config), CleanupVerificationError);
+
+    // Residual project causes loud CleanupVerificationError
+    residualMode = 'project';
+    await assert.rejects(() => ledger.verifyZeroResidue(control, config), CleanupVerificationError);
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
+  }
+});
+
+test('cookie jar isolates hosts, detects leaked .hearthcade.com domain cookies, and supports shadow-cookie injection', async () => {
+  let receivedCookies = [];
+  const srv = createServer((req, res) => {
+    receivedCookies.push(req.headers.cookie || '');
+    if (req.url === '/login') {
+      res.writeHead(200, {
+        'content-type': 'application/json',
+        'set-cookie': [
+          '__Host-gcp_session=sbx_real_tok; Path=/; HttpOnly; SameSite=Lax',
+        ],
+      });
+      return res.end(JSON.stringify({ ok: true }));
+    }
+    if (req.url === '/leak') {
+      res.writeHead(200, {
+        'content-type': 'application/json',
+        'set-cookie': ['gcp_theme=dark; Domain=.hearthcade.com; Path=/'],
+      });
+      return res.end(JSON.stringify({ ok: true }));
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const cl = createHttpClient(origin, { allowLocalhost: true });
+    await cl.post('/login', {});
+    assert.equal(cl.getCookie('__Host-gcp_session'), 'sbx_real_tok');
+    assert.equal(cl.getLeakedDomainCookies().length, 0);
+
+    await cl.get('/me', {
+      rawCookieHeader: '__Secure-gcp_session=prod_shadow_bogus; __Host-gcp_session=sbx_real_tok',
+    });
+    assert.equal(receivedCookies[receivedCookies.length - 1], '__Secure-gcp_session=prod_shadow_bogus; __Host-gcp_session=sbx_real_tok');
+
+    await cl.get('/leak');
+    assert.equal(cl.getLeakedDomainCookies().length, 1);
+    assert.equal(cl.getLeakedDomainCookies()[0].domain, '.hearthcade.com');
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
+  }
+});
+
+test('CLI arg parsing, suite registry, and Tier-2 fault matrix cover every required vendor & scenario', () => {
+  assert.deepEqual(parseCliArgs(['--self-test', '--json']), {
+    selfTest: true,
+    only: null,
+    report: null,
+    json: true,
+  });
+  assert.deepEqual(parseCliArgs(['--only=auth-sites,third-parties', '--report', 'out.json']), {
+    selfTest: false,
+    only: ['auth-sites', 'third-parties'],
+    report: 'out.json',
+    json: false,
+  });
+  assert.equal(SUITES.length, 4);
+  assert.equal(Object.keys(THIRD_PARTY_FAULT_MATRIX).length, 9);
+});
+
+test('crypto helpers and --self-test pass both in-process and via CLI entrypoint scripts/e2e/sandbox-full.mjs', async () => {
+  assert.equal(totpAtStep('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', 1), '287082');
+  assert.match(totpNow('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'), /^\d{6}$/);
+  assert.match(signStripeWebhook('{"a":1}', 'whsec_test', 1700000000), /^t=1700000000,v1=[0-9a-f]{64}$/);
+  assert.match(signDiditWebhook('{"a":1}', 'didit_sec', 1700000000).signature, /^[0-9a-f]{64}$/);
+  assert.ok(signTaxBanditsWebhook('id', 'secret', '1700000000000').signature.length > 20);
+  assert.equal(signNoruloAssertion({ sub: 'u1', exp: 9999999999 }, 'k').split('.').length, 3);
+  const sub = await makePushSubscription('https://fcm.googleapis.com/fcm/send/unit');
+  assert.equal(Buffer.from(sub.keys.p256dh, 'base64url').length, 65);
+  assert.equal(Buffer.from(sub.keys.auth, 'base64url').length, 16);
+  assert.ok(makePkce().challenge.length > 30);
+  assert.equal(parseSseEvents('event: done\ndata: {"ok":true}\n\n')[0].json.ok, true);
+
+  // In-process self-test
+  const res = await runSelfTest();
+  assert.equal(res.ok, true);
+  assert.ok(res.checks.length >= 6);
+
+  // Subprocess CLI --self-test via both entrypoints
+  for (const entry of ['scripts/e2e/sandbox-full.mjs', 'tests/sandbox-e2e/run.mjs']) {
+    const proc = spawnSync(process.execPath, [entry, '--self-test'], {
+      cwd: root,
+      encoding: 'utf8',
+    });
+    assert.equal(proc.status, 0, `${entry} --self-test exited ${proc.status}:\n${proc.stdout}\n${proc.stderr}`);
+    assert.match(proc.stdout, /Self-test PASSED/);
+  }
+});
+
+test('runLiveE2e refuses invalid suite filter cleanly after prod-host validation', async () => {
+  await assert.rejects(
+    () => runLiveE2e({ SANDBOX_PLAY_ORIGIN: 'https://hearthcade.com' }),
+    (err) => err instanceof ProdGuardError && err.exitCode === PROD_GUARD_EXIT_CODE,
+  );
+  await assert.rejects(
+    () => runLiveE2e({}, { only: ['nonexistent-suite'] }),
+    /No matching suites/,
+  );
+});
+
+test('runLiveE2e executes mandatory finally cleanup & zero-residue read-back even when a suite throws', async () => {
+  const seen = [];
+  const srv = createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    seen.push(`${req.method} ${url.pathname}`);
+    res.writeHead(200, { 'content-type': 'application/json' });
+    if (req.method === 'GET' && url.pathname === '/__sandbox/faults') return res.end(JSON.stringify({ faults: [] }));
+    if (req.method === 'GET' && url.pathname === '/__sandbox/state') {
+      return res.end(JSON.stringify({ prefix: url.searchParams.get('prefix'), users: [], projects: [], sessions: [], faults: [], inboxes: {} }));
+    }
+    if (req.method === 'GET' && url.pathname.startsWith('/__sandbox/inbox/')) return res.end(JSON.stringify({ items: [] }));
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const summary = await runLiveE2e(
+      {
+        SANDBOX_PLAY_ORIGIN: origin,
+        SANDBOX_CREATOR_ORIGIN: origin,
+        SANDBOX_ADMIN_ORIGIN: origin,
+        SANDBOX_PLUGIN_UI_ORIGIN: origin,
+        SANDBOX_GAME_HOST: '127.0.0.1',
+        SANDBOX_GAME_HOST_SUFFIX: '--sandbox',
+        SANDBOX_CONTROL_TOKEN: 'test_token_finally_check_12345',
+      },
+      {
+        allowLocalhost: true,
+        suites: [
+          {
+            name: 'throwing-suite',
+            async run({ ledger }) {
+              ledger.trackFault('turn');
+              throw new Error('simulated mid-suite explosion');
+            },
+          },
+        ],
+      },
+    );
+    assert.equal(summary.ok, false);
+    assert.match(summary.suiteError || '', /simulated mid-suite explosion/);
+    assert.equal(summary.zeroResidueVerified, true, 'finally cleanup & zero-residue read-back must still execute and pass');
+    assert.ok(seen.includes('DELETE /__sandbox/faults'));
+    assert.ok(seen.includes('DELETE /__sandbox/state'));
+    assert.ok(seen.includes('GET /__sandbox/state'));
+    assert.ok(seen.includes('GET /__sandbox/faults'));
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
+  }
+});
