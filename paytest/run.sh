@@ -49,7 +49,8 @@ fail=0
 for f in $(pick); do
   name=$(basename "$f" .mjs)
   echo "== $name"
-  ( cd paytest/tests && node "$name.mjs" ) > "paytest/out/$name.out" 2>&1; rc=$?
+  rc=0
+  ( cd paytest/tests && node "$name.mjs" ) > "paytest/out/$name.out" 2>&1 || rc=$?
   echo "exit $rc" >> "paytest/out/$name.out"
   grep -E '^(FAIL|FINDING|NOT TESTABLE|SUMMARY) ' "paytest/out/$name.out" | cut -c1-400 || true
   grep -q '^SUMMARY ' "paytest/out/$name.out" || { echo "   the suite stopped before its summary:"; tail -5 "paytest/out/$name.out" | cut -c1-400; }

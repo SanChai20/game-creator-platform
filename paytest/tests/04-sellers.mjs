@@ -65,7 +65,7 @@ let w = (await t('POST', 'event', { event: thin(ACCT), endpoint: 'platform' })).
 check(S, 'SC5 thin v2 account event sent to platform endpoint is ignored', w?.json?.ignored === 'endpoint', w);
 w = (await t('POST', 'event', { event: thin(ACCT), endpoint: 'connect' })).json;
 check(S, 'SC6 thin v2 account event sent to connect endpoint is ignored', w?.json?.ignored === 'endpoint', w);
-w = (await t('POST', 'event', { event: thin('acct_unknown_00000000'), endpoint: 'accounts' })).json;
+w = (await t('POST', 'event', { event: thin('acct_00000000unknown0'), endpoint: 'accounts' })).json;
 check(S, 'SC7 thin v2 account event for unknown account is ignored', w?.json?.ignored === 'account', w);
 // flip cached ready flag to 0, then send thin event on accounts endpoint: platform reads Stripe back and restores it to 1
 await sql('UPDATE users SET stripe_charges_enabled = 0 WHERE id = ?', [cr.id], true);

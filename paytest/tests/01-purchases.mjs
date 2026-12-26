@@ -68,13 +68,13 @@ check(S, 'W7 none of the refused deliveries recorded a sale', !(await purchaseOf
 S = 'Purchase';
 const a = await sale(G.A);
 check(S, 'A1 the paid event is answered 200', a.pay.webhook?.status === 200 && a.pay.webhook?.json?.received === true, a.pay.webhook);
-let p = await waitFor(() => purchaseOf(a.order.id), 20000, 1000);
+let p = await waitFor(async () => { const x = await purchaseOf(a.order.id); return x && x.risk_checked_at != null ? x : null; }, 20000, 1000);
 check(S, 'A1 the sale is recorded as paid in USD on the creator account with the order split',
   p && p.status === 'paid' && p.price_cents === 499 && p.fee_cents === exp0.platform && p.net_cents === exp0.creator
     && p.payment_intent === a.pi && p.currency === 'usd' && p.stripe_account === ACCT && p.risk_checked_at != null,
-  p && { status: p.status, price: p.price_cents, fee: p.fee_cents, net: p.net_cents, currency: p.currency, account: p.stripe_account, bps: p.commission_bps });
+  p && { status: p.status, price: p.price_cents, fee: p.fee_cents, net: p.net_cents, currency: p.currency, account: p.stripe_account, bps: p.commission_bps, risk_checked_at: p.risk_checked_at });
 const piObj = await stripe('GET', '/payment_intents/' + a.pi, undefined, ACCT);
-const feeObj = await applicationFeeOf(a.pi, ACCT);
+const feeObj = await waitFor(async () => { const f = await applicationFeeOf(a.pi, ACCT); return f?.id ? f : null; }, 20000, 1500);
 check(S, `A1 Stripe holds the direct charge on ${ACCT} with application_fee_amount ${exp0.platform}¢`,
   piObj?.status === 'succeeded' && piObj.currency === 'usd' && piObj.amount === 499 && piObj.application_fee_amount === exp0.platform && feeObj?.amount === exp0.platform,
   { pi_status: piObj?.status, amount: piObj?.amount, app_fee: piObj?.application_fee_amount, fee_id: feeObj?.id, fee_amount: feeObj?.amount });
@@ -131,7 +131,7 @@ check(S, 'A9 a session settled in GBP is recorded with currency gbp and alerts a
 const b10 = await user('buyer'), x10 = await buy(b10, G.B);
 const w10 = await pay(x10.order, 'pm_card_visa', { event: { livemode: true } }); await sleep(2000);
 check(S, 'A10 a live-mode event is ignored by a test-key deployment', w10.webhook?.json?.ignored === 'mode' && !(await purchaseOf(x10.order.id)), w10.webhook);
-const w11 = (await t('POST', 'event', { ...w10.event, id: 'evt_paytest_' + rid(10), livemode: false, account: 'acct_other_00000000' })).json; await sleep(2000);
+const w11 = (await t('POST', 'event', { ...w10.event, id: 'evt_paytest_' + rid(10), livemode: false, account: 'acct_00000000other000' })).json; await sleep(2000);
 check(S, 'A11 an event that names an unknown connected account is ignored', w11.json?.ignored === 'account' && !(await purchaseOf(x10.order.id)), w11);
 const w11b = (await t('POST', 'event', { event: { ...w10.event, id: 'evt_paytest_' + rid(10), livemode: false }, endpoint: 'platform' })).json; await sleep(1500);
 check(S, 'A11b a connected-account event sent to the platform endpoint is ignored', w11b.json?.ignored === 'endpoint' && !(await purchaseOf(x10.order.id)), w11b);
@@ -139,15 +139,28 @@ const { account: _dropAcct, ...noAcctEv } = { ...w10.event, id: 'evt_paytest_' +
 const w11c = (await t('POST', 'event', { event: noAcctEv, endpoint: 'connect' })).json; await sleep(1500);
 check(S, 'A11c a platform event sent to the connected-accounts endpoint is ignored', w11c.json?.ignored === 'endpoint' && !(await purchaseOf(x10.order.id)), w11c);
 
-// A12 a paid session whose game does not exist (refunded on the creator's connected account)
+// A12a foreign-order guard on a connected account (unknown order_id is ignored with 0 refunds)
+// A12b genuine HearthCade order whose game no longer exists (blockedRefund refunds once on the connected account + returns application fee)
 const b12 = await user('buyer'), x12 = await buy(b12, G.B), p12 = await pay(x12.order, 'pm_card_visa', { deliver: false });
-const e12 = await sessionEvent(x12.order, { id: 'cs_test_none_' + rid(8), status: 'complete', payment_status: 'paid', payment_intent: p12.payment_intent, metadata: { kind: 'game', order_id: 'ord_none', project_id: 'p_none', user_id: b12.id } });
-const w12 = (await t('POST', 'event', e12)).json;
-const s12 = (await waitFor(async () => { const r = (await sql('SELECT processed_at, error, attempts FROM stripe_events WHERE id = ?', [e12.id]))[0]; return r?.processed_at || r?.error ? r : null; }, 20000, 1000)) || (await sql('SELECT processed_at, error, attempts FROM stripe_events WHERE id = ?', [e12.id]))[0];
-const r12 = await refundsOf(p12.payment_intent, ACCT);
-check(S, 'A12 a paid session for an unknown game is processed without an error, records nothing and is refunded once on the connected account',
-  w12.status === 200 && !!s12?.processed_at && !s12.error && (await sql("SELECT COUNT(*) AS n FROM purchases WHERE project_id = 'p_none'"))[0].n === 0 && r12.length === 1 && r12[0].amount === x12.order.amount_cents,
-  { event: s12, refunds: r12.map((x) => [x.amount, x.status, x.metadata?.why]) });
+const e12a = await sessionEvent(x12.order, { id: 'cs_test_none_' + rid(8), status: 'complete', payment_status: 'paid', payment_intent: p12.payment_intent, metadata: { kind: 'game', order_id: 'ord_none', project_id: 'p_none', user_id: b12.id } });
+const w12a = (await t('POST', 'event', e12a)).json;
+const s12a = (await waitFor(async () => { const r = (await sql('SELECT processed_at, error, attempts FROM stripe_events WHERE id = ?', [e12a.id]))[0]; return r?.processed_at || r?.error ? r : null; }, 20000, 1000)) || (await sql('SELECT processed_at, error, attempts FROM stripe_events WHERE id = ?', [e12a.id]))[0];
+const r12a = await refundsOf(p12.payment_intent, ACCT);
+check(S, 'A12a a connected-account paid session with an unknown order_id is ignored cleanly (no purchase, no refund)',
+  w12a.status === 200 && !!s12a?.processed_at && !s12a.error && (await sql("SELECT COUNT(*) AS n FROM purchases WHERE project_id = 'p_none'"))[0].n === 0 && r12a.length === 0,
+  { event: s12a, refunds: r12a.map((x) => [x.amount, x.status, x.metadata?.why]) });
+
+await sql("UPDATE orders SET project_id = 'p_none' WHERE id = ?", [x12.order.id], true);
+const e12b = await sessionEvent(x12.order, { status: 'complete', payment_status: 'paid', payment_intent: p12.payment_intent, metadata: { kind: 'game', order_id: x12.order.id, project_id: 'p_none', user_id: b12.id } });
+const w12b = (await t('POST', 'event', e12b)).json;
+const s12b = (await waitFor(async () => { const r = (await sql('SELECT processed_at, error, attempts FROM stripe_events WHERE id = ?', [e12b.id]))[0]; return r?.processed_at || r?.error ? r : null; }, 20000, 1000)) || (await sql('SELECT processed_at, error, attempts FROM stripe_events WHERE id = ?', [e12b.id]))[0];
+const r12b = await refundsOf(p12.payment_intent, ACCT);
+const fee12b = await waitFor(async () => { const f = await applicationFeeOf(p12.payment_intent, ACCT); return f && f.amount_refunded === f.amount ? f : null; }, 20000, 1500) || await applicationFeeOf(p12.payment_intent, ACCT);
+check(S, 'A12b a paid session for a HearthCade order whose game no longer exists records nothing and is refunded once on the connected account with application fee returned',
+  w12b.status === 200 && !!s12b?.processed_at && !s12b.error && (await sql("SELECT COUNT(*) AS n FROM purchases WHERE project_id = 'p_none' OR order_id = ?", [x12.order.id]))[0].n === 0
+    && r12b.length === 1 && r12b[0].amount === x12.order.amount_cents && r12b[0].metadata?.why === 'the seller can no longer sell'
+    && !!fee12b && fee12b.amount_refunded === fee12b.amount,
+  { event: s12b, refunds: r12b.map((x) => [x.amount, x.status, x.metadata?.why]), fee: fee12b && { amount: fee12b.amount, refunded: fee12b.amount_refunded } });
 
 // A13 the genuine test-mode event for A10's payment
 const w13 = (await t('POST', 'event', { ...w10.event, id: 'evt_paytest_' + rid(10), livemode: false })).json;
@@ -155,7 +168,7 @@ const p13 = await waitFor(() => purchaseOf(x10.order.id), 20000, 1000);
 check(S, 'A13 the genuine test-mode connect event records the sale', w13.status === 200 && p13?.status === 'paid' && p13.stripe_account === ACCT, p13 && { status: p13.status, account: p13.stripe_account });
 
 // A14 the "sale charges" job reads card fingerprint and Radar level back from the connected account
-const UNREAD = "charge_read_at IS NULL AND provider = 'stripe' AND payment_intent IS NOT NULL AND charge_tries < 20 AND created_at < ?";
+const UNREAD = "charge_read_at IS NULL AND provider = 'stripe' AND payment_intent IS NOT NULL AND charge_tries < 20 AND created_at < ?1";
 const older = (await sql(`SELECT (SELECT COUNT(*) FROM purchases WHERE ${UNREAD}) + (SELECT COUNT(*) FROM skill_purchases WHERE ${UNREAD}) AS n`, [p.created_at]))[0].n;
 const runsNeeded = Math.ceil((older + 1) / 50);
 const jobErr = (jr) => (jr?.last_error && (!jr.last_ok_at || (jr.last_error_at || 0) >= jr.last_ok_at) ? jr.last_error : null);

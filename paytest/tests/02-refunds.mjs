@@ -10,7 +10,7 @@ check('Setup', 'creator has a ready selling account from the pool', !!ACCT && cr
 
 const paidSale = async (g, pm, o) => {
   const s = await sale(g, pm, o);
-  const p = await waitFor(() => purchaseOf(s.order.id), 20000, 1000);
+  const p = await waitFor(async () => { const x = await purchaseOf(s.order.id); return x && x.risk_checked_at != null ? x : null; }, 20000, 1000);
   if (!p) throw new Error('sale not recorded: ' + JSON.stringify(s.pay).slice(0, 300));
   return { ...s, p, account: p.stripe_account || ACCT };
 };
@@ -30,7 +30,7 @@ const r1 = await z.b.post(`/api/me/purchases/${z.p.id}/refund`, { note: 'paytest
 check(S, "B1 the buyer's refund request is settled at once", r1.status === 200 && r1.json?.status === 'refunded', [r1.status, r1.text.slice(0, 160)]);
 let pz = await waitFor(async () => { const x = await purchaseOf(z.order.id); return x.status === 'refunded' ? x : null; }, 40000, 2000);
 const refs1 = await refundsOf(z.pi, z.account);
-const fee1 = await applicationFeeOf(z.pi, z.account);
+const fee1 = await waitFor(async () => { const f = await applicationFeeOf(z.pi, z.account); return f && f.amount_refunded === fee499.platform ? f : null; }, 20000, 1500) || await applicationFeeOf(z.pi, z.account);
 check(S, 'B1 the sale is refunded and Stripe holds exactly one full refund on the connected account',
   !!pz && refs1.length === 1 && refs1[0].amount === 499 && refs1[0].status === 'succeeded',
   { sale: pz?.status, stripe: refs1.map((x) => [x.amount, x.status, x.reason]) });
