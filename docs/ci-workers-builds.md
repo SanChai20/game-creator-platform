@@ -44,9 +44,9 @@ Repository connection: `SanChai20/game-creator-platform` (GitHub `repo_id: 14552
 | Worker | Environment | `git_repository.branch` & `branch_includes` | `path_includes` / `path_excludes` | Build command | Deploy command |
 | --- | --- | --- | --- | --- | --- |
 | `game-creator-platform` | **Production** | `["main"]` | `*` / excl. `*.md`, `docs/*`, `desktop/*`, `paytest/*` | `npm ci && npm run build && npm run typecheck && npm run sandbox:verify-dce && npm test` | `node scripts/check-migrations.mjs && npx wrangler deploy` |
-| `hearthcade-assistant` | **Production** | `["main"]` | `assistant/*`, `package.json`, `package-lock.json`, `tsconfig.json` / excl. `*.md`, `assistant/*.md` | `npm ci` | `npx wrangler deploy --minify -c assistant/wrangler.jsonc` |
+| `hearthcade-assistant` | **Production** | `["main"]` | `assistant/*`, `package.json`, `package-lock.json`, `tsconfig.json` / excl. `*.md`, `assistant/*.md` | `node scripts/prepare.mjs` | `npx wrangler deploy --minify -c assistant/wrangler.jsonc` |
 | `game-creator-platform-sandbox` | **Sandbox** | `["sandbox"]` | `*` / excl. `*.md`, `docs/*`, `desktop/*` | `npm ci && npm run build && npm run typecheck && npm run sandbox:verify-dce` | `node scripts/check-migrations.mjs --db gcp-sandbox-db --config wrangler.sandbox.jsonc && npx wrangler deploy -c wrangler.sandbox.jsonc` |
-| `hearthcade-assistant-sandbox` | **Sandbox** | `["sandbox"]` | `assistant/*`, `package.json`, `package-lock.json`, `tsconfig.json` / excl. `*.md`, `assistant/*.md` | `npm ci` | `npx wrangler deploy --minify -c assistant/wrangler.sandbox.jsonc` |
+| `hearthcade-assistant-sandbox` | **Sandbox** | `["sandbox"]` | `assistant/*`, `package.json`, `package-lock.json`, `tsconfig.json` / excl. `*.md`, `assistant/*.md` | `node scripts/prepare.mjs` | `npx wrangler deploy --minify -c assistant/wrangler.sandbox.jsonc` |
 
 ### D1 Migrations & Non-Worker Artifacts (Run Before Push!)
 
