@@ -58,10 +58,12 @@ export async function runTier1Webhooks({ config, http, quiet = false }) {
   const sampleJson = JSON.stringify({ id: 'evt_smoke_negative', type: 'smoke.test', data: {} });
   const malformedJson = '{"id": "evt_smoke_malformed", broken';
 
-  const postWebhook = (origin, path, body, headers = {}) =>
+  const postWebhook = (origin, path, body, headers = {}, opts = {}) =>
     http.post(`${origin}${path}`, {
       body,
       noRetry: true,
+      anonymous: opts.anonymous ?? (origin === playOrigin && path === '/webhooks/stripe'),
+      unauthenticated: opts.unauthenticated ?? (origin === playOrigin && path === '/api/stripe/webhook'),
       headers: { 'content-type': 'application/json', ...headers },
     });
 

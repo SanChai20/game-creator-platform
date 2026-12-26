@@ -22,18 +22,17 @@
     "@silvia-odwyer/photon-node": "./stub.cjs",
     "quickjs-wasi": "./stub.cjs"
   },
-  "ai": { "binding": "AI" },
-  "browser": { "binding": "BROWSER" },
+  // Zero-real-billing invariant: `ai`, `browser`, `AI_GATEWAY_ID`, and doc-render crons are intentionally omitted
+  // so `hearthcade-assistant-sandbox` can NEVER incur Cloudflare Workers AI or Browser Rendering charges.
   "d1_databases": [{ "binding": "DB", "database_name": "gcp-sandbox-db", "database_id": "45fe6bba-e103-43c9-aa85-2362f7f365c9" }],
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "gcp-sandbox-games" }],
   "services": [{ "binding": "PLATFORM", "service": "game-creator-platform-sandbox" }],
-  "triggers": { "crons": ["23 * * * *"] },
+  "triggers": { "crons": [] },
   "observability": { "enabled": true },
   "limits": { "cpu_ms": 60000 },
   "vars": {
     "PLAY_ORIGIN": "https://sandbox.hearthcade.com",
     "CREATOR_ORIGIN": "https://creator-sandbox.hearthcade.com",
-    "ASSISTANT_THINKING": "off",
-    "AI_GATEWAY_ID": "hearthcade-sandbox"
+    "ASSISTANT_THINKING": "off"
   }
 }

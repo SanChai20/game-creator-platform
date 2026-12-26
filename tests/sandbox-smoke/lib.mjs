@@ -307,6 +307,8 @@ export function resolveConfig(env = process.env, cli = {}) {
     gameSampleOrigin,
     controlToken: String(env.SANDBOX_CONTROL_TOKEN || '').trim(),
     paytestKey: String(env.PAYTEST_KEY || '').trim(),
+    cfAccessClientId: String(env.CF_ACCESS_CLIENT_ID || '').trim(),
+    cfAccessClientSecret: String(env.CF_ACCESS_CLIENT_SECRET || '').trim(),
     testMailToken: String(env.TEST_MAIL_TOKEN || '').trim(),
     stripeWebhookSecret: String(env.STRIPE_WEBHOOK_SECRET || '').trim(),
     stripeConnectWebhookSecret: String(env.STRIPE_CONNECT_WEBHOOK_SECRET || '').trim(),
@@ -342,6 +344,21 @@ export function createHttpClient(config, fetchImpl = globalThis.fetch) {
     const timeoutMs = Number(opts.timeoutMs) || defaultTimeout;
     const headers = new Headers(opts.headers || {});
     if (!headers.has('user-agent')) headers.set('user-agent', 'hearthcade-sandbox-smoke/1.0');
+    if (opts.anonymous !== true) {
+      if (config?.cfAccessClientId && config?.cfAccessClientSecret) {
+        if (!headers.has('cf-access-client-id')) headers.set('cf-access-client-id', config.cfAccessClientId);
+        if (!headers.has('cf-access-client-secret')) headers.set('cf-access-client-secret', config.cfAccessClientSecret);
+      }
+      if (opts.unauthenticated !== true) {
+        if (config?.controlToken) {
+          if (!headers.has('x-sandbox-control-token') && !headers.has('x-sandbox-token') && !headers.has('authorization')) {
+            headers.set('x-sandbox-control-token', config.controlToken);
+          }
+        } else if (config?.paytestKey && !headers.has('x-paytest-key')) {
+          headers.set('x-paytest-key', config.paytestKey);
+        }
+      }
+    }
 
     let body = opts.body;
     if (opts.json !== undefined) {
@@ -470,17 +487,24 @@ export function createControlClient(http, config) {
   const token = String(config.controlToken || '').trim();
   const base = trimSlash(config.playOrigin);
 
+  const accessHeaders = config?.cfAccessClientId && config?.cfAccessClientSecret
+    ? { 'CF-Access-Client-Id': config.cfAccessClientId, 'CF-Access-Client-Secret': config.cfAccessClientSecret }
+    : {};
+
   const authHeaders = (extra = {}) => ({
+    ...accessHeaders,
     ...(token ? { authorization: `Bearer ${token}`, 'x-sandbox-token': token } : {}),
     ...extra,
   });
 
   const sandboxTokenHeaders = (extra = {}) => ({
+    ...accessHeaders,
     ...(token ? { 'x-sandbox-token': token } : {}),
     ...extra,
   });
 
   const faultHeaders = (vendor, scenario, extra = {}) => ({
+    ...accessHeaders,
     'x-sandbox-fault': `${vendor}:${scenario}`,
     ...(token ? { 'x-sandbox-token': token } : {}),
     ...extra,
@@ -511,6 +535,8 @@ export function createControlClient(http, config) {
     return http.post(`${base}/__sandbox/faults`, {
       json: payload,
       noRetry: true,
+      unauthenticated: opts.unauthenticated,
+      anonymous: opts.anonymous,
       headers: opts.unauthenticated ? {} : authHeaders(opts.headers),
     });
   }
@@ -584,6 +610,8 @@ export function createControlClient(http, config) {
     return http.post(`${base}/__sandbox/cron`, {
       json: { cron },
       noRetry: true,
+      unauthenticated: opts.unauthenticated,
+      anonymous: opts.anonymous,
       timeoutMs: opts.timeoutMs || Math.max(config.timeoutMs, 60_000),
       headers: opts.unauthenticated ? {} : authHeaders(opts.headers),
     });

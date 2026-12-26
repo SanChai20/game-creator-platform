@@ -18,7 +18,7 @@ import { dailyRisk, runRiskQueue } from '../src/risk';
 import { totpAt, unbase32 } from '../src/two-factor';
 import { now, rid, safeEqual } from '../src/util';
 import { resolveSiteOrigins } from '../src/sites';
-import { isProdOriginUrl, sandboxConfigProblems } from '../src/sandbox/guards';
+import { assertSandboxStripe, isProdOriginUrl, sandboxConfigProblems } from '../src/sandbox/guards';
 import { readSandboxInbox } from '../src/sandbox/faults';
 import { CONSOLE_HTML } from './console';
 
@@ -399,9 +399,9 @@ export async function handlePaytestRequest(req: Request, rawEnv: Env, ctx: Ctx, 
   const env = withOutbox(rawEnv);
   const body = async () => (m === 'GET' || m === 'HEAD' ? {} : await req.json<any>().catch(() => ({})));
 
-  // 3. POST /t/ai decoupled from Stripe credentials
+  // 3. POST /t/ai decoupled from Stripe credentials (runs strictly through Sandbox zero-billing mock; never real AI)
   if (p === 'ai' && m === 'POST') {
-    const b = await body(), e = { ...env, ...('gateway' in b ? { AI_GATEWAY_ID: String(b.gateway || '') } : {}) } as Env;
+    const b = await body(), e = { ...withoutAi(env), AI_GATEWAY_ID: '' } as Env;
     const started = Date.now();
     const task = String(b.task || 'implementation_summary') as TaskId, models = Array.isArray(b.models) ? b.models.map(String) : undefined;
     const fail = (x: unknown) => ({ error: String((x as Error)?.message || x) });
@@ -409,7 +409,7 @@ export async function handlePaytestRequest(req: Request, rawEnv: Env, ctx: Ctx, 
       ? await aiDecideTask(e, task, b.state ?? {}, b.questions || {}, b.extra || {}, models).catch(fail)
       : await aiWrite(e, task, String(b.system || 'Answer in five words or fewer.'), String(b.text || 'Say hello to the HearthCade AI Gateway.'), Number(b.max) || 40, models).catch(fail);
     const last = await env.DB.prepare('SELECT model, ok, error, ms, tokens_in FROM ai_calls WHERE at >= ? ORDER BY id DESC LIMIT 8').bind(started).all().catch(() => null);
-    return J({ gateway: e.AI_GATEWAY_ID || null, result: r, logId: (e.AI as any)?.aiGatewayLogId ?? null, calls: last?.results ?? null });
+    return J({ gateway: null, result: r, logId: null, calls: last?.results ?? null });
   }
 
   // 4. Stripe Connect sandbox check for /t/env and payment routes
@@ -423,7 +423,7 @@ export async function handlePaytestRequest(req: Request, rawEnv: Env, ctx: Ctx, 
   if (p === 'two-factor' && m === 'POST') return J(await twoFactor(hooks, env, ctx, origin, String((await body()).user || '')));
   if (p === 'pay' && m === 'POST') return J(await pay(hooks, env, ctx, origin, await body()));
   if (p === 'event' && m === 'POST') { const b = await body(); return J(await deliver(hooks, env, ctx, origin, b.event || b, b.event ? b : {})); }
-  if (p === 'cron' && m === 'POST') { const b = await body(); return J({ ran: await cron(hooks, env, String(b.cron || '*/10 * * * *'), b.ai === true) }); }
+  if (p === 'cron' && m === 'POST') { const b = await body(); return J({ ran: await cron(hooks, env, String(b.cron || '*/10 * * * *'), false) }); }
   if (p === 'job' && m === 'POST') {
     const b = await body(), name = String(b.job || ''), fn = JOBS[name];
     if (!fn) return J({ error: 'unknown job', jobs: Object.keys(JOBS) }, 400);
@@ -466,7 +466,7 @@ export async function handlePaytestRequest(req: Request, rawEnv: Env, ctx: Ctx, 
   }
   if (p.startsWith('stripe/')) {
     const path = '/' + p.slice(7), params = m === 'GET' ? Object.fromEntries(url.searchParams) : await body(), as = req.headers.get('x-paytest-account'), account = isAccountId(as) ? as : null;
-    if (m === 'DELETE') { const r = await fetch('https://api.stripe.com/v1' + path, { method: 'DELETE', headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, ...(account ? { 'stripe-account': account } : {}) } }); return J(await r.json(), r.status); }
+    if (m === 'DELETE') { assertSandboxStripe(env); const r = await fetch('https://api.stripe.com/v1' + path, { method: 'DELETE', headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, ...(account ? { 'stripe-account': account } : {}) } }); return J(await r.json(), r.status); }
     try { return J(path.startsWith('/v2/') ? await stripeV2(env, m === 'GET' ? 'GET' : 'POST', path.slice(3), params) : await stripe(env, m === 'GET' ? 'GET' : 'POST', path, params, { account })); }
     catch (e) { return J({ error: String((e as Error).message), code: (e as any)?.stripeCode || null }, 400); }
   }
@@ -477,7 +477,7 @@ export async function handlePaytestRequest(req: Request, rawEnv: Env, ctx: Ctx, 
       for (const alias of ['card_fingerprint_blocklist', 'email_blocklist']) {
         const vl = (lists.data || []).find((v: any) => v.alias === alias);
         const l = vl ? await stripe<any>(env, 'GET', '/radar/value_list_items', { value_list: vl.id, limit: 100 }, { account }) : { data: [] };
-        for (const it of l.data || []) { await fetch('https://api.stripe.com/v1/radar/value_list_items/' + it.id, { method: 'DELETE', headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, ...(account ? { 'stripe-account': account } : {}) } }); removed.push(`${account || 'platform'}:${alias}:${it.id}`); }
+        for (const it of l.data || []) { assertSandboxStripe(env); await fetch('https://api.stripe.com/v1/radar/value_list_items/' + it.id, { method: 'DELETE', headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, ...(account ? { 'stripe-account': account } : {}) } }); removed.push(`${account || 'platform'}:${alias}:${it.id}`); }
       }
     }
     return J({ removed });

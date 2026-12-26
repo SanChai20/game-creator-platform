@@ -362,7 +362,8 @@ test('all 4 smoke modules pass against a full 1:1 Stripe Connect + USD mock sand
   let clearStateBody = null;
 
   const isControlAuthed = (h) =>
-    h.get('authorization') === `Bearer ${TOKEN}` || h.get('x-sandbox-token') === TOKEN;
+    h.get('authorization') === `Bearer ${TOKEN}` || h.get('x-sandbox-token') === TOKEN || h.get('x-sandbox-control-token') === TOKEN;
+  const isEntryAuthed = (h) => isControlAuthed(h) || h.get('x-paytest-key') === PAYTEST;
 
   const faultFor = (vendor, h) => {
     const hdr = h.get('x-sandbox-fault') || '';
@@ -390,6 +391,14 @@ test('all 4 smoke modules pass against a full 1:1 Stripe Connect + USD mock sand
     let bodyJson = null;
     if (bodyText) {
       try { bodyJson = JSON.parse(bodyText); } catch { /* not json */ }
+    }
+
+    // Mirror Admin-Only Sandbox Entry Gate (allows /robots.txt, /sitemap.xml, POST Stripe webhooks, /__sandbox/* except norulo-bench.js, /t/*, or valid gate headers)
+    const isCrawlerPublic = (m === 'GET' || m === 'HEAD') && (p === '/robots.txt' || p === '/sitemap.xml');
+    const isStripeWebhook = m === 'POST' && (p === '/webhooks/stripe' || p === '/api/stripe/webhook');
+    const isSelfAuthed = (p.startsWith('/__sandbox/') && p !== '/__sandbox/norulo-bench.js') || p === '/t' || p.startsWith('/t/');
+    if (!isCrawlerPublic && !isStripeWebhook && !isSelfAuthed && !isEntryAuthed(h)) {
+      return makeMockResponse({ error: 'Sandbox access is restricted to administrators.', code: 'sandbox_admin_only' }, { status: 403, headers: baseHeaders });
     }
 
     // Plugin UI host
@@ -443,6 +452,8 @@ test('all 4 smoke modules pass against a full 1:1 Stripe Connect + USD mock sand
               stripe_webhooks: { platform: true, connect: true, accounts: true },
             },
             send_email_bound: false,
+            ai_bound: false,
+            browser_bound: false,
             cf_api_token_set: false,
             problems: [],
           },
@@ -845,7 +856,7 @@ test('all 4 smoke modules pass against a full 1:1 Stripe Connect + USD mock sand
 
   const s1 = await runHostsSeo({ config: cfg, http, quiet: true });
   assert.equal(s1.failed, 0, `hosts-seo failures: ${JSON.stringify(s1.checks.filter((c) => c.status === 'fail'))}`);
-  assert.equal(s1.passed, 35, `expected all 35 hosts-seo checks to pass, got ${s1.passed}`);
+  assert.equal(s1.passed, 36, `expected all 36 hosts-seo checks to pass, got ${s1.passed}`);
 
   const s2 = await runPlatformBindings({ config: cfg, http, control, quiet: true });
   assert.equal(s2.failed, 0, `platform-bindings failures: ${JSON.stringify(s2.checks.filter((c) => c.status === 'fail'))}`);
@@ -906,6 +917,36 @@ test('negative regression: /__sandbox/health rejects legacy vendor tiers, GBP, o
         workers: { platform: true, assistant: true },
         tiers: { stripe: 'live', stripe_webhooks: { platform: true, connect: true, accounts: true } },
         send_email_bound: false,
+        ai_bound: false,
+        browser_bound: false,
+        cf_api_token_set: false,
+      },
+    },
+    {
+      label: 'billable AI bound in sandbox',
+      body: {
+        stage: 'sandbox',
+        currency: 'usd',
+        payment_model: 'stripe_connect_direct',
+        workers: { platform: true, assistant: true },
+        tiers: { stripe: 'test', stripe_webhooks: { platform: true, connect: true, accounts: true } },
+        send_email_bound: false,
+        ai_bound: true,
+        browser_bound: false,
+        cf_api_token_set: false,
+      },
+    },
+    {
+      label: 'billable Browser bound in sandbox',
+      body: {
+        stage: 'sandbox',
+        currency: 'usd',
+        payment_model: 'stripe_connect_direct',
+        workers: { platform: true, assistant: true },
+        tiers: { stripe: 'test', stripe_webhooks: { platform: true, connect: true, accounts: true } },
+        send_email_bound: false,
+        ai_bound: false,
+        browser_bound: true,
         cf_api_token_set: false,
       },
     },

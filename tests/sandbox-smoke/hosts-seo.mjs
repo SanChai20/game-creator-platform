@@ -43,7 +43,21 @@ export async function runHostsSeo({ config, http, quiet = false }) {
 
   let playHtml = '';
 
-  // 1. All 4 hosts reachability + X-Robots-Tag + zero prod cookie leaks
+  // 0. Admin-only Sandbox Entry Gate: anonymous unauthenticated GET / must be blocked with 302 (CF Access) or 403 (Worker gate)
+  await r.check('admin-only entry gate: anonymous GET / is blocked (302 Cloudflare Access or 403 Worker gate) across Sandbox hosts', async () => {
+    for (const host of allFourHosts) {
+      const res = await http.get(`${host.origin}${host.entryPath}`, { anonymous: true, noRetry: true });
+      if (res.status === 302) {
+        const loc = String(res.header('location') || '');
+        assert.match(loc, /^https:\/\/[a-z0-9.-]+\.cloudflareaccess\.com\//i, `anonymous ${host.name} 302 must redirect to Cloudflare Access, got "${loc}"`);
+      } else {
+        assert.equal(res.status, 403, `anonymous ${host.name} (${host.origin}${host.entryPath}) expected 403 or 302 to Cloudflare Access, got ${res.status}`);
+        assertRobotsNoindex(res, `anonymous ${host.name}`);
+      }
+    }
+  });
+
+  // 1. All 4 hosts reachability + X-Robots-Tag + zero prod cookie leaks (authenticated via Sandbox gate header)
   for (const host of allFourHosts) {
     await r.check(`reachability & X-Robots-Tag: ${host.name} (${host.origin}${host.entryPath})`, async () => {
       const res = await http.get(`${host.origin}${host.entryPath}`);
@@ -223,7 +237,7 @@ export async function runHostsSeo({ config, http, quiet = false }) {
   });
 
   await r.check('auth gate: unauthenticated /t/env returns 401 without PAYTEST_KEY', async () => {
-    const res = await http.get(`${playOrigin}/t/env`);
+    const res = await http.get(`${playOrigin}/t/env`, { unauthenticated: true });
     assert.equal(res.status, 401, `expected 401 on /t/env without PAYTEST_KEY, got ${res.status}`);
     assertRobotsNoindex(res, 'Play /t/env unauthenticated');
   });

@@ -13,6 +13,7 @@
 // instructions, and what comes back is shown to a person or reduced to a number.
 import type { Env } from './env';
 import { runAi } from './ai-gateway';
+import type {} from './sandbox/stage';
 
 // prices, tasks and their model chains live in ./ai-models (shared with the assistant Worker)
 export { PRICES, costMicro, AI_TASKS, isTask, parseModelOverrides, chainFor, MODEL_CAPS, MAX_CHAIN, capsOf, type TaskKind, type AiTask, type TaskId } from './ai-models';
@@ -64,7 +65,7 @@ export function fitInput(model: string, input: Record<string, unknown>): Record<
 const workersAi: Provider = {
   id: 'workers-ai',
   matches: (m) => m.startsWith('@cf/') || m.startsWith('@hf/'),
-  available: (env) => !!env.AI && env.DEPLOY_DRIVER !== 'local',
+  available: (env) => ((typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') || !!env.AI) && env.DEPLOY_DRIVER !== 'local',
   // every call goes through the HearthCade AI Gateway when AI_GATEWAY_ID names one (src/ai-gateway.ts)
   async decide(env, model, input, task) {
     // the decision models take their short name in the body ("clef", "clef-flash", "clef-omni")

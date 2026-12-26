@@ -140,7 +140,7 @@ export async function runThirdPartiesSuite(shared) {
     assert.equal(sess.json?.sdk || sess.json?.sdk_url, '/__sandbox/norulo-bench.js');
 
     // Mock bench SDK script served on sandbox only with noindex
-    const { res: benchJs, text: jsText } = await fetchTextWithTransportRetry(`${config.play}/__sandbox/norulo-bench.js`);
+    const { res: benchJs, text: jsText } = await fetchTextWithTransportRetry(`${config.play}/__sandbox/norulo-bench.js`, { headers: control.sandboxTokenHeaders() });
     assert.equal(benchJs.status, 200, `GET /__sandbox/norulo-bench.js returned ${benchJs.status}`);
     assert.match(benchJs.headers.get('content-type') || '', /javascript/i);
     assert.match(benchJs.headers.get('x-robots-tag') || '', /noindex/i);
@@ -263,7 +263,11 @@ export async function runThirdPartiesSuite(shared) {
     };
 
     // GPC refusal check (always works)
-    const gpcClient = createHttpClient(config.play, { allowLocalhost: config.allowLocalhost });
+    const gpcClient = createHttpClient(config.play, {
+      allowLocalhost: config.allowLocalhost,
+      controlToken: config.controlToken,
+      paytestKey: config.paytestKey,
+    });
     const gpc = await gpcClient.post(
       '/api/ads/choice',
       { allow: true, age_ok: true, click: `rdt_${run.id}_gpc` },
@@ -367,6 +371,9 @@ export async function runThirdPartiesSuite(shared) {
 
     // Happy TURN ICE
     const okRes = await baseUser.client.get('/api/social/party/ice', { withSandboxToken: true });
+    if (okRes.status === 403 && /voice|party/i.test(String(okRes.json?.code || okRes.text))) {
+      return { skip: true, reason: 'party_voice_enabled=false (zero-billing sandbox default)' };
+    }
     assert.equal(okRes.status, 200, `GET /api/social/party/ice failed (${okRes.status}): ${okRes.text.slice(0, 200)}`);
     assert.ok(Array.isArray(okRes.json?.iceServers) && okRes.json.iceServers.length >= 2, `expected STUN + mock TURN server, got ${okRes.text}`);
     const hasStun = okRes.json.iceServers.some((s) => JSON.stringify(s.urls).includes('stun:stun.cloudflare.com:3478'));

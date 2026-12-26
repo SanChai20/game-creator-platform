@@ -174,11 +174,11 @@ export function assertGameHostCookies(setCookies, pageUrl, label = 'game host') 
   }
 }
 
-async function fetchAndVerifyGameDocument(launchUrl, label) {
+async function fetchAndVerifyGameDocument(launchUrl, label, extraHeaders = {}) {
   const parsedLaunch = new URL(launchUrl);
   const { res: first, text: firstText } = await fetchTextWithTransportRetry(
     launchUrl,
-    { redirect: 'manual' },
+    { redirect: 'manual', headers: extraHeaders },
     { timeoutMs: 45_000 },
   );
   assert.match(
@@ -203,7 +203,7 @@ async function fetchAndVerifyGameDocument(launchUrl, label) {
     );
     assert.ok(resolved.pathname.includes('/~t/'), `${label} 302 Location expected /~t/ path, got: ${loc}`);
     docUrl = resolved.href;
-    const second = await fetchTextWithTransportRetry(docUrl, { redirect: 'manual' }, { timeoutMs: 45_000 });
+    const second = await fetchTextWithTransportRetry(docUrl, { redirect: 'manual', headers: extraHeaders }, { timeoutMs: 45_000 });
     docRes = second.res;
     html = second.text;
   }
@@ -332,10 +332,10 @@ export async function runCreatorGameHostSuite(shared) {
     );
     assert.equal(badRegGameHost.status, 400, `DCR with game-host redirect URI must return 400, got ${badRegGameHost.status}`);
 
-    // Unauthenticated /mcp must return 401
+    // Unauthenticated /mcp must return 401 (with Sandbox entry gate header, zero OAuth Bearer token)
     const { res: unauthMcp } = await fetchTextWithTransportRetry(`${config.play}/mcp`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...control.sandboxTokenHeaders() },
       body: '{}',
     });
     assert.equal(unauthMcp.status, 401, `unauthenticated /mcp should return 401, got ${unauthMcp.status}`);
@@ -499,11 +499,12 @@ export async function runCreatorGameHostSuite(shared) {
     }
 
     // Fetch preview launch on *--sandbox.hearthcade.app (302 -> /~t/<token>/ -> 200 HTML)
-    await fetchAndVerifyGameDocument(previewUrl, 'preview game');
+    await fetchAndVerifyGameDocument(previewUrl, 'preview game', control.sandboxTokenHeaders());
 
     // Server code must never be served as a static file
     const { res: leak, text: leakBody } = await fetchTextWithTransportRetry(
       `${previewBase}server/index.js?gcp_t=${encodeURIComponent(playToken)}`,
+      { headers: control.sandboxTokenHeaders() },
     );
     assert.ok([400, 401, 404].includes(leak.status), `server/index.js must not be served statically (got ${leak.status})`);
     assert.ok(!leakBody.includes('/api/ssrf'), 'server/index.js contents leaked');
@@ -519,13 +520,13 @@ export async function runCreatorGameHostSuite(shared) {
           const expectedLiveHost = `gcp-${projectId}-live${config.gameHostSuffix}.${config.gameHost}`;
           assert.equal(parsedLive.hostname, expectedLiveHost, `expected live host ${expectedLiveHost}, got ${parsedLive.hostname}`);
         }
-        await fetchAndVerifyGameDocument(liveUrl, 'live game');
+        await fetchAndVerifyGameDocument(liveUrl, 'live game', control.sandboxTokenHeaders());
       }
     }
 
     // Plugin UI sandbox host check
     if (!config.allowLocalhost) {
-      const { res: pui } = await fetchTextWithTransportRetry(`${config.pluginUiOrigin}/plugin-ui/frame`, { redirect: 'manual' });
+      const { res: pui } = await fetchTextWithTransportRetry(`${config.pluginUiOrigin}/plugin-ui/frame`, { redirect: 'manual', headers: control.sandboxTokenHeaders() });
       assert.equal(pui.status, 200, `plugin-ui sandbox frame returned ${pui.status}`);
       assert.match(pui.headers.get('x-robots-tag') || '', /noindex.*nofollow/i, 'plugin-ui missing X-Robots-Tag');
       const puiCookies = typeof pui.headers.getSetCookie === 'function' ? pui.headers.getSetCookie() : [];
@@ -542,7 +543,7 @@ export async function runCreatorGameHostSuite(shared) {
 
     // Happy Dynamic Worker call
     const { res: ping, text: pingBody } = await fetchTextWithTransportRetry(`${previewBase}api/ping`, {
-      headers: { 'x-gcp-token': playToken },
+      headers: { 'x-gcp-token': playToken, ...control.sandboxTokenHeaders() },
     });
     assert.equal(ping.status, 200, `Dynamic Worker /api/ping failed (${ping.status}): ${pingBody}`);
     const pingJson = JSON.parse(pingBody);
@@ -561,7 +562,7 @@ export async function runCreatorGameHostSuite(shared) {
     for (const target of ssrfTargets) {
       const { res: r, text: body } = await fetchTextWithTransportRetry(
         `${previewBase}api/ssrf?target=${encodeURIComponent(target.url)}`,
-        { headers: { 'x-gcp-token': playToken } },
+        { headers: { 'x-gcp-token': playToken, ...control.sandboxTokenHeaders() } },
       );
       assert.notEqual(r.status, 200, `SSRF to ${target.label} (${target.url}) unexpectedly returned 200: ${body.slice(0, 300)}`);
       assert.ok(r.status >= 400, `SSRF to ${target.label} must be blocked with 4xx/5xx, got ${r.status}: ${body.slice(0, 200)}`);
@@ -579,11 +580,11 @@ export async function runCreatorGameHostSuite(shared) {
     const roomName = run.room('arena');
     const roomUrl = `${wsBase}/api/rt/room?t=${encodeURIComponent(playToken)}&room=${encodeURIComponent(roomName)}`;
 
-    const ws1 = await openWebSocket(roomUrl, { ledger, label: 'gameroom-1', allowLocalhost: config.allowLocalhost });
+    const ws1 = await openWebSocket(roomUrl, { ledger, label: 'gameroom-1', allowLocalhost: config.allowLocalhost, headers: control.sandboxTokenHeaders() });
     const w1 = await waitUntil(() => ws1.inbox.find((m) => m?.t === 'welcome'), 'GameRoom ws1 welcome');
     assert.equal(w1.host, w1.id, 'first peer in GameRoom must be host');
 
-    const ws2 = await openWebSocket(roomUrl, { ledger, label: 'gameroom-2', allowLocalhost: config.allowLocalhost });
+    const ws2 = await openWebSocket(roomUrl, { ledger, label: 'gameroom-2', allowLocalhost: config.allowLocalhost, headers: control.sandboxTokenHeaders() });
     const w2 = await waitUntil(() => ws2.inbox.find((m) => m?.t === 'welcome'), 'GameRoom ws2 welcome');
     assert.equal(w2.host, w1.id, 'second peer must see ws1 as host');
     await waitUntil(() => ws1.inbox.find((m) => m?.t === 'join'), 'GameRoom ws1 join event');
@@ -627,6 +628,7 @@ export async function runCreatorGameHostSuite(shared) {
       headers: {
         origin: config.play,
         cookie: creator.client.cookieHeader(config.play),
+        ...control.sandboxTokenHeaders(),
       },
     });
     // Send a friend request from player -> creator and assert SocialHub delivers it live over WS

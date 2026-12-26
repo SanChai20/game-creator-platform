@@ -1,5 +1,5 @@
 export interface AEnv {
-  AI: Ai;
+  AI?: Ai;
   /** The AI Gateway every model call goes through; empty: straight to Workers AI (src/ai-gateway.ts). */
   AI_GATEWAY_ID?: string;
   DB: D1Database;

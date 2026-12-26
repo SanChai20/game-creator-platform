@@ -12,9 +12,9 @@ import { assertSandboxConfig, assertSandboxUrl, guardOrExit, readJsoncFile } fro
 // Safe Stripe Connect + USD sandbox defaults — every key MUST exist in src/settings.ts SETTING_DEFS
 // (validated by tests/sandbox-config.test.mjs).
 export const SANDBOX_SEED_SETTINGS = {
-  content_ai_daily: '50',
-  dup_ai_daily: '50',
-  open_impl_ai_daily: '50',
+  content_ai_daily: '0',
+  dup_ai_daily: '0',
+  open_impl_ai_daily: '0',
   assistant_daily_messages: '40',
   player_assistant_daily_messages: '20',
   reddit_pixel_id: '"a2_sandbox_mock"',
@@ -22,7 +22,7 @@ export const SANDBOX_SEED_SETTINGS = {
   player_assistant_enabled: 'true',
   social_enabled: 'true',
   parties_enabled: 'true',
-  party_voice_enabled: 'true',
+  party_voice_enabled: 'false',
   usd_prices_confirmed: 'true',
   min_paid_price_cents: '99',
   paid_games_enabled: 'true',
@@ -76,10 +76,14 @@ if (isMain) {
     if (r.status !== 0) process.exit(r.status || 1);
   }
 
+  const cfAccessHeaders = process.env.CF_ACCESS_CLIENT_ID && process.env.CF_ACCESS_CLIENT_SECRET
+    ? { 'CF-Access-Client-Id': process.env.CF_ACCESS_CLIENT_ID, 'CF-Access-Client-Secret': process.env.CF_ACCESS_CLIENT_SECRET }
+    : {};
+
   // 2. Verify /__sandbox/health matches frozen Stripe Connect + USD contract
   console.log(`==> Checking ${playOrigin}/__sandbox/health...`);
   const healthRes = await fetch(`${playOrigin}/__sandbox/health`, {
-    headers: { authorization: `Bearer ${controlToken}` },
+    headers: { ...cfAccessHeaders, authorization: `Bearer ${controlToken}` },
   });
   const health = await healthRes.json().catch(() => null);
   if (!healthRes.ok || !health || health.stage !== 'sandbox' || health.currency !== 'usd' || health.payment_model !== 'stripe_connect_direct') {
@@ -96,7 +100,7 @@ if (isMain) {
   console.log('==> Verifying scheduled cron execution via POST /__sandbox/cron...');
   const cronRes = await fetch(`${playOrigin}/__sandbox/cron`, {
     method: 'POST',
-    headers: { authorization: `Bearer ${controlToken}`, 'content-type': 'application/json' },
+    headers: { ...cfAccessHeaders, authorization: `Bearer ${controlToken}`, 'content-type': 'application/json' },
     body: JSON.stringify({ cron: '*/10 * * * *' }),
   });
   const cronJson = await cronRes.json().catch(() => null);

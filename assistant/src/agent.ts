@@ -45,6 +45,8 @@ export interface Caller {
   origins: Origins;
   /** The site the person has open: reads go to that host so the session cookie applies. */
   host: string;
+  /** Internal sandbox gate token forwarded over private service binding (DCE-stripped from prod). */
+  sbxToken?: string;
 }
 
 /**
@@ -233,7 +235,10 @@ const wrapped = (source: string, body: string) => text(`<data source="${source}"
 async function readAs(env: AEnv, c: Caller, path: string): Promise<{ ok: boolean; status: number; data: unknown }> {
   const res = await env.PLATFORM.fetch(new Request(c.host + path, {
     method: 'GET',
-    headers: { cookie: c.cookie, accept: 'application/json', 'sec-fetch-site': 'same-origin', 'x-hearthcade-assistant': c.role, 'accept-language': c.lang },
+    headers: {
+      cookie: c.cookie, accept: 'application/json', 'sec-fetch-site': 'same-origin', 'x-hearthcade-assistant': c.role, 'accept-language': c.lang,
+      ...(typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox' && c.sbxToken ? { 'x-sandbox-control-token': c.sbxToken } : {}),
+    },
   }));
   const data = await res.json().catch(() => ({ error: 'The page answered with something that is not data.' }));
   return { ok: res.ok, status: res.status, data };
@@ -374,7 +379,10 @@ export function hearthcadeExtension(env: AEnv, c: Caller, modelOrChain: string |
         if (body.length < 2) return text('Write the reply in body.');
         const res = await env.PLATFORM.fetch(new Request(`${c.host}/api/console/purchase-help/${encodeURIComponent(id)}/draft`, {
           method: 'PUT',
-          headers: { cookie: c.cookie, origin: c.host, accept: 'application/json', 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', 'x-hearthcade-assistant': c.role, 'accept-language': c.lang },
+          headers: {
+            cookie: c.cookie, origin: c.host, accept: 'application/json', 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', 'x-hearthcade-assistant': c.role, 'accept-language': c.lang,
+            ...(typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox' && c.sbxToken ? { 'x-sandbox-control-token': c.sbxToken } : {}),
+          },
           body: JSON.stringify({ body }),
         }));
         if (res.status === 401) return text('The person is signed out on this browser. Ask them to sign in again, then retry.');

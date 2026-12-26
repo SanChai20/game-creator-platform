@@ -64,6 +64,8 @@ export async function runPlatformBindings({ config, http, control, quiet = false
     assert.equal(h.workers?.platform, true, `expected workers.platform === true, got ${JSON.stringify(h.workers)}`);
     assert.equal(h.workers?.assistant, true, `expected workers.assistant === true, got ${JSON.stringify(h.workers)}`);
     assert.equal(h.send_email_bound, false, 'HARD SAFETY LINE: send_email_bound must be false in Sandbox');
+    assert.equal(h.ai_bound, false, 'HARD ZERO-BILLING LINE: ai_bound must be false in Sandbox');
+    assert.equal(h.browser_bound, false, 'HARD ZERO-BILLING LINE: browser_bound must be false in Sandbox');
     assert.equal(h.cf_api_token_set, false, 'HARD SAFETY LINE: cf_api_token_set must be false in Sandbox');
     assert.ok(h.tiers && typeof h.tiers === 'object', 'tiers summary missing from /__sandbox/health');
     assert.notEqual(h.tiers.stripe, 'live', 'HARD SAFETY LINE: Stripe tier must NEVER be "live" in Sandbox');
@@ -234,9 +236,10 @@ export async function runPlatformBindings({ config, http, control, quiet = false
 
   // 7. Migrated /t/env checks (401 without/wrong key; 200 with PAYTEST_KEY)
   await r.check('migrated /t/env rejects missing and wrong x-paytest-key with 401', async () => {
-    const noKey = await http.get(`${playOrigin}${PLATFORM_BINDINGS_CONTRACT.paytestEnvPath}`);
+    const noKey = await http.get(`${playOrigin}${PLATFORM_BINDINGS_CONTRACT.paytestEnvPath}`, { unauthenticated: true });
     assert.equal(noKey.status, 401, `/t/env without key expected 401, got ${noKey.status}`);
     const badKey = await http.get(`${playOrigin}${PLATFORM_BINDINGS_CONTRACT.paytestEnvPath}`, {
+      unauthenticated: true,
       headers: { 'x-paytest-key': 'invalid-smoke-paytest-key-000000' },
     });
     assert.equal(badKey.status, 401, `/t/env with wrong key expected 401, got ${badKey.status}`);

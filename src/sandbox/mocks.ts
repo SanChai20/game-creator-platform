@@ -274,14 +274,14 @@ export async function mockSandboxDesktopFetch(env: Env, url: string): Promise<Re
   }), { status: 200, headers: { 'content-type': 'application/json' } });
 }
 
-// ---- #8 Workers AI + AI Gateway fault override (`ai`) ---------------------------------------------------------------
+// ---- #8 Workers AI + AI Gateway zero-billing deterministic mock (`ai`) ----------------------------------------------
+// Always intercepts in Sandbox (never falls through to real billable `env.AI.run`).
 export async function mockSandboxAiIntercept(
   env: Partial<Pick<Env, 'DB' | 'OAUTH_KV'>>,
   model: string,
   input: unknown,
-): Promise<{ intercepted: false } | { intercepted: true; result: unknown }> {
+): Promise<{ intercepted: true; result: unknown }> {
   const fault = await takeSandboxFault(env, 'ai');
-  if (!fault) return { intercepted: false };
   if (fault === '3040' || fault === '429') {
     throw Object.assign(new Error(`Workers AI ${fault}: capacity exceeded (Retry-After: 1)`), { status: 429, retryAfter: 1 });
   }
@@ -299,31 +299,29 @@ export async function mockSandboxAiIntercept(
       },
     };
   }
-  if (fault === 'ok_mock') {
-    const inp = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
-    if (inp.questions && typeof inp.questions === 'object') {
-      const answers: Record<string, unknown> = {};
-      for (const [qid, q] of Object.entries(inp.questions as Record<string, { type?: string; criteria?: Record<string, unknown> }>)) {
-        if (q?.type === 'noul') answers[qid] = { type: 'noul', noul: 0.05 };
-        else if (q?.type === 'choice' && q.criteria) {
-          const keys = Object.keys(q.criteria);
-          const first = keys[0] || 'safe';
-          const probabilities = Object.fromEntries(keys.map((k, i) => [k, i === 0 ? 0.95 : Number((0.05 / Math.max(1, keys.length - 1)).toFixed(4))]));
-          answers[qid] = { type: 'choice', choice: first, probabilities, confidence: 0.95 };
-        }
+  // Default (no fault) and `ok_mock` / `ok` ALWAYS return deterministic $0.00 mock output.
+  const inp = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  if (inp.questions && typeof inp.questions === 'object') {
+    const answers: Record<string, unknown> = {};
+    for (const [qid, q] of Object.entries(inp.questions as Record<string, { type?: string; criteria?: Record<string, unknown> }>)) {
+      if (q?.type === 'noul') answers[qid] = { type: 'noul', noul: 0.05 };
+      else if (q?.type === 'choice' && q.criteria) {
+        const keys = Object.keys(q.criteria);
+        const first = keys[0] || 'safe';
+        const probabilities = Object.fromEntries(keys.map((k, i) => [k, i === 0 ? 0.95 : Number((0.05 / Math.max(1, keys.length - 1)).toFixed(4))]));
+        answers[qid] = { type: 'choice', choice: first, probabilities, confidence: 0.95 };
       }
-      return { intercepted: true, result: { answers, usage: { prompt_tokens: 12, completion_tokens: 0 }, model } };
     }
-    return {
-      intercepted: true,
-      result: {
-        choices: [{ message: { role: 'assistant', content: '{"verdict":"match","reason":"sandbox mock"}' } }],
-        response: 'Sandbox mock AI reply.',
-        usage: { prompt_tokens: 12, completion_tokens: 8 },
-      },
-    };
+    return { intercepted: true, result: { answers, usage: { prompt_tokens: 12, completion_tokens: 0 }, model } };
   }
-  return { intercepted: false };
+  return {
+    intercepted: true,
+    result: {
+      choices: [{ message: { role: 'assistant', content: '{"verdict":"match","reason":"sandbox mock"}' } }],
+      response: 'Sandbox mock AI reply.',
+      usage: { prompt_tokens: 12, completion_tokens: 8 },
+    },
+  };
 }
 
 // ---- Tier 1 Optional Outbound Fault Override (`stripe`) -------------------------------------------------------------

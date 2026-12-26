@@ -1196,19 +1196,28 @@ test('paytest staging guard blocks background CRON_AI / Workers AI spend while k
     await Promise.all(pending2);
     assert.equal(aiCalls, 0, 'background scheduled(* * * * *) invokes 0 Workers AI calls');
 
-    // 3. Explicit POST /t/cron with CRON_AI runs Lane B jobs (keeping 13-scheduled-jobs green) with 0 Workers AI spend by default
+    // 3a. Fail-closed zero-billing guard: /t/cron refuses a deployment that still has env.AI bound (503)
+    const boundCronReq = new Request('https://gcp-staging.sanchai-a65.workers.dev/t/cron', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-paytest-key': paytestEnv.PAYTEST_KEY },
+      body: JSON.stringify({ cron: '4,14,24,34,44,54 * * * *' }),
+    });
+    const boundCronRes = await paytestWorker.fetch(boundCronReq, paytestEnv, { waitUntil() {}, passThroughOnException() {} });
+    assert.equal(boundCronRes.status, 503, 'POST /t/cron refuses env.AI binding fail-closed (zero-billing guard)');
+
+    // 3b. Explicit POST /t/cron without env.AI runs Lane B jobs (keeping 13-scheduled-jobs green) with 0 Workers AI spend
     const cronReq = new Request('https://gcp-staging.sanchai-a65.workers.dev/t/cron', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-paytest-key': paytestEnv.PAYTEST_KEY },
       body: JSON.stringify({ cron: '4,14,24,34,44,54 * * * *' }),
     });
-    const cronRes = await paytestWorker.fetch(cronReq, paytestEnv, { waitUntil() {}, passThroughOnException() {} });
+    const cronRes = await paytestWorker.fetch(cronReq, { ...paytestEnv, AI: undefined }, { waitUntil() {}, passThroughOnException() {} });
     assert.equal(cronRes.status, 200);
     const cronBody = await cronRes.json();
     const ranJobs = (cronBody.ran || []).map((x) => x.job);
     assert.ok(ranJobs.includes('ai triage'), 'explicit POST /t/cron runs ai triage job for 13-scheduled-jobs');
     assert.ok(ranJobs.includes('risk model'), 'explicit POST /t/cron runs risk model job');
-    assert.equal(aiCalls, 0, 'POST /t/cron without { ai: true } runs deterministic fallback with 0 Workers AI spend');
+    assert.equal(aiCalls, 0, 'POST /t/cron invokes 0 real Workers AI calls');
   } finally {
     console.warn = origWarn;
     console.error = origError;

@@ -4,6 +4,9 @@ import { appendFileSync } from 'node:fs';
 import { createHmac, randomBytes } from 'node:crypto';
 export const BASE = (process.env.PAYTEST_URL || 'https://sandbox.hearthcade.com').replace(/\/$/, '');
 const KEY = process.env.PAYTEST_KEY || '';
+const CF_ACCESS_HEADERS = process.env.CF_ACCESS_CLIENT_ID && process.env.CF_ACCESS_CLIENT_SECRET
+  ? { 'CF-Access-Client-Id': process.env.CF_ACCESS_CLIENT_ID, 'CF-Access-Client-Secret': process.env.CF_ACCESS_CLIENT_SECRET }
+  : {};
 const PROD_HOSTS = new Set(['hearthcade.com', 'www.hearthcade.com', 'creator.hearthcade.com', 'admin.hearthcade.com']);
 (() => {
   let host = '';
@@ -52,7 +55,7 @@ export async function t(method, path, body, headers = {}) {
     let r, text;
     try {
       ({ r, text } = await withSlot(async () => {
-        const res = await fetch(BASE + '/t/' + cleanPath, { method, redirect: 'manual', headers: { ...(canRetryNet ? {} : { connection: 'close' }), 'x-paytest-key': KEY, ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...headers }, body: body !== undefined ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined });
+        const res = await fetch(BASE + '/t/' + cleanPath, { method, redirect: 'manual', headers: { ...(canRetryNet ? {} : { connection: 'close' }), ...CF_ACCESS_HEADERS, 'x-paytest-key': KEY, ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...headers }, body: body !== undefined ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined });
         return { r: res, text: await res.text() };
       }));
     } catch (err) {
@@ -181,9 +184,10 @@ export function sign(payload, secret, at = Math.floor(Date.now() / 1000)) {
   return `t=${at},v1=${createHmac('sha256', secret).update(`${at}.${payload}`).digest('hex')}`;
 }
 
-/** A raw request to the platform (no test key, no account): the public webhook routes as Stripe reaches them. */
-export async function raw(method, path, body, headers = {}) {
-  const r = await fetch(BASE + path, { method, redirect: 'manual', headers, body });
+/** A raw request to the platform (no user session cookie; includes Cloudflare Access + x-paytest-key unless anonymous). */
+export async function raw(method, path, body, headers = {}, opts = {}) {
+  const h = opts.anonymous ? { ...headers } : { ...CF_ACCESS_HEADERS, 'x-paytest-key': KEY, ...headers };
+  const r = await fetch(BASE + path, { method, redirect: 'manual', headers: h, body });
   return { status: r.status, text: await r.text() };
 }
 

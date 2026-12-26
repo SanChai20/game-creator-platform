@@ -43,6 +43,7 @@ export async function runAi(env: GatewayEnv & { AI?: Ai }, model: string, input:
   if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
     const mocked = await (await import('./sandbox/mocks')).mockSandboxAiIntercept(env, model, input);
     if (mocked.intercepted) return mocked.result;
+    throw new Error('Workers AI is disabled in sandbox (zero-billing guard).');
   }
   const ai = env.AI as any;
   const opts = gatewayOptions(env, metadata);

@@ -51,6 +51,18 @@ export function sandboxConfigProblems(env: Partial<Env>): string[] {
   if (env.EMAIL) {
     problems.push('send_email (EMAIL) binding must not be bound in sandbox');
   }
+  if (env.AI) {
+    problems.push('Workers AI (AI) binding must not be bound in sandbox');
+  }
+  if (env.BROWSER) {
+    problems.push('Browser Rendering (BROWSER) binding must not be bound in sandbox');
+  }
+  if (env.AI_GATEWAY_ID) {
+    problems.push('AI_GATEWAY_ID must not be set in sandbox');
+  }
+  if ((env as { VERIFIER_URL?: string }).VERIFIER_URL) {
+    problems.push('VERIFIER_URL must not be set in sandbox');
+  }
   return problems;
 }
 
@@ -61,12 +73,21 @@ function safeTokenMatch(expected: string, candidate: string): boolean {
   return diff === 0;
 }
 
-/** Constant-time check for SANDBOX_CONTROL_TOKEN (`X-Sandbox-Token` OR `Authorization: Bearer`, evaluated independently). */
+/** Constant-time check for SANDBOX_CONTROL_TOKEN (`X-Sandbox-Token`, `X-Sandbox-Control-Token`, or `Authorization: Bearer`). */
 export function hasSandboxControlAuth(req: Request, env: Pick<Env, 'SANDBOX_CONTROL_TOKEN'>): boolean {
   const expected = String(env.SANDBOX_CONTROL_TOKEN || '');
   if (expected.length < 16) return false;
   const auth = req.headers.get('authorization') || '';
   const bearer = /^Bearer\s+(.+)$/i.exec(auth)?.[1]?.trim() || '';
   const header = (req.headers.get('x-sandbox-token') || '').trim();
-  return safeTokenMatch(expected, header) || safeTokenMatch(expected, bearer);
+  const ctrlHeader = (req.headers.get('x-sandbox-control-token') || '').trim();
+  return safeTokenMatch(expected, header) || safeTokenMatch(expected, ctrlHeader) || safeTokenMatch(expected, bearer);
+}
+
+/** Constant-time check for PAYTEST_KEY (`X-Paytest-Key` header). */
+export function hasPaytestKeyAuth(req: Request, env: Pick<Env, 'PAYTEST_KEY'>): boolean {
+  const expected = String(env.PAYTEST_KEY || '');
+  if (expected.length < 24) return false;
+  const header = (req.headers.get('x-paytest-key') || '').trim();
+  return safeTokenMatch(expected, header);
 }

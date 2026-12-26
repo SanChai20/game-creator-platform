@@ -120,6 +120,16 @@ export function assertSandboxConfig(cfg, configLabel = 'wrangler.sandbox.jsonc',
   if (!String(cfg.name || '').endsWith('-sandbox')) issues.push(`worker name "${cfg.name}" must end with "-sandbox"`);
   if (cfg.define?.__HC_STAGE__ !== '"sandbox"') issues.push(`define.__HC_STAGE__ must be '"sandbox"', got ${JSON.stringify(cfg.define?.__HC_STAGE__)}`);
   if (cfg.send_email && cfg.send_email.length) issues.push('send_email binding must be omitted in sandbox');
+  if (cfg.ai && (typeof cfg.ai !== 'object' || Object.keys(cfg.ai).length > 0)) issues.push('ai binding must be omitted in sandbox (zero real billing)');
+  if (cfg.browser && (typeof cfg.browser !== 'object' || Object.keys(cfg.browser).length > 0)) issues.push('browser binding must be omitted in sandbox (zero real billing)');
+  if (Array.isArray(cfg.vectorize) && cfg.vectorize.length > 0) issues.push('vectorize binding must be omitted in sandbox (zero real billing)');
+  if (cfg.queues && ((Array.isArray(cfg.queues.producers) && cfg.queues.producers.length > 0) || (Array.isArray(cfg.queues.consumers) && cfg.queues.consumers.length > 0))) {
+    issues.push('queues binding must be omitted in sandbox (zero real billing)');
+  }
+  if (Array.isArray(cfg.hyperdrive) && cfg.hyperdrive.length > 0) issues.push('hyperdrive binding must be omitted in sandbox (zero real billing)');
+  if (Array.isArray(cfg.analytics_engine_datasets) && cfg.analytics_engine_datasets.length > 0) {
+    issues.push('analytics_engine_datasets binding must be omitted in sandbox (zero real billing)');
+  }
 
   for (const r of cfg.routes || []) {
     const p = String(r.pattern || '').toLowerCase();
@@ -155,6 +165,8 @@ export function assertSandboxConfig(cfg, configLabel = 'wrangler.sandbox.jsonc',
     }
   }
   if (vars.GAMES_BUCKET && FORBIDDEN_R2_BUCKETS.has(vars.GAMES_BUCKET)) issues.push(`vars.GAMES_BUCKET "${vars.GAMES_BUCKET}" is forbidden`);
+  if ('AI_GATEWAY_ID' in vars) issues.push('vars.AI_GATEWAY_ID must be omitted in sandbox (zero real billing)');
+  if ('VERIFIER_URL' in vars) issues.push('vars.VERIFIER_URL must be omitted in sandbox');
   if ('WISE_API_BASE' in vars) issues.push('vars.WISE_API_BASE is forbidden on Stripe Connect + USD sandbox');
   if ('TAXBANDITS_ENV' in vars) issues.push('vars.TAXBANDITS_ENV is forbidden on Stripe Connect + USD sandbox');
 

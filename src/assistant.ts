@@ -81,9 +81,12 @@ assistantApi.all('/*', async (c) => {
     'x-hc-daily-limit': String(daily),
     cookie: c.req.header('cookie') || '',
   });
-  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox' && method === 'POST' && m[1].endsWith('/messages')) {
-    const aiFault = await (await import('./sandbox/faults')).takeSandboxFault(c.env, 'ai');
-    if (aiFault) headers.set('x-hc-sbx-ai-fault', aiFault);
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    if (c.env.SANDBOX_CONTROL_TOKEN) headers.set('x-hc-sbx-token', c.env.SANDBOX_CONTROL_TOKEN);
+    if (method === 'POST' && m[1].endsWith('/messages')) {
+      const aiFault = await (await import('./sandbox/faults')).takeSandboxFault(c.env, 'ai');
+      if (aiFault) headers.set('x-hc-sbx-ai-fault', aiFault);
+    }
   }
   const res = await c.env.ASSISTANT.fetch(new Request('https://assistant.internal/' + m[1], { method, headers, body: method === 'POST' ? await c.req.text() : undefined }));
   const out = new Headers({ 'content-type': res.headers.get('content-type') || 'application/json', 'cache-control': 'no-store', 'x-robots-tag': 'noindex' });

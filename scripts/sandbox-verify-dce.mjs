@@ -36,9 +36,14 @@ const FORBIDDEN_IN_PROD = [
   'function mockSandboxAiIntercept',
   'function assertSandboxStripe',
   'function assertSandboxStripeEvent',
+  'function enforceSandboxEntryGate',
+  'function verifyCfAccessJwt',
+  'function hasVerifiedAdminSession',
+  'sandbox_admin_only',
   '// paytest/harness.ts',
   '// paytest/console.ts',
   'function sandboxConfigProblems',
+  '// src/sandbox/access.ts',
   '// src/sandbox/control.ts',
   '// src/sandbox/faults.ts',
   '// src/sandbox/mocks.ts',
@@ -99,9 +104,22 @@ function scanFiles(files, tokens, baseDir) {
 
 const tmpRoot = mkdtempSync(join(tmpdir(), 'hc-dce-verify-'));
 try {
-  // 0. Static sandbox guard check on both sandbox configs
-  assertSandboxConfig(readJsoncFile(join(root, 'wrangler.sandbox.jsonc')), 'wrangler.sandbox.jsonc');
-  assertSandboxConfig(readJsoncFile(join(root, 'assistant/wrangler.sandbox.jsonc')), 'assistant/wrangler.sandbox.jsonc');
+  // 0. Static sandbox guard & zero-real-billing checks on both sandbox configs
+  const sbxPlatformCfg = readJsoncFile(join(root, 'wrangler.sandbox.jsonc'));
+  const sbxAssistantCfg = readJsoncFile(join(root, 'assistant/wrangler.sandbox.jsonc'));
+  assertSandboxConfig(sbxPlatformCfg, 'wrangler.sandbox.jsonc');
+  assertSandboxConfig(sbxAssistantCfg, 'assistant/wrangler.sandbox.jsonc');
+  for (const [label, cfg] of [['wrangler.sandbox.jsonc', sbxPlatformCfg], ['assistant/wrangler.sandbox.jsonc', sbxAssistantCfg]]) {
+    if (cfg.ai || cfg.browser || (cfg.vars && 'AI_GATEWAY_ID' in cfg.vars)) {
+      console.error(`[FAIL] ${label} still binds billable AI/Browser/AI_GATEWAY_ID resources.`);
+      process.exit(1);
+    }
+  }
+  if (Array.isArray(sbxAssistantCfg.triggers?.crons) && sbxAssistantCfg.triggers.crons.length > 0) {
+    console.error(`[FAIL] assistant/wrangler.sandbox.jsonc must have 0 cron triggers (got ${JSON.stringify(sbxAssistantCfg.triggers.crons)}).`);
+    process.exit(1);
+  }
+  console.log('[PASS] Sandbox zero-real-billing config invariants verified (0 ai, 0 browser, 0 AI_GATEWAY_ID, 0 assistant crons).');
 
   // 1. Production platform Worker bundle: ZERO sandbox/mock/paytest tokens
   const prodPlatformDir = join(tmpRoot, 'prod-platform');

@@ -24,7 +24,7 @@
     "directory": "dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/*", "!/assets/*", "!/fonts/*", "!/icons/*"]
+    "run_worker_first": ["/*"]
   },
   // Disjoint Sandbox D1, R2, and KV (provisioned strictly for Sandbox; never shared with production)
   "d1_databases": [
@@ -55,10 +55,9 @@
     { "name": "GAME_ANON_RL", "namespace_id": "6204", "simple": { "limit": 30, "period": 60 } },
     { "name": "GAME_NET_RL", "namespace_id": "6205", "simple": { "limit": 1000, "period": 60 } }
   ],
-  "browser": { "binding": "BROWSER" },
-  "ai": { "binding": "AI" },
+  // Zero-real-billing invariant: `browser`, `ai`, `send_email`, and `AI_GATEWAY_ID` are intentionally omitted
+  // so Sandbox Workers can NEVER incur Cloudflare Workers AI, AI Gateway, Browser Rendering, or Email charges.
   "services": [{ "binding": "ASSISTANT", "service": "hearthcade-assistant-sandbox" }],
-  // `send_email` intentionally omitted: Sandbox NEVER sends real external emails (captured in D1 mock outbox)
   "triggers": { "crons": ["* * * * *", "*/10 * * * *", "4,14,24,34,44,54 * * * *", "7,17,27,37,47,57 * * * *", "17 3 * * *"] },
   "rules": [{ "type": "Text", "globs": ["**/*.txt"], "fallthrough": true }],
   "observability": { "enabled": true },
@@ -72,7 +71,10 @@
     "GAME_ZONE_ID": "696f63e1c098bfd778b39bf941ae69c4",
     "GAMES_BUCKET": "gcp-sandbox-games",
     "STRIPE_API_BASE": "https://api.stripe.com",
-    "AI_GATEWAY_ID": "hearthcade-sandbox"
+    "CF_ACCESS_TEAM_DOMAIN": "proud-meadow-e01c.cloudflareaccess.com",
+    "CF_ACCESS_AUD": "5678f662f54b8836c33bb3276afa2bb511a3318bddd07f3c6a20168e8d770f47",
+    "SANDBOX_ADMIN_EMAILS": "sanchai20@163.com,danuberiverferryman@gmail.com",
+    "CF_ACCESS_SERVICE_CLIENT_ID": "e2350845aa3d1348abe35190623e23a1.access"
   }
   // Sandbox-only secrets (set via `wrangler secret put -c wrangler.sandbox.jsonc`; NEVER reuse prod secrets;
   // full secret checklist in docs/sandbox.md):
@@ -80,5 +82,6 @@
   //   STRIPE_SECRET_KEY (sk_test_/rk_test_), STRIPE_WEBHOOK_SECRET, STRIPE_CONNECT_WEBHOOK_SECRET,
   //   STRIPE_ACCOUNTS_WEBHOOK_SECRET, NORULO_API_KEY, NORULO_TOKEN_SIGNING_KEY, REDDIT_CONVERSIONS_TOKEN,
   //   TURN_KEY_ID, TURN_KEY_TOKEN, TURNSTILE_SECRET_KEY.
-  // INTENTIONALLY OMITTED: CF_API_TOKEN, CF_ACCOUNT_ID, GOOGLE_SITE_VERIFICATION.
+  // Optional Cloudflare Access defense-in-depth vars/secrets: CF_ACCESS_TEAM_DOMAIN, CF_ACCESS_AUD, ADMIN_EMAILS.
+  // INTENTIONALLY OMITTED: CF_API_TOKEN, CF_ACCOUNT_ID, GOOGLE_SITE_VERIFICATION, AI_GATEWAY_ID, VERIFIER_URL.
 }

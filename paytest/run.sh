@@ -34,7 +34,11 @@ esac
 [ -n "$PAYTEST_KEY" ] || { echo "Set PAYTEST_KEY, or run: PAYTEST_ROTATE_KEY=1 bash paytest/deploy.sh"; exit 2; }
 export PAYTEST_KEY
 mkdir -p paytest/out
-code=$(curl -s -o paytest/out/env.json -w '%{http_code}' -H "x-paytest-key: $PAYTEST_KEY" "$PAYTEST_URL/t/env")
+cf_access_args=()
+if [ -n "${CF_ACCESS_CLIENT_ID:-}" ] && [ -n "${CF_ACCESS_CLIENT_SECRET:-}" ]; then
+  cf_access_args=(-H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET")
+fi
+code=$(curl -s -o paytest/out/env.json -w '%{http_code}' -H "x-paytest-key: $PAYTEST_KEY" "${cf_access_args[@]}" "$PAYTEST_URL/t/env")
 [ "$code" = 200 ] || { echo "Sandbox answered $code on $PAYTEST_URL/t/env (wrong key, not deployed, or not on sandbox credentials)."; exit 2; }
 want="${*:-all}"
 pick() {

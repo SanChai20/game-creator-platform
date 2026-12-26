@@ -271,6 +271,8 @@ export function resolveSandboxConfig(env = process.env, opts = {}) {
     controlToken: String(env.SANDBOX_CONTROL_TOKEN || '').trim(),
     testMailToken: String(env.TEST_MAIL_TOKEN || '').trim(),
     paytestKey: String(env.PAYTEST_KEY || '').trim(),
+    cfAccessClientId: String(env.CF_ACCESS_CLIENT_ID || '').trim(),
+    cfAccessClientSecret: String(env.CF_ACCESS_CLIENT_SECRET || '').trim(),
     stripeWebhookSecret: String(env.STRIPE_WEBHOOK_SECRET || '').trim(),
     stripeConnectWebhookSecret: String(env.STRIPE_CONNECT_WEBHOOK_SECRET || '').trim(),
     stripeAccountsWebhookSecret: String(env.STRIPE_ACCOUNTS_WEBHOOK_SECRET || '').trim(),
@@ -376,6 +378,9 @@ function parseSetCookie(header) {
 export function createHttpClient(defaultOrigin, opts = {}) {
   const allowLocalhost = opts.allowLocalhost === true;
   const controlToken = opts.controlToken || '';
+  const paytestKey = opts.paytestKey || '';
+  const cfAccessClientId = String(opts.cfAccessClientId ?? process.env.CF_ACCESS_CLIENT_ID ?? '').trim();
+  const cfAccessClientSecret = String(opts.cfAccessClientSecret ?? process.env.CF_ACCESS_CLIENT_SECRET ?? '').trim();
   const baseOrigin = validateSandboxOrigin(defaultOrigin, 'client defaultOrigin', { allowLocalhost });
   /** @type {Map<string, Map<string, string>>} */
   const jars = new Map();
@@ -433,11 +438,18 @@ export function createHttpClient(defaultOrigin, opts = {}) {
       : cookieHeaderFor(host, extra.extraCookies);
     if (cookieStr) headers.cookie = cookieStr;
 
+    if (extra.anonymous !== true && cfAccessClientId && cfAccessClientSecret) {
+      headers['CF-Access-Client-Id'] = cfAccessClientId;
+      headers['CF-Access-Client-Secret'] = cfAccessClientSecret;
+    }
     if (extra.fault && controlToken) {
       headers['x-sandbox-fault'] = extra.fault;
       headers['x-sandbox-token'] = controlToken;
     } else if (extra.withSandboxToken && controlToken) {
       headers['x-sandbox-token'] = controlToken;
+    } else if (extra.anonymous !== true && extra.unauthenticated !== true) {
+      if (controlToken) headers['x-sandbox-control-token'] = controlToken;
+      else if (paytestKey) headers['x-paytest-key'] = paytestKey;
     }
     if (extra.headers) {
       for (const [k, v] of Object.entries(extra.headers)) {
@@ -508,8 +520,12 @@ export function createHttpClient(defaultOrigin, opts = {}) {
 export function createControlClient(config, run) {
   const playOrigin = validateSandboxOrigin(config.play, 'control playOrigin', { allowLocalhost: config.allowLocalhost });
   const token = config.controlToken || '';
+  const accessHeaders = config.cfAccessClientId && config.cfAccessClientSecret
+    ? { 'CF-Access-Client-Id': config.cfAccessClientId, 'CF-Access-Client-Secret': config.cfAccessClientSecret }
+    : {};
 
   const authHeaders = (extra = {}) => ({
+    ...accessHeaders,
     ...(token ? { authorization: `Bearer ${token}`, 'x-sandbox-token': token } : {}),
     origin: playOrigin,
     ...extra,
@@ -547,12 +563,16 @@ export function createControlClient(config, run) {
     origin: playOrigin,
     hasToken: () => Boolean(token),
     faultHeaders(vendor, scenario) {
-      return token
-        ? { 'x-sandbox-fault': `${vendor}:${scenario}`, 'x-sandbox-token': token }
-        : {};
+      return {
+        ...accessHeaders,
+        ...(token ? { 'x-sandbox-fault': `${vendor}:${scenario}`, 'x-sandbox-token': token } : {}),
+      };
     },
     sandboxTokenHeaders() {
-      return token ? { 'x-sandbox-token': token } : {};
+      return {
+        ...accessHeaders,
+        ...(token ? { 'x-sandbox-token': token } : {}),
+      };
     },
     health: () => call('GET', '/__sandbox/health'),
     getInbox: (channel, query = {}) => {
@@ -902,7 +922,11 @@ export function createCleanupLedger(run) {
           residuals.apiSessionsStillActive.push({ email: acct.email, userId: me.json.user.id });
         }
       }
-      const probeClient = createHttpClient(config.play, { allowLocalhost: config.allowLocalhost });
+      const probeClient = createHttpClient(config.play, {
+        allowLocalhost: config.allowLocalhost,
+        controlToken: config.controlToken,
+        paytestKey: config.paytestKey,
+      });
       for (const proj of state.projects) {
         if (!proj.slug) continue;
         const g = await probeClient.get(`/api/games/${encodeURIComponent(proj.slug)}`).catch(() => null);

@@ -213,6 +213,28 @@ export async function takeSandboxFault(env: SandboxStoreEnv, vendor: string): Pr
   return spec.scenario;
 }
 
+export async function hasActiveSandboxFault(env: SandboxStoreEnv, vendor: string): Promise<boolean> {
+  const v = vendor.trim().toLowerCase();
+  if (getRequestFault(v)) return true;
+  const nowMs = Date.now();
+  if (env?.DB) {
+    const row = await env.DB.prepare('SELECT value FROM settings WHERE key = ?')
+      .bind(D1_FAULT_PREFIX + v).first<{ value: string }>().catch(() => null);
+    if (!row?.value) return false;
+    try {
+      const spec = JSON.parse(row.value) as SandboxFaultSpec;
+      return !!spec?.scenario && !isFaultExpired(spec, nowMs);
+    } catch { return false; }
+  }
+  if (!env?.OAUTH_KV) return false;
+  const raw = await env.OAUTH_KV.get(KV_FAULT_PREFIX + v).catch(() => null);
+  if (!raw) return false;
+  try {
+    const spec = JSON.parse(raw) as SandboxFaultSpec;
+    return !!spec?.scenario && !isFaultExpired(spec, nowMs);
+  } catch { return false; }
+}
+
 export async function setSandboxFault(
   env: SandboxStoreEnv,
   input: { vendor: string; scenario: string; ttl_s?: number; remaining?: number | null },

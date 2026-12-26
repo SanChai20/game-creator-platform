@@ -43,6 +43,8 @@ export function assertConnectSandboxHealth(body) {
     `expected payment_model="stripe_connect_direct", got ${JSON.stringify(body.payment_model)}`,
   );
   assert.equal(body.send_email_bound, false, 'send_email must NOT be bound in sandbox');
+  if ('ai_bound' in body) assert.equal(body.ai_bound, false, 'AI must NOT be bound in sandbox');
+  if ('browser_bound' in body) assert.equal(body.browser_bound, false, 'BROWSER must NOT be bound in sandbox');
   assert.equal(body.cf_api_token_set, false, 'CF_API_TOKEN must NOT be set in sandbox');
   assert.notEqual(body.tiers?.stripe, 'live', 'Stripe tier must never be live in sandbox');
   for (const forbidden of REMOVED_LEGACY_TIER_KEYS) {
@@ -112,7 +114,7 @@ export async function runCommercePayoutsSuite(shared) {
 
   // 1. Control health check & Stripe Connect + USD sandbox precondition assertions
   await check('Sandbox /__sandbox/health verifies sandbox stage, USD currency, stripe_connect_direct, and zero legacy keys', async () => {
-    const unauth = await createHttpClient(config.play, { allowLocalhost: config.allowLocalhost }).get('/__sandbox/health');
+    const unauth = await createHttpClient(config.play, { allowLocalhost: config.allowLocalhost }).get('/__sandbox/health', { anonymous: true });
     assert.ok([401, 403].includes(unauth.status), `unauthenticated /__sandbox/health must be 401/403, got ${unauth.status}`);
 
     if (!control.hasToken()) {
@@ -594,6 +596,7 @@ export async function runCommercePayoutsSuite(shared) {
     const unauth = await createHttpClient(config.play, { allowLocalhost: config.allowLocalhost }).post(
       '/__sandbox/cron',
       { cron: CRON_LANES.money },
+      { anonymous: true },
     );
     assert.ok([401, 403].includes(unauth.status), `unauthenticated /__sandbox/cron must return 401/403, got ${unauth.status}`);
 

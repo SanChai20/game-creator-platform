@@ -272,6 +272,8 @@ export async function handleSandboxRoute(
         },
       },
       send_email_bound: !!env.EMAIL,
+      ai_bound: !!env.AI,
+      browser_bound: !!env.BROWSER,
       cf_api_token_set: !!env.CF_API_TOKEN,
       problems: sandboxConfigProblems(env),
     });

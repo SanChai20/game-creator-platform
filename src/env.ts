@@ -68,6 +68,16 @@ export interface Env {
   PAYTEST_KEY?: string;
   /** Sandbox-only pool of pre-onboarded Stripe Connect Express test accounts (acct_...). */
   PAYTEST_ACCOUNTS?: string;
+  /** Optional Cloudflare Access team domain (e.g. `team.cloudflareaccess.com`) for Sandbox admin-only JWT verification. */
+  CF_ACCESS_TEAM_DOMAIN?: string;
+  /** Optional Cloudflare Access Application Audience (AUD) tag(s), comma-separated for multi-host Sandbox apps. */
+  CF_ACCESS_AUD?: string;
+  /** Optional exact admin email allowlist (comma-separated) for Cloudflare Access JWT verification on Sandbox. */
+  SANDBOX_ADMIN_EMAILS?: string;
+  /** Optional legacy alias for admin email allowlist. */
+  ADMIN_EMAILS?: string;
+  /** Optional Cloudflare Access Service Token Client ID (`common_name` claim in service-token JWTs). */
+  CF_ACCESS_SERVICE_CLIENT_ID?: string;
 }
 
 export interface User {

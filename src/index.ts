@@ -1246,6 +1246,9 @@ export class GameOutbound extends WorkerEntrypoint<Env, OutboundParams> {
       r.headers.set('x-gcp-env', String(p.env || ''));
       return handler.fetch(r, this.env, this.ctx);
     }
+    if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+      return blocked(request.url, 'External outbound fetches from game server code are disabled in sandbox.');
+    }
     const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
     let curUrl = request.url;
     let method = request.method;
@@ -1302,7 +1305,12 @@ export async function dispatchScheduledCron(cron: string, env: Env): Promise<voi
       // * * * * * — fast 1-minute lane (sequential/lightweight)
       await job('playing', () => refreshCatalog(env, false));
       await job('pipeline reconcile', () => reconcilePipelineJobs(env, env.PUBLIC_ORIGIN || 'https://hearthcade.com'));
-      await job('jam translations', () => jamTranslateDue(env.DB, (system: string, data: string, check: (text: string) => unknown) => writeChecked(env, 'event_translate', system, data, check)));
+      await job('jam translations', async () => {
+        if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox' && !(await (await import('./sandbox/faults')).hasActiveSandboxFault(env, 'ai'))) {
+          return { skipped: 'sandbox_zero_billing' };
+        }
+        return jamTranslateDue(env.DB, (system: string, data: string, check: (text: string) => unknown) => writeChecked(env, 'event_translate', system, data, check));
+      });
       break;
     }
     case CRON_MONEY: {
@@ -1346,7 +1354,12 @@ export async function dispatchScheduledCron(cron: string, env: Env): Promise<voi
         if (errs.length) throw new Error(errs.join('; '));
       });
       await job('copyright restores', () => restoreDue(env));
-      await job('ai triage', () => runAiTriageQueues(env));
+      await job('ai triage', async () => {
+        if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox' && !(await (await import('./sandbox/faults')).hasActiveSandboxFault(env, 'ai'))) {
+          return { skipped: 'sandbox_zero_billing' };
+        }
+        return runAiTriageQueues(env);
+      });
       // what waits for an admin and has no email of its own: each new item announced once (src/admin-inbox.ts)
       await job('admin queues', () => { const base = env.PUBLIC_ORIGIN || 'https://hearthcade.com'; return announceQueues(env, notifyAdmins, env.ADMIN_ORIGIN || resolveSiteOrigins({ ...env, PUBLIC_ORIGIN: base }, new URL(base)).admin); });
       break;
@@ -1509,10 +1522,13 @@ const handler = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
       const url = new URL(request.url);
-      const [{ parseSandboxRequestContext, runWithSandboxContext }, { handleSandboxRoute }] = await Promise.all([
+      const [{ enforceSandboxEntryGate }, { parseSandboxRequestContext, runWithSandboxContext }, { handleSandboxRoute }] = await Promise.all([
+        import('./sandbox/access'),
         import('./sandbox/faults'),
         import('./sandbox/control'),
       ]);
+      const gated = await enforceSandboxEntryGate(request, env);
+      if (gated) return withSandboxNoindex(gated);
       const sbxCtx = parseSandboxRequestContext(request, env);
       const res = await runWithSandboxContext(sbxCtx, async () => {
         const ctrl = await handleSandboxRoute(request, env, ctx, {

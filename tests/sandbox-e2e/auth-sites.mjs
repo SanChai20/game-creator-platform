@@ -125,9 +125,13 @@ export async function runAuthSitesSuite(shared) {
     }).post('/api/auth/login/verify', { challenge: login.challenge, code: login.code }, { withSandboxToken: true });
     assert.equal(replayRes.status, 401, `replayed OTP code should return 401, got ${replayRes.status}`);
 
-    // Negative: explicit rate-limit cooldown check (omit X-Sandbox-Token and enforce real D1 rate limit)
+    // Negative: explicit rate-limit cooldown check (pass entry gate with x-sandbox-rate-limit: enforce so D1 rate limit still fires)
     const rlEmail = run.email('rl_probe', 'sandbox-e2e.invalid');
-    const rlClient = createHttpClient(config.play, { allowLocalhost: config.allowLocalhost });
+    const rlClient = createHttpClient(config.play, {
+      allowLocalhost: config.allowLocalhost,
+      controlToken: config.controlToken,
+      paytestKey: config.paytestKey,
+    });
     const rlHeaders = { 'x-sandbox-rate-limit': 'enforce' };
     const first = await rlClient.post('/api/auth/login', { email: rlEmail }, { headers: rlHeaders });
     assert.equal(first.status, 200, `first login probe should succeed (got ${first.status}): ${first.text.slice(0, 200)}`);

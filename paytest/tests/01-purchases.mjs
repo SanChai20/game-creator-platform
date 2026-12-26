@@ -105,7 +105,7 @@ check(S, 'A6 an unpaid session grants nothing', w6.status === 200 && !(await pur
 const b7 = await user('buyer'), x7 = await buy(b7, G.B);
 await pay(x7.order, 'pm_card_visa', { amount: 150 });
 const p7 = await waitFor(() => purchaseOf(x7.order.id), 20000, 1000);
-const m7 = (await mail()).some((x) => /another amount/i.test(x.subject) && x.text.includes(p7?.id || '___'));
+const m7 = Boolean(await waitFor(async () => (await mail()).some((x) => /another amount/i.test(x.subject) && x.text.includes(p7?.id || '___')), 15000, 1000));
 check(S, 'A7 paid at another amount than the order: the buyer gets the game and an admin alert is sent',
   p7 && p7.status === 'paid' && p7.price_cents === 150 && m7,
   p7 && { id: p7.id, price: p7.price_cents, net: p7.net_cents, alerted: m7 });
@@ -122,7 +122,7 @@ check(S, 'A8 Adaptive Pricing: recorded in USD at the order amount; what the buy
 const b9 = await user('buyer'), x9 = await buy(b9, G.B);
 await pay(x9.order, 'pm_card_visa', { amount: 250, currency: 'gbp' });
 const p9 = await waitFor(() => purchaseOf(x9.order.id), 20000, 1000);
-const m9 = (await mail()).some((x) => /another currency than USD/i.test(x.subject) && x.text.includes(p9?.id || '___'));
+const m9 = Boolean(await waitFor(async () => (await mail()).some((x) => /another currency than USD/i.test(x.subject) && x.text.includes(p9?.id || '___')), 15000, 1000));
 check(S, 'A9 a session settled in GBP is recorded with currency gbp and alerts an admin',
   p9 && p9.currency === 'gbp' && m9,
   p9 && { currency: p9.currency, price: p9.price_cents, alerted: m9 });

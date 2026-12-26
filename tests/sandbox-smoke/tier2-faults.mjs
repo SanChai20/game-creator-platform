@@ -134,17 +134,30 @@ export async function runTier2Faults({ config, http, control, quiet = false }) {
   });
 
   await r.check('control auth gate: unauthenticated /__sandbox/inbox/email rejected (401/403)', async () => {
-    const res = await http.get(`${playOrigin}/__sandbox/inbox/email`, { noRetry: true });
+    const res = await http.get(`${playOrigin}/__sandbox/inbox/email`, { noRetry: true, unauthenticated: true });
     assert.ok(res.status === 401 || res.status === 403, `unauthenticated /__sandbox/inbox/email expected 401/403, got ${res.status}`);
   });
 
   await r.check('X-Sandbox-Fault without valid X-Sandbox-Token is ignored (fail-closed)', async () => {
+    if (config.paytestKey) {
+      const res = await http.get(`${playOrigin}/download/desktop/info.json`, {
+        anonymous: true,
+        noRetry: true,
+        headers: { 'x-paytest-key': config.paytestKey, 'x-sandbox-fault': 'desktop:500' },
+      });
+      assert.equal(res.status, 200, `desktop info.json expected 200, got ${res.status}`);
+      assert.equal(res.json?.available, true, 'unsigned X-Sandbox-Fault header must NOT trigger fault injection');
+      return;
+    }
     const res = await http.get(`${playOrigin}/download/desktop/info.json`, {
+      anonymous: true,
       noRetry: true,
       headers: { 'x-sandbox-fault': 'desktop:500' },
     });
-    assert.equal(res.status, 200, `desktop info.json expected 200, got ${res.status}`);
-    assert.equal(res.json?.available, true, 'unsigned X-Sandbox-Fault header must NOT trigger fault injection');
+    assert.ok(
+      res.status === 403 || (res.status === 200 && res.json?.available === true),
+      `unsigned X-Sandbox-Fault expected 403 gate block or ignored 200, got ${res.status}`,
+    );
   });
 
   if (!control.hasToken) {
@@ -324,9 +337,14 @@ export async function runTier2Faults({ config, http, control, quiet = false }) {
     });
 
     // 5. TURN ICE adapter (happy + full error matrix verifying STUN-only fallback!)
+    let voiceDisabledInSandbox = false;
     await r.check('TURN ICE adapter: happy GET /api/social/party/ice returns STUN + mock TURN server', async () => {
       if (!playSession) return { skip: true, reason: 'Play session unavailable' };
       const res = await playSession.get('/api/social/party/ice', { noRetry: true, headers: control.sandboxTokenHeaders() });
+      if (res.status === 403 && /voice|party/i.test(String(res.json?.code || res.text))) {
+        voiceDisabledInSandbox = true;
+        return { skip: true, reason: 'party_voice_enabled=false (zero-billing sandbox default)' };
+      }
       assert.equal(res.status, 200, `GET /api/social/party/ice expected 200, got ${res.status}: ${res.text.slice(0, 200)}`);
       const servers = res.json?.iceServers;
       assert.ok(Array.isArray(servers) && servers.length >= 2, `expected STUN + mock TURN iceServers (>=2), got ${JSON.stringify(servers)}`);
@@ -337,6 +355,7 @@ export async function runTier2Faults({ config, http, control, quiet = false }) {
 
     await r.check(`TURN ICE adapter: full error matrix (${TIER2_FAULT_MATRIX.turn.errors.join(', ')}) degrades gracefully to STUN-only`, async () => {
       if (!playSession) return { skip: true, reason: 'Play session unavailable' };
+      if (voiceDisabledInSandbox) return { skip: true, reason: 'party_voice_enabled=false (zero-billing sandbox default)' };
       for (const scenario of TIER2_FAULT_MATRIX.turn.errors) {
         const res = await playSession.get('/api/social/party/ice', {
           noRetry: true,

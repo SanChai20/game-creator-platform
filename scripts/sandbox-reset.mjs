@@ -35,10 +35,14 @@ if (!controlToken || controlToken.length < 16) {
   process.exit(2);
 }
 
+const cfAccessHeaders = process.env.CF_ACCESS_CLIENT_ID && process.env.CF_ACCESS_CLIENT_SECRET
+  ? { 'CF-Access-Client-Id': process.env.CF_ACCESS_CLIENT_ID, 'CF-Access-Client-Secret': process.env.CF_ACCESS_CLIENT_SECRET }
+  : {};
+
 const qs = prefix ? `?prefix=${encodeURIComponent(prefix)}` : '';
 const delRes = await fetch(`${playOrigin}/__sandbox/state${qs}`, {
   method: 'DELETE',
-  headers: { authorization: `Bearer ${controlToken}`, 'content-type': 'application/json' },
+  headers: { ...cfAccessHeaders, authorization: `Bearer ${controlToken}`, 'content-type': 'application/json' },
   body: JSON.stringify({ ...(prefix ? { prefix } : {}), clear_inboxes: true, clear_faults: true }),
 });
 const delJson = await delRes.json().catch(() => null);
@@ -49,7 +53,7 @@ if (!delRes.ok || !delJson?.ok) {
 console.log('[OK] Reset result:', JSON.stringify(delJson));
 
 const verifyRes = await fetch(`${playOrigin}/__sandbox/state${qs}`, {
-  headers: { authorization: `Bearer ${controlToken}` },
+  headers: { ...cfAccessHeaders, authorization: `Bearer ${controlToken}` },
 });
 const verifyJson = await verifyRes.json().catch(() => null);
 console.log('[OK] Post-reset state:', JSON.stringify(verifyJson));
