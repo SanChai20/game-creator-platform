@@ -62,7 +62,7 @@ export function breakdown(files: FileSize[], top = 8) {
 /** How to keep a game inside its storage, in the order worth trying. Shown with every refusal and by game_storage. */
 export const KEEP_SMALL = [
   'Generate it: build meshes, terrain, textures, sound effects and music from code at boot, from a seed. A generated forest costs a few kilobytes of code instead of megabytes of models.',
-  'Load it at run time: keep large or optional content (extra levels, music, high-resolution textures, cutscenes, big models) on a host you control and fetch it while the game runs. The game page may fetch from any HTTPS host that sends CORS headers; there is no allow-list to ask for. game_storage {project} explains how.',
+  'Load it at run time: keep large or optional content (extra levels, music, high-resolution textures, cutscenes, big models) on a host you control and fetch it while the game runs. Declare each public HTTPS/WSS origin in gcp.json under "network": { "connect": ["https://assets.example.com"] } so the game page Content-Security-Policy allows it and reviewers see it. game_storage {project} explains how.',
   'Compress what ships: glTF with Draco or Meshopt geometry, KTX2 or WebP textures sized to how big they are drawn, AAC (.m4a) or MP3 audio at 96 kbps or less (Opus or Ogg only with an .m4a or .mp3 fallback: Safari on iPhone and iPad plays Ogg only from iOS 18.4), and no duplicate or unused files (list_files shows the largest).',
   'Use what the platform already hosts: Three.js and the @gcp/ modules come from the import map and do not count against the game\'s storage.',
 ];
@@ -72,7 +72,7 @@ export const storageHint = (requestsOpen: boolean) =>
 
 /** The run-time loading notes an agent needs before moving assets out of the bundle. */
 export const RUNTIME_LOADING = {
-  allowed: 'The game page has no Content-Security-Policy restricting connections or media: fetch(), XHR, <img>, <audio>, <video>, Three.js loaders and WebAssembly streaming may load from any HTTPS host.',
+  allowed: 'The game page enforces a Content-Security-Policy on connections, images and media. To load data, media or connect from your own server with fetch(), XHR, WebSocket, <img>, <audio>, <video>, Three.js loaders or WebAssembly streaming, declare each public HTTPS or WSS origin in gcp.json under "network": { "connect": ["https://assets.example.com"] } (up to 16 origins; private, loopback, non-HTTPS and platform origins are rejected). Declared origins are included in the game page CSP and shown in content review.',
   cors: 'The host must send Access-Control-Allow-Origin (\'*\' or the game\'s address) for fetch(), WebGL/WebGPU textures and audio decoded with Web Audio. Set crossOrigin = "anonymous" on images and loaders (THREE.TextureLoader().setCrossOrigin("anonymous")). Object storage with public CORS (R2, S3, GCS) or a CDN works; a file sharing page does not.',
   boot: 'Call GCP.ready() once the core game is playable, then stream the rest with GCP.progress(f, label) or an in-game loading state. The verification browser loads everything the game requests and fails on requests that return errors, so the host must be reliable and every URL must work at verification time.',
   cache: 'Cache downloads with the Cache Storage API or IndexedDB keyed by a versioned URL, so returning players do not download them again; use immutable, versioned file names.',

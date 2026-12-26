@@ -29,7 +29,8 @@ export function Library() {
 
   const [contPage, setContPage] = useState(1);
   const [playedList, setPlayedList] = useState<ContinueGame[] | null>(null);
-  const [contTotal, setContTotal] = useState(0);
+  const [heroList, setHeroList] = useState<ContinueGame[] | null>(null);
+  const [contTotal, setContTotal] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
 
   const [filter, setFilter] = useState<Filter>('all');
@@ -50,6 +51,7 @@ export function Library() {
 
   useEffect(() => {
     if (!data) return;
+    setHeroList(data.games);
     if (!debouncedQ) {
       setPlayedList(data.games);
       setContTotal(data.total ?? data.games.length);
@@ -73,15 +75,23 @@ export function Library() {
       if (p > maxP) { await loadContinue(maxP, false, q); return; }
       setContPage(p);
       setPlayedList(r.games);
+      if (p === 1 && !q) setHeroList(r.games);
       setContTotal(r.total ?? r.games.length);
       if (scroll) contRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     } finally { if (n === contSeq.current) setBusy(false); }
   };
 
-  const hideOnServer = useHide(() => { void loadContinue(contPage); });
+  const hideOnServer = useHide(
+    (f) => {
+      setPlayedList((l) => f(l ?? data?.games ?? []));
+      setHeroList((l) => f(l ?? data?.games ?? []));
+    },
+    async () => {
+      await loadContinue(contPage);
+    },
+  );
   const hide = (slug: string) => {
-    setPlayedList((l) => (l ? l.filter((g) => g.slug !== slug) : l));
-    setContTotal((n) => Math.max(0, n - 1));
+    setContTotal((n) => Math.max(0, (n ?? data?.total ?? data?.games.length ?? 0) - 1));
     hideOnServer(slug);
   };
 
@@ -124,12 +134,13 @@ export function Library() {
   const counts = countsSet ?? data!.counts ?? { all: 0, bought: 0, added: 0 };
   const played = playedList ?? data!.games;
   const kept = owned ?? data!.owned?.games ?? [];
-  const hasCont = (data!.total ?? data!.games.length) > 0 || played.length > 0;
+  const contCount = contTotal ?? data!.total ?? data!.games.length;
+  const hasCont = contCount > 0 || played.length > 0;
   const hasOwn = counts.all > 0;
-  const heroGames = data!.games;
+  const heroGames = heroList ?? data!.games;
   const lead = heroGames[0] ? shown(heroGames[0]) : null;
   const side = heroGames.slice(1, 3);
-  const seconds = data!.games.reduce((a, g) => a + (g.progress?.seconds || 0), 0);
+  const seconds = heroGames.reduce((a, g) => a + (g.progress?.seconds || 0), 0);
   const wishN = wish?.games.length || 0;
   const pick = (v: View) => {
     setView(v);
@@ -142,7 +153,7 @@ export function Library() {
   const chips: [View, string, number | null][] = [
     ['all', t('All', '全部'), counts.all],
     ...(counts.bought > 0 && counts.added > 0 ? [['bought', t('Bought', '已购买'), counts.bought], ['added', t('Free', '免费'), counts.added]] as [View, string, number][] : []),
-    ...(hasCont ? [['recent', t('Recently played', '最近游玩'), contTotal]] as [View, string, number][] : []),
+    ...(hasCont ? [['recent', t('Recently played', '最近游玩'), contCount]] as [View, string, number][] : []),
     ...(wishN ? [['wishlist', t('Wishlist', '愿望单'), wishN]] as [View, string, number][] : []),
   ];
 
@@ -216,7 +227,7 @@ export function Library() {
             ) : (
               <p className="hc-mute">{t('No matching games in your library.', '游戏库里没有匹配的游戏。')}</p>
             )}
-            <ListPager page={contPage} total={contTotal} perPage={CONT_PER} onPage={(p) => void loadContinue(p, true, debouncedQ)} />
+            <ListPager page={contPage} total={contCount} perPage={CONT_PER} onPage={(p) => void loadContinue(p, true, debouncedQ)} />
           </>
         ) : hasOwn ? (
           <>

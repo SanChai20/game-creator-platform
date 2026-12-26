@@ -683,7 +683,7 @@ test('push-core renders 6-language templates for jam_award_won, jam_prize_claim_
 test('MCP jam tool allows read-only & non-prize community/festival enter/withdraw, and strictly blocks official prize jams and prize/judging/payout actions', async () => {
   const { db, q, game } = world();
   const nowMs = Date.now();
-  const env = { DB: db, R2: null, ASSETS: { fetch: async () => new Response('ok') }, KV: null };
+  const env = { DB: db, SESSION_SECRET: 'test-secret', R2: null, ASSETS: { fetch: async () => new Response('ok') }, KV: null };
   const mcpCall = async (userId, name, args) => {
     const req = new Request('https://hearthcade.com/mcp', {
       method: 'POST',
@@ -717,34 +717,46 @@ test('MCP jam tool allows read-only & non-prize community/festival enter/withdra
   q(`INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_cents, created_at)
      VALUES ('p_off', ?, 'overall_1', 'overall', 'creator', 1, 1, 'license_lifetime', '{"en":"Lifetime License"}', 0, ?)`, offJam.id, nowMs);
 
-  // Read-only list & get work for all events including official prize jam
+  // Read-only list & get work for all events including official prize jam (and wrap community text as untrusted)
   const listed = await mcpCall('u_c1', 'jam', { action: 'list' });
   assert.equal(listed.isError, false);
+  assert.equal(listed.parsed.jams.untrusted, 'jams');
   const gotOff = await mcpCall('u_c1', 'jam', { action: 'get', slug: offJam.slug });
   assert.equal(gotOff.isError, false);
+  assert.equal(gotOff.parsed.jam.untrusted, 'jams');
+  assert.equal(gotOff.parsed.entries.untrusted, 'jam_entries');
   assert.equal(gotOff.parsed.official_prize_event, true);
   assert.equal(gotOff.parsed.mcp_entry_allowed, false);
   assert.equal(gotOff.parsed.prizes.length, 1);
 
-  // Community jam: MCP enter & withdraw succeed
-  const entComm = await mcpCall('u_c1', 'jam', { action: 'enter', slug: commJam.slug, project: 'mcp_g1' });
+  // Writes after reading untrusted jam content are held for confirmation, then proceed with after_untrusted
+  const mcpConfirmed = async (userId, name, args) => {
+    const held = await mcpCall(userId, name, args);
+    assert.equal(held.isError, false, held.text);
+    assert.equal(held.parsed?.done, false);
+    assert.ok(typeof held.parsed?.after_untrusted === 'string' && held.parsed.after_untrusted.length > 0);
+    return mcpCall(userId, name, { ...args, after_untrusted: held.parsed.after_untrusted });
+  };
+
+  // Community jam: MCP enter & withdraw succeed (after untrusted confirmation)
+  const entComm = await mcpConfirmed('u_c1', 'jam', { action: 'enter', slug: commJam.slug, project: 'mcp_g1' });
   assert.equal(entComm.isError, false, entComm.text);
-  const wdComm = await mcpCall('u_c1', 'jam', { action: 'withdraw', slug: commJam.slug, project: 'mcp_g1' });
+  const wdComm = await mcpConfirmed('u_c1', 'jam', { action: 'withdraw', slug: commJam.slug, project: 'mcp_g1' });
   assert.equal(wdComm.isError, false, wdComm.text);
 
-  // Non-prize official festival: MCP enter & withdraw succeed
-  const entFest = await mcpCall('u_c1', 'jam', { action: 'enter', slug: offFest.slug, project: 'mcp_g1' });
+  // Non-prize official festival: MCP enter & withdraw succeed (after untrusted confirmation)
+  const entFest = await mcpConfirmed('u_c1', 'jam', { action: 'enter', slug: offFest.slug, project: 'mcp_g1' });
   assert.equal(entFest.isError, false, entFest.text);
-  const wdFest = await mcpCall('u_c1', 'jam', { action: 'withdraw', slug: offFest.slug, project: 'mcp_g1' });
+  const wdFest = await mcpConfirmed('u_c1', 'jam', { action: 'withdraw', slug: offFest.slug, project: 'mcp_g1' });
   assert.equal(wdFest.isError, false, wdFest.text);
 
-  // Official prize jam: MCP enter & withdraw are STRICTLY BLOCKED
-  const entOff = await mcpCall('u_c1', 'jam', { action: 'enter', slug: offJam.slug, project: 'mcp_g1' });
+  // Official prize jam: MCP enter & withdraw are STRICTLY BLOCKED even after untrusted confirmation
+  const entOff = await mcpConfirmed('u_c1', 'jam', { action: 'enter', slug: offJam.slug, project: 'mcp_g1' });
   assert.equal(entOff.isError, true);
   assert.match(entOff.text, /Official prize jams cannot be entered through MCP/);
   // Even if already entered via web, MCP withdraw is blocked
   await submit(db, await bySlug(db, offJam.slug), 'u_c1', await P(db, 'mcp_g1'), nowMs + 2000);
-  const wdOff = await mcpCall('u_c1', 'jam', { action: 'withdraw', slug: offJam.slug, project: 'mcp_g1' });
+  const wdOff = await mcpConfirmed('u_c1', 'jam', { action: 'withdraw', slug: offJam.slug, project: 'mcp_g1' });
   assert.equal(wdOff.isError, true);
   assert.match(wdOff.text, /Official prize jam entries cannot be withdrawn through MCP/);
 

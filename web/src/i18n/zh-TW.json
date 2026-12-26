@@ -7411,5 +7411,15 @@
   "Ranking batches saved": "已儲存排序批次",
   "Rubric scores ({n})": "維度評分（{n}）",
   "Batch rankings ({n})": "批次排序（{n}）",
-  "No eligible entries to score yet.": "目前沒有可評分的參賽作品。"
+  "No eligible entries to score yet.": "目前沒有可評分的參賽作品。",
+  "How HearthCade events work": "HearthCade 活動如何進行",
+  "Game jams": "遊戲創作節",
+  "Build a playable browser game around a shared theme in a few days. Every entry runs directly in the browser with no download, so players can try games and vote in one click.": "在幾天內圍繞共同主題製作可玩的網頁遊戲。所有參賽作品無需下載即可在瀏覽器中直接試玩，玩家一鍵即可體驗與投票。",
+  "Store festivals": "商店遊戲節",
+  "Curated showcases highlighting indie web games by genre, mood or engine. Discover new browser games on phone or desktop and follow creators as they ship.": "按類型、氛圍或引擎精選獨立網頁遊戲的主題展映。在手機或電腦上即點即玩新遊戲，並關注創作者的新作動態。",
+  "Upcoming events will appear here as soon as they open. In the meantime, explore live games in the store or start building your own.": "新活動一經開啟就會顯示在這裡。在此之前，歡迎先去商店逛逛已上線的遊戲，或者開始創作你自己的作品。",
+  "Cancel \"{title}\"?": "取消活動「{title}」嗎？",
+  "This cannot be undone. Entries and voting stop, and the event cannot be restored.": "此操作無法復原。參賽作品和投票都將停止，且活動無法恢復。",
+  "Type the event name ({title}) to confirm": "輸入活動名稱（{title}）以確認",
+  "Smallest cash prize": "單筆現金獎金下限"
 }

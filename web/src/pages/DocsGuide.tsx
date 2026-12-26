@@ -5,6 +5,7 @@ import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { getLang, Link, t } from '../lib';
 import { Code, Notice, Table } from '../ui';
 import { Skeleton, SkT, SkText } from '../ui/skeleton';
+import { safeDecodeHash } from '../ux-helpers';
 
 /** The guides the docs link to by name, and the CLI's GitHub Actions template. */
 export const GUIDE_TEMPLATE = 'github-action';
@@ -180,7 +181,8 @@ export function DocsGuide({ name }: { name: string }) {
   // once the text is on the page, go to the section the link named
   useEffect(() => {
     if (text == null) return;
-    const id = decodeURIComponent(location.hash.slice(1)), go = () => document.getElementById(id)?.scrollIntoView();
+    const id = safeDecodeHash(location.hash);
+    const go = () => document.getElementById(id)?.scrollIntoView();
     if (!id) return;
     go();
     // pictures above the section load after it and push it down: follow it for a moment, unless the reader scrolls

@@ -661,7 +661,7 @@ export function Game({ slug }: { slug: string }) {
                   </Button>
                 )}
                 {live && locked && canTry && !url && needsEmail && (
-                  <p className="mute small">{t('Free trials need a confirmed email. We will email you a code when you start.', '免费试玩需要先确认邮箱，开始时我们会给你发送验证码。')}</p>
+                  <p className="buy-note">{t('Free trials need a confirmed email. We will email you a code when you start.', '免费试玩需要先确认邮箱，开始时我们会给你发送验证码。')}</p>
                 )}
 
                 {live && (() => {
@@ -691,7 +691,7 @@ export function Game({ slug }: { slug: string }) {
                   );
                 })()}
                 {!locked && cont && !url && (
-                  <button type="button" onClick={() => toStage(false)} style={{ fontSize: 13.5, opacity: 0.82, textDecoration: 'underline', justifySelf: 'start' }}>
+                  <button type="button" onClick={() => toStage(false)} style={{ fontSize: 13.5, textDecoration: 'underline', justifySelf: 'start' }}>
                     {t('Start from the title screen', '从标题画面开始')}
                   </button>
                 )}

@@ -15,6 +15,7 @@ import { AppError, type Env, type User } from './env';
 import { rateLimit, requireUser, type AppVariables } from './auth';
 import { getSettings } from './settings';
 import { licenseOf } from './license';
+import type {} from './sandbox/stage';
 
 type App = { Bindings: Env; Variables: AppVariables };
 export const assistantApi = new Hono<App>();
@@ -80,6 +81,10 @@ assistantApi.all('/*', async (c) => {
     'x-hc-daily-limit': String(daily),
     cookie: c.req.header('cookie') || '',
   });
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox' && method === 'POST' && m[1].endsWith('/messages')) {
+    const aiFault = await (await import('./sandbox/faults')).takeSandboxFault(c.env, 'ai');
+    if (aiFault) headers.set('x-hc-sbx-ai-fault', aiFault);
+  }
   const res = await c.env.ASSISTANT.fetch(new Request('https://assistant.internal/' + m[1], { method, headers, body: method === 'POST' ? await c.req.text() : undefined }));
   const out = new Headers({ 'content-type': res.headers.get('content-type') || 'application/json', 'cache-control': 'no-store', 'x-robots-tag': 'noindex' });
   if (out.get('content-type')!.startsWith('text/event-stream')) out.set('x-accel-buffering', 'no');

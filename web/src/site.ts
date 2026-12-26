@@ -17,8 +17,8 @@ function defaultSite(): Site {
   }
   if (typeof location !== 'undefined') {
     const h = location.hostname.toLowerCase();
-    if (h.startsWith('creator.')) return 'creator';
-    if (h.startsWith('admin.')) return 'admin';
+    if (h.startsWith('creator.') || h.startsWith('creator-sandbox.')) return 'creator';
+    if (h.startsWith('admin.') || h.startsWith('admin-sandbox.')) return 'admin';
   }
   return 'play';
 }
@@ -26,9 +26,19 @@ function defaultSite(): Site {
 function defaultOrigins(): RuntimeSites {
   if (typeof location === 'undefined') return { play: '', creator: '', admin: '', split: false };
   const h = location.hostname.toLowerCase();
-  const base = h.replace(/^(?:creator|admin|www)\./, '');
   const port = location.port ? `:${location.port}` : '';
   const proto = location.protocol;
+  const sbx = h.match(/^(?:(?:creator|admin)-)?sandbox\.(.+)$/);
+  if (sbx) {
+    const apex = sbx[1];
+    return {
+      play: `${proto}//sandbox.${apex}${port}`,
+      creator: `${proto}//creator-sandbox.${apex}${port}`,
+      ...(activeSite === 'admin' ? { admin: `${proto}//admin-sandbox.${apex}${port}` } : {}),
+      split: true,
+    };
+  }
+  const base = h.replace(/^(?:creator|admin|www)\./, '');
   if (base === 'localhost' || (base.includes('.') && !/^\d+(\.\d+){3}$/.test(base))) {
     return {
       play: `${proto}//${base}${port}`,
@@ -62,12 +72,23 @@ export function setRuntimeSites(site?: Site, next?: RuntimeSites) {
   }
 }
 
-/** Cookie attributes so language and theme preferences carry across *.hearthcade.com. */
+/** Cookie attributes so language and theme preferences carry across *.hearthcade.com (prod only; sandbox & admin stay host-only). */
 export function sharedCookieAttr(): string {
   if (typeof location === 'undefined') return 'path=/; samesite=lax';
-  const h = location.hostname.toLowerCase().replace(/^(?:creator|admin|www)\./, '');
+  const host = location.hostname.toLowerCase();
   const secure = location.protocol === 'https:' ? '; secure' : '';
+  if (/^(?:(?:creator|admin)-)?sandbox\./.test(host) || host.startsWith('admin.')) {
+    return `path=/; samesite=lax${secure}`;
+  }
+  const h = host.replace(/^(?:creator|www)\./, '');
   if (h && h.includes('.') && !/^\d+(\.\d+){3}$/.test(h) && !h.endsWith('.localhost')) {
+    if (origins.split && origins.play && origins.creator) {
+      try {
+        const ph = new URL(origins.play).hostname.toLowerCase().replace(/^www\./, '');
+        const ch = new URL(origins.creator).hostname.toLowerCase();
+        if (ch !== ph && !ch.endsWith('.' + ph)) return `path=/; samesite=lax${secure}`;
+      } catch { /* fall through */ }
+    }
     return `path=/; domain=.${h}; samesite=lax${secure}`;
   }
   return `path=/; samesite=lax${secure}`;

@@ -987,17 +987,24 @@ export async function auditJamCommunityVotes(env: Env, jamId: string, at = now()
   const allVoterList = [...voterIds];
   const allRelevantUsers = [...new Set([...allVoterList, ...allTeamUserIds])];
 
+  const jamStart = Number(jam.starts_at || 0);
+  const jamClose = Number((jam.kind === 'jam' ? (jam.voting_ends_at ?? jam.ends_at) : jam.ends_at) || 0);
+
   // Chunked loads for PlayClock + Telemetry on jam entries
   const entryPlays = await queryInChunks<{
     project_id: string;
     user_id: string;
+    kind: string | null;
+    user_status: string | null;
     started_at: number;
     seen_at: number | null;
     gap_ms: number;
     seconds: number;
     counted: number;
   }>(env.DB, projectIds, (ph, chunk) => ({
-    sql: `SELECT project_id, user_id, started_at, seen_at, gap_ms, seconds, counted FROM plays WHERE env = 'live' AND project_id IN (${ph})`,
+    sql: `SELECT pl.project_id, pl.user_id, pl.kind, u.status AS user_status, pl.started_at, pl.seen_at, pl.gap_ms, pl.seconds, pl.counted
+          FROM plays pl LEFT JOIN users u ON u.id = pl.user_id
+          WHERE pl.env = 'live' AND pl.project_id IN (${ph})`,
     args: chunk,
   }));
 
@@ -1009,6 +1016,16 @@ export async function auditJamCommunityVotes(env: Env, jamId: string, at = now()
     const arr = playsByPair.get(pairKey) || [];
     arr.push(pl);
     playsByPair.set(pairKey, arr);
+
+    // Telemetry playtime rankings only count active non-team player sessions inside the jam window (JAM-2).
+    const team = teamByProject.get(pl.project_id);
+    const inWindow = pl.started_at >= jamStart && (!jamClose || pl.started_at <= jamClose);
+    const isExternalActivePlayer =
+      !!pl.user_id &&
+      pl.user_status === 'active' &&
+      pl.kind === 'player' &&
+      !team?.has(pl.user_id);
+    if (!inWindow || !isExternalActivePlayer) continue;
 
     let byUser = playsByEntryUser.get(pl.project_id);
     if (!byUser) {
@@ -1775,6 +1792,7 @@ export async function freezeJamResults(env: Env, jamId: string, opts: FreezeOpti
   interface ComputedEntry extends CommunityAuditEntry {
     jury_score: number | null;
     untrimmed_jury_mean: number | null;
+    jury_criteria: Record<string, number>;
     final_score: number | null;
     final_criteria: Record<string, number>;
     track_ranks: Record<string, number>;
@@ -1794,12 +1812,15 @@ export async function freezeJamResults(env: Env, jamId: string, opts: FreezeOpti
     } else {
       finalScore = e.community_bayes;
     }
-    const finalCriteria =
-      jam.judging_mode === 'jury' && j && Object.keys(j.criteria_scores).length ? j.criteria_scores : e.criteria_scores;
+    // In official jury mode, per-criterion scores must come strictly from jury rubric scores — never silently falling
+    // back to community vote scores when rankings-only Plackett-Luce was used (JAM-1).
+    const juryCriteria = j?.criteria_scores ?? {};
+    const finalCriteria = jam.judging_mode === 'jury' ? juryCriteria : e.criteria_scores;
     return {
       ...e,
       jury_score: j?.jury_score ?? null,
       untrimmed_jury_mean: j?.untrimmed_jury_mean ?? null,
+      jury_criteria: juryCriteria,
       final_score: finalScore,
       final_criteria: finalCriteria,
       track_ranks: {},
@@ -1931,9 +1952,16 @@ export async function freezeJamResults(env: Env, jamId: string, opts: FreezeOpti
   for (const prize of prizes) {
     if (prize.recipient_role === 'creator') {
       const trackKey = prize.track || 'overall';
-      // Cash prizes strictly require overall/jury track, never pure community track
+      // Cash prizes strictly require overall/jury track, never pure community track; criterion:* cash prizes require
+      // official jury rubric scores for that criterion (JAM-1).
       if (prize.kind === 'cash' && (trackKey === 'community' || trackKey === 'players_choice')) {
         throw new AppError(409, 'Cash prizes cannot be attached to community voting tracks.', 'cash_requires_jury');
+      }
+      if (prize.kind === 'cash' && trackKey.startsWith('criterion:')) {
+        const critName = trackKey.slice('criterion:'.length);
+        if (!computed.some((e) => e.jury_criteria[critName] != null)) {
+          throw new AppError(409, 'Cash prizes cannot be attached to community voting tracks.', 'cash_requires_jury');
+        }
       }
       const matches = computed
         .filter((e) => {

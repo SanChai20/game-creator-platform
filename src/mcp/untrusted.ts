@@ -67,7 +67,7 @@ export const SENSITIVE_TOOLS = new Set([
   'delete_project', 'unpublish', 'publish', 'rollback', 'update_project',
   'upload_files', 'delete_files', 'create_upload_url', 'deploy_preview', 'checkout_version', 'create_project',
   'coupons', 'bundles', 'community', 'devlog', 'game_data', 'collaborators', 'branches', 'playtest', 'jam',
-  'change_requests', 'build_skill', 'game_metadata', 'compatibility', 'game_room', 'preview_bots',
+  'change_requests', 'build_skill', 'game_metadata', 'compatibility', 'game_room', 'preview_bots', 'buyer_messages',
 ]);
 export const READ_WINDOW_MS = 60 * 60 * 1000;
 
@@ -91,7 +91,7 @@ export async function caution(env: Env, grant: string | null | undefined, userId
 // agent into a call cannot also make it go through without the agent seeing the caution first.
 export const ACK_ARG = 'after_untrusted';
 // actions of the sensitive tools that only read, and sensitive tools whose omitted action defaults to a read
-const READ_ACTIONS = new Set(['summary', 'list', 'get', 'leaderboard', 'reviews', 'threads', 'thread', 'invitations', 'results', 'status', 'check', 'inspect', 'options']);
+const READ_ACTIONS = new Set(['summary', 'list', 'get', 'read', 'leaderboard', 'reviews', 'threads', 'thread', 'invitations', 'results', 'status', 'check', 'inspect', 'options']);
 const NO_ACTION_WRITES = new Set([
   'delete_project', 'unpublish', 'publish', 'rollback', 'update_project',
   'upload_files', 'delete_files', 'create_upload_url', 'deploy_preview', 'checkout_version', 'create_project',

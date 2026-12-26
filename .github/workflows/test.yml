@@ -26,6 +26,13 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run typecheck
+      - run: npm run sandbox:verify-dce
+      - name: Wrangler dry-run validate prod and sandbox configs
+        run: |
+          node node_modules/wrangler/bin/wrangler.js deploy --dry-run --config wrangler.jsonc
+          node node_modules/wrangler/bin/wrangler.js deploy --dry-run --config wrangler.sandbox.jsonc
+          node node_modules/wrangler/bin/wrangler.js deploy --dry-run --config assistant/wrangler.jsonc
+          node node_modules/wrangler/bin/wrangler.js deploy --dry-run --config assistant/wrangler.sandbox.jsonc
   unit:
     strategy:
       fail-fast: false

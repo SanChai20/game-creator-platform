@@ -13,6 +13,7 @@ import type { StripeDispute } from './earnings';
 import type { SellerStatus } from './sellers';
 import { recordAlert } from './admin-inbox';
 import { OPERATOR } from './contracts/game';
+import type {} from './sandbox/stage';
 
 export interface Mail { to: string; subject: string; text: string; html: string; replyTo?: string; headers?: Record<string, string> }
 export type MailPriority = 'auth' | 'security' | 'txn' | 'admin' | 'bulk';
@@ -73,6 +74,7 @@ const SUPPRESSED_TTL_S = 30 * 86400;
 const BAD_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 function isBlockedAddress(to: string): boolean {
   if (!to || to.length > 254 || !BAD_EMAIL_RE.test(to)) return true;
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') return false;
   const domain = to.slice(to.lastIndexOf('@') + 1).toLowerCase();
   return domain === 'invalid' || domain.endsWith('.invalid')
     || domain === 'example' || domain.endsWith('.example')
@@ -186,6 +188,10 @@ async function sendDirect(env: Env, m: Mail, brand: string): Promise<void> {
     console.log(`[dev mail] to ${m.to}: ${m.subject}`);
     return;
   }
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    await (await import('./sandbox/mocks')).mockSandboxSendEmail(env, m, brand);
+    return;
+  }
   const host = new URL(originOf(env)).hostname.replace(/^www\./, '');
   await env.EMAIL!.send({
     from: { email: `notifications@${host}`, name: brand },
@@ -205,7 +211,8 @@ export async function sendMail(env: Env, input: Mail, opts?: { priority?: MailPr
   const canon = canonicalEmailKey(to);
   const t = now();
   if (await isSuppressed(env, canon, t)) return false;
-  if (!devMailOn(env) && !env.EMAIL) return false;
+  const mailAvailable = devMailOn(env) || !!env.EMAIL || (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox');
+  if (!mailAvailable) return false;
   const q = dailyQuotaInfo(env, t);
   const reserved = reservedPriority(priority);
   const countKey = reserved ? q.reservedKey : q.dailyKey;
@@ -332,7 +339,7 @@ export async function enqueueMail(env: Env, input: EnqueueMailInput): Promise<'q
 async function processOutboxRows(env: Env, rows: OutboxRow[], t: number): Promise<{ sent: number; retried: number; dead: number }> {
   const out = { sent: 0, retried: 0, dead: 0 };
   if (!rows.length || !env.DB) return out;
-  if (!devMailOn(env) && !env.EMAIL) return out;
+  if (!devMailOn(env) && !env.EMAIL && !(typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')) return out;
 
   const q = dailyQuotaInfo(env, t);
   const { dailyKey, dailyLimit, dayEnd } = q;
@@ -432,7 +439,7 @@ async function processOutboxRows(env: Env, rows: OutboxRow[], t: number): Promis
 /** Drains pending rows in email_outbox ordered by priority ASC, next_at ASC, created_at ASC. */
 export async function drainOutbox(env: Env, max = 30): Promise<{ sent: number; retried: number; dead: number }> {
   if (!env.DB) return { sent: 0, retried: 0, dead: 0 };
-  if (!devMailOn(env) && !env.EMAIL) return { sent: 0, retried: 0, dead: 0 };
+  if (!devMailOn(env) && !env.EMAIL && !(typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')) return { sent: 0, retried: 0, dead: 0 };
   const t = now();
   await reclaimStuckOutbox(env, t);
   const limit = Math.max(1, Math.min(100, Math.floor(max)));
@@ -448,7 +455,7 @@ export async function drainOutbox(env: Env, max = 30): Promise<{ sent: number; r
 
 async function flushOutboxIds(env: Env, ids: string[]): Promise<void> {
   if (!ids.length || !env.DB) return;
-  if (!devMailOn(env) && !env.EMAIL) return;
+  if (!devMailOn(env) && !env.EMAIL && !(typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')) return;
   const placeholders = ids.map(() => '?').join(',');
   const rows = (await env.DB.prepare(
     `SELECT id, kind, recipient, canon_email, priority, dedupe_key, subject, text, html, reply_to, headers_json, status, attempts, next_at, created_at

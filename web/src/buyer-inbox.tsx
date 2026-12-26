@@ -91,7 +91,7 @@ export function InboxList({ filter, onFilter, openId, onOpen, compact, onRefund,
     <div className={'bi-list' + (compact ? ' is-compact' : '')}>
       <Segmented<InboxFilter> className="bi-tabs" label={t('Buyer messages', '买家留言')} value={filter} onChange={onFilter}
         options={(['pending', 'handled', 'closed'] as InboxFilter[]).map((f) => [f, <span key={f} className="bi-tab">{filterLabel(f)}{c && c[f] > 0 && <span className="bi-n num">{c[f]}</span>}</span>])} />
-      {error && !data ? <Fail error={error} retry={reload} />
+      {error && (!data || stale) ? <Fail error={error} retry={reload} />
         : (loading && !data) || stale ? <InboxRowsSkeleton n={stale && data?.cases?.length ? Math.min(data.cases.length, 6) : 3} />
         : !data?.cases?.length ? (
           <div className="bi-empty">

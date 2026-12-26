@@ -42,13 +42,16 @@ export function resolveSiteOrigins(
   if (env.PUBLIC_ORIGIN) {
     const play = trimSlash(env.PUBLIC_ORIGIN);
     const playUrl = new URL(play);
-    const rootHost = playUrl.hostname.replace(/^www\./, '');
+    const rootHost = playUrl.hostname.replace(/^www\./, '').toLowerCase();
     const canSplit = !isLocalHost(rootHost) && !/^\d+(\.\d+){3}$/.test(rootHost) && rootHost.includes('.');
     const port = playUrl.port ? `:${playUrl.port}` : '';
     const creator = trimSlash(env.CREATOR_ORIGIN || (canSplit ? `${playUrl.protocol}//creator.${rootHost}${port}` : play));
     const admin = trimSlash(env.ADMIN_ORIGIN || (canSplit ? `${playUrl.protocol}//admin.${rootHost}${port}` : play));
     const split = creator !== play || admin !== play;
-    const rootDomain = split && canSplit ? `.${rootHost}` : null;
+    let creatorHost = rootHost;
+    try { creatorHost = new URL(creator).hostname.toLowerCase(); } catch { /* ignore */ }
+    const creatorUnderRoot = creatorHost === rootHost || creatorHost.endsWith('.' + rootHost);
+    const rootDomain = split && canSplit && creatorUnderRoot ? `.${rootHost}` : null;
     return { play, creator, admin, split, rootDomain };
   }
 
@@ -62,8 +65,8 @@ export function siteOfUrl(url: URL, origins: SiteOrigins): Site | 'other' {
   if (url.origin === origins.play) return 'play';
   if (origins.split) return 'other';
   const h = url.hostname.toLowerCase();
-  if (h.startsWith('creator.')) return 'creator';
-  if (h.startsWith('admin.')) return 'admin';
+  if (h.startsWith('creator.') || h.startsWith('creator-sandbox.')) return 'creator';
+  if (h.startsWith('admin.') || h.startsWith('admin-sandbox.')) return 'admin';
   return 'play';
 }
 

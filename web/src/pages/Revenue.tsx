@@ -141,7 +141,7 @@ export function Revenue({ id }: { id: string }) {
     </div>
   );
 
-  if (error && !data) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
+  if (error && (!data || stale)) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
   if (loading && !data) return <RevenueSkeleton id={id} by={by} days={days} />;
 
   const d = data!;

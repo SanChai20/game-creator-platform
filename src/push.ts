@@ -8,6 +8,7 @@ import type { Env } from './env';
 import { seal, unseal } from './two-factor';
 import { now } from './util';
 import { encryptPayload, newVapidKeys, noteFor, pushLang, readOff, testNote, vapidAuth, type Note, type Subscription, type VapidKeys } from './push-core';
+import type {} from './sandbox/stage';
 
 const KEY_OWNER = 'push:vapid', MAX_PER_USER = 10, MAX_FAILS = 5;
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -62,12 +63,12 @@ const subjectOf = (env: Env) => env.PUBLIC_ORIGIN || 'https://hearthcade.com';
 /** Sends one notification to one browser. True when the push service took it. */
 async function sendOne(env: Env, keys: VapidKeys, r: Row, note: Note): Promise<boolean> {
   const body = await encryptPayload(r, JSON.stringify({ title: note.title, body: note.body, url: note.url, tag: note.tag }));
+  const headers = { Authorization: await vapidAuth(r.endpoint, keys, subjectOf(env)), 'Content-Encoding': 'aes128gcm', 'Content-Type': 'application/octet-stream', TTL: '86400', Urgency: note.kind === 'messages' || note.kind === 'invites' ? 'high' : 'normal' };
   let res: Response;
   try {
-    res = await fetch(r.endpoint, {
-      method: 'POST', body: body as BodyInit,
-      headers: { Authorization: await vapidAuth(r.endpoint, keys, subjectOf(env)), 'Content-Encoding': 'aes128gcm', 'Content-Type': 'application/octet-stream', TTL: '86400', Urgency: note.kind === 'messages' || note.kind === 'invites' ? 'high' : 'normal' },
-    });
+    res = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
+      ? await (await import('./sandbox/mocks')).mockSandboxPushFetch(env, r.endpoint, { body, headers })
+      : await fetch(r.endpoint, { method: 'POST', body: body as BodyInit, headers });
   } catch (e) { console.warn('push send', String((e as Error).message || e)); return false; }
   if (res.ok) { await env.DB.prepare('UPDATE push_subscriptions SET last_ok_at = ?, fails = 0 WHERE endpoint = ?').bind(now(), r.endpoint).run(); return true; }
   // gone (unsubscribed, expired) or refused for good: forget it; anything else counts as a failure, and enough of them forget it too

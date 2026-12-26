@@ -1,9 +1,19 @@
-// Client for the payments test Worker (paytest/README.md). Needs PAYTEST_URL and PAYTEST_KEY; nothing else.
+// Client for the Stripe Connect + USD payments test harness on Sandbox (paytest/README.md).
+// Defaults to https://sandbox.hearthcade.com and refuses any production host.
 import { appendFileSync } from 'node:fs';
 import { createHmac, randomBytes } from 'node:crypto';
-export const BASE = (process.env.PAYTEST_URL || '').replace(/\/$/, '');
+export const BASE = (process.env.PAYTEST_URL || 'https://sandbox.hearthcade.com').replace(/\/$/, '');
 const KEY = process.env.PAYTEST_KEY || '';
-if (!BASE || !KEY) { console.error('Set PAYTEST_URL and PAYTEST_KEY.'); process.exit(2); }
+const PROD_HOSTS = new Set(['hearthcade.com', 'www.hearthcade.com', 'creator.hearthcade.com', 'admin.hearthcade.com']);
+(() => {
+  let host = '';
+  try { host = new URL(BASE).hostname.toLowerCase(); } catch { console.error(`Invalid PAYTEST_URL: ${BASE}`); process.exit(2); }
+  if (PROD_HOSTS.has(host) || (host.endsWith('.hearthcade.app') && !host.endsWith('--sandbox.hearthcade.app'))) {
+    console.error(`REFUSED: PAYTEST_URL (${BASE}) targets a production host. Point paytest at https://sandbox.hearthcade.com.`);
+    process.exit(2);
+  }
+})();
+if (!BASE || !KEY) { console.error('Set PAYTEST_KEY (and optional PAYTEST_URL, default https://sandbox.hearthcade.com).'); process.exit(2); }
 const LOG = process.env.PAYTEST_LOG || '';
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const rid = (n = 4) => randomBytes(n).toString('hex');

@@ -2,8 +2,10 @@
 // and kept away from every page that is about one person.
 //
 // - /robots.txt allows all crawlers, AI ones named too, everywhere public, and disallows the signed-in and personal
-//   pages, the API, sign-in, agent approval and MCP. Those pages also answer with X-Robots-Tag: noindex and a robots
-//   meta tag, and need a sign-in for anything personal anyway (the API refuses without one).
+//   pages, private/mutation API routes, sign-in, agent approval and MCP. Public read-only API endpoints that the SPA
+//   needs to render public pages (bootstrap, catalogue, games, jams, collections, Creator Store, public media) are
+//   explicitly allowed in robots.txt so Googlebot WRS renders full pages while still receiving X-Robots-Tag: noindex,
+//   nofollow so raw API responses are never indexed.
 // - /sitemap.xml lists the public pages: the store, categories, live games, the Creator Store, the docs and guides.
 // - /llms.txt (llmstxt.org) is the platform in plain words with links to the Markdown guides; /llms-full.txt adds the
 //   guides' full text, so an agent gets everything in one fetch.
@@ -12,6 +14,10 @@
 //   A <noscript> summary of the page repeats what the app shows, for the same reason.
 //
 // Pure functions: the Worker (src/index.ts) feeds them rows, tests/seo.mjs checks them.
+import type {} from './sandbox/stage';
+
+/** Anti-indexing robots.txt served on all Sandbox hosts (and Admin). */
+export const SANDBOX_ROBOTS_TXT = 'User-agent: *\nDisallow: /\n';
 
 /** Pages that are about one person or one sign-in, or are machinery: never crawled, never indexed. */
 export const PRIVATE_PREFIXES = ['/account', '/library', '/purchases', '/gifts', '/queue', '/license', '/console', '/workbench', '/team', '/projects', '/admin', '/claim-admin', '/device', '/verify', '/login', '/signup', '/forgot', '/reset', '/authorize', '/oauth', '/api', '/mcp', '/__game', '/offline', '/u', '/playtest', '/redeem', '/clips'];
@@ -53,15 +59,36 @@ export function parseSiteVerification(raw?: string | null): { files: string[]; m
 /** Crawlers named so it is plain they are welcome (the * group already lets everyone in). */
 export const AI_CRAWLERS = ['GPTBot', 'OAI-SearchBot', 'ChatGPT-User', 'ClaudeBot', 'Claude-User', 'Claude-SearchBot', 'anthropic-ai', 'Google-Extended', 'Googlebot', 'Bingbot', 'PerplexityBot', 'Perplexity-User', 'Applebot', 'Applebot-Extended', 'CCBot', 'meta-externalagent', 'Amazonbot', 'DuckAssistBot', 'MistralAI-User', 'cohere-ai', 'Bytespider', 'YouBot'];
 
+/** Public read-only API endpoints fetched by the SPA to render public pages (bootstrap, catalogue, game/jam/collection
+ *  views, Creator Store, and public cover/screenshot media). Allowed in robots.txt (longest-match overrides
+ *  `Disallow: /api`) so Googlebot's JS renderer loads real content instead of failing bootstrap, while `/api/*` still
+ *  emits `X-Robots-Tag: noindex, nofollow` so raw JSON endpoints are never indexed. */
+export const PUBLIC_RENDER_API_PATHS = [
+  '/api/config$',
+  '/api/me$',
+  '/api/home',
+  '/api/games',
+  '/api/categories',
+  '/api/jams',
+  '/api/collections',
+  '/api/bundles',
+  '/api/creators',
+  '/api/coming-soon',
+  '/api/challenges',
+  '/api/creator-store',
+  '/api/media/',
+] as const;
+
 export function robotsTxt(origin: string): string {
   return [
     '# HearthCade: instant web games by indie creators, playable in any browser.',
     '# Search engines and AI crawlers are welcome to read, index and train on every public page: the store, game pages,',
     '# categories, the Creator Store, the docs and the guides. Start with /llms.txt for a summary written for models.',
-    '# Signed-in and personal pages, sign-in, agent approval and the API are off limits.',
+    '# Signed-in and personal pages, sign-in, agent approval and private/mutation API routes are off limits.',
     '',
     ...['*', ...AI_CRAWLERS].map((a) => `User-agent: ${a}`),
     'Allow: /',
+    ...PUBLIC_RENDER_API_PATHS.map((p) => `Allow: ${p}`),
     ...PRIVATE_PREFIXES.map((p) => `Disallow: ${p}`),
     '',
     `Sitemap: ${origin}/sitemap.xml`,
@@ -75,6 +102,7 @@ export function creatorRobotsTxt(origin: string): string {
     '',
     ...['*', ...AI_CRAWLERS].map((a) => `User-agent: ${a}`),
     'Allow: /',
+    ...PUBLIC_RENDER_API_PATHS.map((p) => `Allow: ${p}`),
     ...PRIVATE_PREFIXES.map((p) => `Disallow: ${p}`),
     '',
     `Sitemap: ${origin}/sitemap.xml`,
@@ -171,12 +199,13 @@ const ROBOTS_META_RE = /<meta\b[^>]*\bname\s*=\s*["']robots["'][^>]*>/i;
 
 /** Puts the page's meta into the app's index.html (its <title>, description and the tags after them). */
 export function injectMeta(html: string, origin: string, m: PageMeta, opts?: { verificationTokens?: string[] }): string {
+  const forceNoindex = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') || !!m.noindex;
   const url = origin + m.path, desc = m.description.replace(/\s+/g, ' ').trim().slice(0, 300);
-  const robotsTag = m.noindex ? '<meta name="robots" content="noindex, nofollow">' : '<meta name="robots" content="index, follow">';
+  const robotsTag = forceNoindex ? '<meta name="robots" content="noindex, nofollow">' : '<meta name="robots" content="index, follow">';
   const hasRobots = ROBOTS_META_RE.test(html);
-  const verifs = !m.noindex && m.path === '/' ? (m.verificationTokens ?? opts?.verificationTokens ?? []) : [];
+  const verifs = !forceNoindex && m.path === '/' ? (m.verificationTokens ?? opts?.verificationTokens ?? []) : [];
   const verifTags = verifs.filter(Boolean).map((tok) => `<meta name="google-site-verification" content="${h(tok)}">`);
-  const tags = m.noindex
+  const tags = forceNoindex
     ? (hasRobots ? '' : robotsTag)
     : [
       hasRobots ? '' : robotsTag,
@@ -194,7 +223,7 @@ export function injectMeta(html: string, origin: string, m: PageMeta, opts?: { v
   let out = html.replace(/<title>[^<]*<\/title>/, () => title).replace(/<meta name="description" content="[^"]*">/, () => description);
   if (hasRobots) out = out.replace(ROBOTS_META_RE, () => robotsTag);
   if (tags) out = out.replace('</head>', () => `${tags}\n</head>`);
-  if (m.noscript && !m.noindex) { const ns = `<div id="root"></div><noscript>${m.noscript}</noscript>`; out = out.replace('<div id="root"></div>', () => ns); }
+  if (m.noscript && !forceNoindex) { const ns = `<div id="root"></div><noscript>${m.noscript}</noscript>`; out = out.replace('<div id="root"></div>', () => ns); }
   return out;
 }
 
@@ -282,7 +311,7 @@ export function staticPage(origin: string, brand: string, path: string, playOrig
     '/categories': [`Game categories | ${brand}`, 'Every genre and tag in the store: action, puzzle, strategy, multiplayer, cozy, pixel art and more.',
       `<article><h1>Game categories on ${h(brand)}</h1><p>Every genre and tag in the store: action, puzzle, strategy, multiplayer, cozy, pixel art and more.</p><p><a href="${h(origin)}/browse">Browse all games</a></p></article>`],
     '/jams': [`Game jams & festivals | ${brand}`, `Join browser game jams and store showcase festivals on ${brand}. Play entries in your browser or enter your own web game.`,
-      `<article><h1>Game jams &amp; festivals on ${h(brand)}</h1><p>Join browser game jams and showcase festivals, play entries in your browser, and vote on your favourites.</p><p><a href="${h(origin)}/browse">Browse all games</a></p></article>`],
+      `<article><h1>Game jams &amp; festivals on ${h(brand)}</h1><p>Make a playable browser game around a shared theme in a few days, or discover indie web games in curated store showcase festivals. Every entry runs directly in the browser with no download, so players can try games and vote in one click.</p><p><a href="${h(origin)}/browse">Browse all games</a> · <a href="${h(origin)}/categories">Browse by category</a></p></article>`],
     '/collections': [`Game collections | ${brand}`, `Curated web game collections made by players and editors on ${brand}.`,
       `<article><h1>Game collections on ${h(brand)}</h1><p>Curated lists of web games put together by players and editors on ${h(brand)}.</p><p><a href="${h(origin)}/browse">Browse all games</a></p></article>`],
     '/create': [`Turn ideas into playable web games, fast | ${brand} Creator`, `${brand} is the lightweight web game publishing platform for individual creators. Turn ideas into playable browser games effortlessly, verify every build in a real browser, and iterate faster than on heavyweight platforms.`,

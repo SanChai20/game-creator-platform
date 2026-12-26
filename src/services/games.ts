@@ -129,6 +129,20 @@ async function pageOf(c: Ctx, sort: string, w: string, order: string, args: unkn
   }
 }
 
+const UTF8_ENC = new TextEncoder();
+/** Escapes a LIKE substring and caps it to at most `maxBytes` UTF-8 bytes without splitting code points or escape sequences (OPS-4: D1 50-byte LIKE limit). */
+function escapeLikeBytes(raw: string, maxBytes = 48): string {
+  let out = '', bytes = 0;
+  for (const ch of raw) {
+    const esc = ch === '\\' || ch === '%' || ch === '_' ? '\\' + ch : ch;
+    const len = UTF8_ENC.encode(esc).byteLength;
+    if (bytes + len > maxBytes) break;
+    out += esc;
+    bytes += len;
+  }
+  return out;
+}
+
 export async function listGames(c: Ctx, o: ListOpts) {
   const sort = ORDER[o.sort || ''] ? o.sort! : 'trending';
   const q = (o.q || '').trim().slice(0, 60);
@@ -143,12 +157,13 @@ export async function listGames(c: Ctx, o: ListOpts) {
     where.push(
       "(p.title LIKE ? ESCAPE '\\' OR p.tagline LIKE ? ESCAPE '\\' OR p.tags LIKE ? ESCAPE '\\' OR (p.listing_i18n != '{}' AND EXISTS (SELECT 1 FROM json_each(p.listing_i18n) j WHERE json_extract(j.value, '$.title') LIKE ? ESCAPE '\\' OR json_extract(j.value, '$.tagline') LIKE ? ESCAPE '\\')))",
     );
-    const like = '%' + q.replace(/[\\%_]/g, '\\$&') + '%';
-    args.push(like, like, like.toLowerCase(), like, like);
+    const like = '%' + escapeLikeBytes(q, 48) + '%';
+    const likeLower = '%' + escapeLikeBytes(q.toLowerCase(), 48) + '%';
+    args.push(like, like, likeLower, like, like);
   }
   for (const one of tag.split(',').map((x) => x.trim()).filter(Boolean).slice(0, 5)) {
     where.push("p.tags LIKE ? ESCAPE '\\'");
-    args.push('%"' + one.replace(/[\\%_]/g, '\\$&') + '"%');
+    args.push('%"' + escapeLikeBytes(one, 46) + '"%');
   }
   if (o.price === 'free') where.push('p.price_cents = 0');
   else if (o.price === 'paid') where.push('p.price_cents > 0');
@@ -217,7 +232,7 @@ export function genreCounts(c: Ctx, top = 16, within = '') {
 
 async function readGenreCounts(c: Ctx, top: number, within: string) {
   const w = within ? " AND tags LIKE ? ESCAPE '\\'" : '';
-  const a = within ? ['%"' + within.replace(/[\\%_]/g, '\\$&') + '"%'] : [];
+  const a = within ? ['%"' + escapeLikeBytes(within, 46) + '"%'] : [];
   const rows = await c.env.DB.prepare(
     `SELECT tags, cover_key, mature FROM projects WHERE status = 'live' AND hidden_at IS NULL${w} ORDER BY plays DESC LIMIT 5000`,
   )

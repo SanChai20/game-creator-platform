@@ -33,7 +33,15 @@
     "test:adapters": "node tests/adapters-browser.mjs",
     "db:local": "wrangler d1 migrations apply gcp-db --local",
     "db:remote": "wrangler d1 migrations apply gcp-db --remote",
-    "deploy": "node scripts/check-migrations.mjs && npm run build && wrangler deploy"
+    "deploy": "node scripts/check-migrations.mjs && npm run build && wrangler deploy",
+    "sandbox:deploy": "node scripts/sandbox-deploy.mjs",
+    "sandbox:seed": "node scripts/sandbox-seed.mjs",
+    "sandbox:reset": "node scripts/sandbox-reset.mjs",
+    "sandbox:verify-dce": "node scripts/sandbox-verify-dce.mjs",
+    "smoke:sandbox": "node tests/sandbox-smoke/run.mjs",
+    "sandbox:smoke": "node tests/sandbox-smoke/run.mjs",
+    "e2e:sandbox": "node scripts/e2e/sandbox-full.mjs",
+    "sandbox:e2e": "node tests/sandbox-e2e/run.mjs"
   },
   "dependencies": {
     "@cloudflare/puppeteer": "^2.0.0",

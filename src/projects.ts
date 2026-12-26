@@ -434,6 +434,147 @@ export interface Manifest {
   keep?: string[];
   /** The player copies made for this version by the pipeline: their paths and sizes, and when they were written. */
   min?: { at: number; files: { path: string; size: number }[]; saved: number; skipped: number; kept?: { why: string; paths: string[] }[] };
+  /** Declared external HTTPS/WSS origins the game page is permitted to connect to (gcp.json "network": { "connect": [...] }). */
+  network?: { connect: string[] };
+}
+
+const MAX_NETWORK_ORIGINS = 16;
+
+function isPrivateOrLocalHost(rawHost: string): boolean {
+  const h = rawHost.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (!h) return true;
+  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal') || h.endsWith('.home.arpa')) return true;
+  // IPv6 literals (contains ':')
+  if (h.includes(':')) {
+    if (h === '::1' || h === '::' || h === '0:0:0:0:0:0:0:1' || h === '0:0:0:0:0:0:0:0') return true;
+    // IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1 or ::ffff:7f00:1)
+    const v4m = h.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i);
+    if (v4m) return isPrivateOrLocalHost(v4m[1]);
+    const v4hex = h.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+    if (v4hex) {
+      const hi = parseInt(v4hex[1], 16), lo = parseInt(v4hex[2], 16);
+      return isPrivateOrLocalHost(`${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`);
+    }
+    const first = h.split(':')[0];
+    const n = parseInt(first || '0', 16);
+    if (first && Number.isFinite(n)) {
+      if ((n & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA
+      if ((n & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
+      if ((n & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+    }
+    return true; // reject raw IPv6 literals for external game origins
+  }
+  // IPv4 literals
+  const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+  if (!h.includes('.')) return true; // single-label internal hostname
+  return false;
+}
+
+function hostMatchesDomain(host: string, domain: string): boolean {
+  const h = host.toLowerCase().replace(/\.+$/, '');
+  const d = domain.toLowerCase().replace(/^\*\./, '').replace(/\.+$/, '');
+  return !!d && (h === d || h.endsWith('.' + d));
+}
+
+function extractDomainHost(val: string | undefined | null): string {
+  const s = String(val || '').trim().toLowerCase();
+  if (!s) return '';
+  try { if (s.includes('://')) return new URL(s).hostname.toLowerCase().replace(/\.+$/, ''); } catch {}
+  return s.replace(/^\*\./, '').replace(/\/.*$/, '').replace(/:\d+$/, '').replace(/\.+$/, '');
+}
+
+interface NetworkCheckOpts {
+  platformHosts?: string[];
+  blockedHosts?: string[];
+}
+
+export function parseNetworkOrigins(raw: unknown, origin: string, opts: NetworkCheckOpts = {}): { connect: string[]; issues: { message: string; hint?: string }[] } {
+  const m = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
+  const net = m.network && typeof m.network === 'object' && !Array.isArray(m.network) ? m.network as Record<string, unknown> : null;
+  const issues: { message: string; hint?: string }[] = [];
+  if (m.network !== undefined && !net) {
+    issues.push({ message: 'gcp.json "network" must be an object like { "connect": ["https://assets.example.com"] }.', hint: 'Declare external HTTPS/WSS origins under "network": { "connect": ["https://..."] }.' });
+    return { connect: [], issues };
+  }
+  const rawList: unknown[] = [];
+  let sawField = false;
+  for (const candidate of [net?.connect, net?.origins, m.connectOrigins, m.externalOrigins]) {
+    if (candidate === undefined) continue;
+    sawField = true;
+    if (!Array.isArray(candidate)) {
+      issues.push({ message: 'gcp.json declared external origins must be an array of HTTPS/WSS origin strings.', hint: 'Use "network": { "connect": ["https://assets.example.com"] }.' });
+      continue;
+    }
+    rawList.push(...candidate);
+  }
+  if (!sawField) return { connect: [], issues };
+
+  const platRoots = new Set<string>();
+  const addPlat = (v?: string | null) => {
+    const h = extractDomainHost(v);
+    if (!h) return;
+    platRoots.add(h);
+    const bare = h.replace(/^(?:www|creator|admin|sandbox|creator-sandbox|admin-sandbox)\./, '');
+    if (bare.includes('.')) platRoots.add(bare);
+    if (bare === 'hearthcade.com') platRoots.add('hearthcade.app');
+  };
+  addPlat(origin);
+  for (const h of opts.platformHosts || []) addPlat(h);
+  const blocked = (opts.blockedHosts || []).map(extractDomainHost).filter(Boolean);
+
+  const connect: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of rawList) {
+    if (typeof entry !== 'string' || !entry.trim()) {
+      issues.push({ message: 'Each entry in gcp.json "network.connect" must be a non-empty HTTPS or WSS origin string.', hint: 'Example: "https://assets.example.com".' });
+      continue;
+    }
+    const trimmed = entry.trim();
+    let u: URL;
+    try { u = new URL(trimmed); } catch {
+      issues.push({ message: `Invalid external origin in gcp.json "network.connect": "${trimmed}".`, hint: 'Use a valid origin like "https://assets.example.com" or "wss://rt.example.com".' });
+      continue;
+    }
+    if (u.protocol !== 'https:' && u.protocol !== 'wss:') {
+      issues.push({ message: `External origin "${trimmed}" must use https:// or wss://.`, hint: 'Plain http:// and ws:// origins are not allowed.' });
+      continue;
+    }
+    if (u.username || u.password || (u.pathname && u.pathname !== '/') || u.search || u.hash) {
+      issues.push({ message: `External origin "${trimmed}" must be an origin only (no path, query, fragment or credentials).`, hint: `Use "${u.origin}" instead.` });
+      continue;
+    }
+    const host = u.hostname.toLowerCase().replace(/\.+$/, '');
+    if (isPrivateOrLocalHost(host)) {
+      issues.push({ message: `External origin "${trimmed}" points to a private, loopback or local address and is not allowed.`, hint: 'Declare only public HTTPS/WSS hosts.' });
+      continue;
+    }
+    if ([...platRoots].some((ph) => hostMatchesDomain(host, ph))) {
+      issues.push({ message: `External origin "${trimmed}" cannot target a platform domain.`, hint: 'Platform origins are already allowed automatically for platform APIs; declare only your own external hosts.' });
+      continue;
+    }
+    if (blocked.some((bh) => hostMatchesDomain(host, bh))) {
+      issues.push({ message: `External origin "${trimmed}" is on the platform blocked-hosts list.` });
+      continue;
+    }
+    if (!seen.has(u.origin)) {
+      if (connect.length >= MAX_NETWORK_ORIGINS) {
+        issues.push({ message: `gcp.json "network.connect" lists more than ${MAX_NETWORK_ORIGINS} external origins.`, hint: `Declare at most ${MAX_NETWORK_ORIGINS} origins.` });
+        break;
+      }
+      seen.add(u.origin);
+      connect.push(u.origin);
+    }
+  }
+  return { connect, issues };
 }
 
 export function defaultImports(origin: string): Record<string, string> {
@@ -447,13 +588,19 @@ export function defaultImports(origin: string): Record<string, string> {
   };
 }
 
-function resolveManifest(raw: unknown, origin: string): Manifest {
+function resolveManifest(raw: unknown, origin: string, netOpts?: NetworkCheckOpts): Manifest {
   const m = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const imports = defaultImports(origin);
   if (m.imports && typeof m.imports === 'object') {
     for (const [k, v] of Object.entries(m.imports as Record<string, unknown>)) if (typeof v === 'string' && k.length < 100 && v.length < 500) imports[k] = v;
   }
-  return { imports, three: THREE_VERSION, orientation: typeof m.orientation === 'string' ? m.orientation : undefined };
+  const { connect } = parseNetworkOrigins(m, origin, netOpts);
+  return {
+    imports,
+    three: THREE_VERSION,
+    orientation: typeof m.orientation === 'string' ? m.orientation : undefined,
+    ...(connect.length ? { network: { connect } } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -551,8 +698,20 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   // a merge from main leaves both sides of a conflicting change in the file between git's markers (src/collab.ts)
   for (const [path, text] of texts) if (hasConflictMarkers(text)) err({ file: path, message: `${path} still has merge conflict markers (<<<<<<<, =======, >>>>>>>).`, hint: 'Keep the right lines from each side, delete the markers, upload the file, then deploy again. branches {action: "status"} lists the conflicts.' });
 
+  const netOpts: NetworkCheckOpts = {
+    platformHosts: [origin, env.PUBLIC_ORIGIN, env.CREATOR_ORIGIN, env.ADMIN_ORIGIN, env.GAME_HOST].filter((x): x is string => typeof x === 'string' && !!x),
+    blockedHosts: Array.isArray((s as Record<string, unknown>).game_blocked_hosts) ? ((s as Record<string, unknown>).game_blocked_hosts as string[]) : [],
+  };
   if (texts.has('gcp.json')) {
-    try { const raw = JSON.parse(texts.get('gcp.json')!); manifest = resolveManifest(raw, origin); if (raw && typeof raw === 'object' && !Array.isArray(raw)) gcpRaw = raw; declared = gcpRaw.requirements; }
+    try {
+      const raw = JSON.parse(texts.get('gcp.json')!);
+      manifest = resolveManifest(raw, origin, netOpts);
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        gcpRaw = raw;
+        declared = gcpRaw.requirements;
+        for (const ni of parseNetworkOrigins(gcpRaw, origin, netOpts).issues) err({ file: 'gcp.json', message: ni.message, hint: ni.hint });
+      }
+    }
     catch (e) { err({ file: 'gcp.json', message: `gcp.json is not valid JSON: ${(e as Error).message}` }); }
   }
   const engineDeclared = gcpRaw.engine && typeof gcpRaw.engine === 'object' ? gcpRaw.engine as Record<string, unknown> : {};
@@ -660,6 +819,25 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
     if (ext === 'html' || ext === 'js' || ext === 'mjs') for (const i of nonWebPage(src)) err({ file, line: src.slice(0, i.index).split('\n').length, message: i.message, hint: i.hint });
     // hosts some regions block (Google Fonts, YouTube, analytics…): the game would fail there, so say what to bundle instead
     if (ext === 'html' || ext === 'js' || ext === 'mjs' || ext === 'css') for (const r of regionBlockedRefs(src)) warn(regionWarning(file, r));
+    // HOST-1: remind creators when client code calls an external origin that is not declared in gcp.json "network.connect"
+    if (ext === 'html' || ext === 'js' || ext === 'mjs') {
+      const declaredNet = new Set(manifest.network?.connect || []);
+      const platOrigin = (() => { try { return new URL(origin).origin; } catch { return ''; } })();
+      const warnedNet = new Set<string>();
+      for (const m of src.matchAll(/(?:\bfetch\s*\(|\bnew\s+WebSocket\s*\(|\.\s*open\s*\(\s*["'`][A-Z]+["'`]\s*,\s*)\s*["'`]((?:https?|wss?):\/\/[^"'`\s)]+)["'`]/gi)) {
+        try {
+          const u = new URL(m[1]);
+          if (u.origin === platOrigin || warnedNet.has(u.origin) || declaredNet.has(u.origin)) continue;
+          warnedNet.add(u.origin);
+          warn({
+            file,
+            line: src.slice(0, m.index || 0).split('\n').length,
+            message: `Calls external origin ${u.origin}, which is not declared in gcp.json "network.connect" (the game page CSP will block it).`,
+            hint: `Add "network": { "connect": ["${u.origin}"] } to gcp.json if this host is yours (HTTPS/WSS only), or ship the asset inside the bundle.`,
+          });
+        } catch { /* ignore template/non-URL literal */ }
+      }
+    }
     if (ext === 'js' || ext === 'mjs') {
       // A file is a module if anything imports it or it uses import/export; parse as module first.
       const isModule = moduleFiles.has(file) || /^\s*(import|export)\b/m.test(src);
@@ -1001,6 +1179,7 @@ export function publicVersion(v: Version, origin: string) {
     compat: parseJson<Manifest>(v.manifest, {} as Manifest).compat ?? null,
     meta: parseJson<Manifest>(v.manifest, {} as Manifest).meta ?? null,
     controls: parseJson<Manifest>(v.manifest, {} as Manifest).controls ?? null,
+    network: parseJson<Manifest>(v.manifest, {} as Manifest).network ?? null,
     // the scripts players get minified (the default; gcp.json "publish": { "minify": false } turns it off; src/player-build.js)
     // and every version: the files players get without inline source maps, and those that still carry one (to rebuild)
     player_copies: ((m) => (m ? { files: m.files.map((f) => f.path), bytes_saved: m.saved, not_minified: m.skipped, inline_maps_left: (m.kept || []).flatMap((g) => g.paths.map((path) => ({ path, why: g.why }))), inline_maps_left_total: (m.kept || []).reduce((n, g) => n + g.paths.length, 0) } : null))(parseJson<Manifest>(v.manifest, {} as Manifest).min),

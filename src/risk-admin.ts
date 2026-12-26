@@ -238,7 +238,7 @@ async function confirmFinding(env: Env, adminId: string, creatorId: string, find
     removed = !!takedown.removed;
   }
   if (f === 'sanctions') {
-    await hideOwnerGamesStmt(env.DB, creatorId, 'risk_sanctions', at, ['reports', 'admin', 'risk_offplatform']).run();
+    await hideOwnerGamesStmt(env.DB, creatorId, 'risk_sanctions', at, ['reports', 'admin', 'risk_offplatform', 'owner_suspended']).run();
   }
   if (suspend) await env.DB.batch([
     env.DB.prepare("UPDATE users SET status = 'suspended' WHERE id = ?").bind(creatorId),
