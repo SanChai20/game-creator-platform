@@ -19,6 +19,7 @@ import { totpAt, unbase32 } from '../src/two-factor';
 import { now, rid, safeEqual } from '../src/util';
 import { resolveSiteOrigins } from '../src/sites';
 import { isProdOriginUrl, sandboxConfigProblems } from '../src/sandbox/guards';
+import { readSandboxInbox } from '../src/sandbox/faults';
 import { CONSOLE_HTML } from './console';
 
 export interface PlatformHooks {
@@ -445,8 +446,17 @@ export async function handlePaytestRequest(req: Request, rawEnv: Env, ctx: Ctx, 
   if (p === 'state') return J(await state(env, url.searchParams));
   if (p === 'mail' && m === 'GET') {
     await env.DB.prepare(MAIL_TABLE).run();
-    const rows = (await env.DB.prepare('SELECT at, to_addr AS "to", subject, text FROM paytest_mail ORDER BY id DESC LIMIT 200').all()).results;
-    return J({ mail: rows.length ? rows : getOutbox().slice().reverse() });
+    const rows = (await env.DB.prepare('SELECT at, to_addr AS "to", subject, text FROM paytest_mail ORDER BY id DESC LIMIT 200').all<{ at: number; to: string; subject: string; text: string }>()).results;
+    const sbx = (await readSandboxInbox(env, 'email', { limit: 200 }).catch(() => [])).map((m) => ({
+      at: Number(m.at) || 0,
+      to: String(m.to || ''),
+      subject: String(m.subject || ''),
+      text: String(m.text || ''),
+    }));
+    const merged = [...sbx, ...rows]
+      .sort((a, b) => (b.at || 0) - (a.at || 0))
+      .slice(0, 200);
+    return J({ mail: merged.length ? merged : getOutbox().slice().reverse() });
   }
   if (p === 'sql' && m === 'POST') {
     const b = await body(), sql = String(b.sql || '');

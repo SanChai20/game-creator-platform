@@ -183,11 +183,15 @@ async function purgeSandboxState(
   }
   if (prefix) {
     const lp = likePrefix(prefix);
+    const lc = '%' + lp;
     await safeDel("DELETE FROM signup_links WHERE email LIKE ?1 ESCAPE '\\'", lp);
     await safeDel("DELETE FROM email_codes WHERE email LIKE ?1 ESCAPE '\\'", lp);
     await safeDel("DELETE FROM email_outbox WHERE recipient LIKE ?1 ESCAPE '\\'", lp);
     await safeDel("DELETE FROM copyright_log WHERE notice_id IN (SELECT id FROM copyright_notices WHERE email LIKE ?1 ESCAPE '\\' OR work LIKE ?1 ESCAPE '\\' OR name LIKE ?1 ESCAPE '\\')", lp);
     await safeDel("DELETE FROM copyright_notices WHERE email LIKE ?1 ESCAPE '\\' OR work LIKE ?1 ESCAPE '\\' OR name LIKE ?1 ESCAPE '\\'", lp);
+    await safeDel("DELETE FROM stripe_events WHERE id LIKE ?1 ESCAPE '\\'", lc);
+  } else {
+    await safeDel("DELETE FROM stripe_events WHERE id LIKE 'evt\\_sbx\\_%' ESCAPE '\\' OR id LIKE 'evt\\_paytest\\_%' ESCAPE '\\'");
   }
 
   const clearedFaults = opts.clear_faults === false ? 0 : await clearSandboxFaults(env);

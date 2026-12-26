@@ -374,6 +374,9 @@ test('Control plane (/__sandbox/*) auth, frozen Connect+USD health, faults, inbo
   env.DB.sql.prepare(
     "INSERT INTO assistant_sessions (id, user_id, title, created_at, updated_at) VALUES ('as_0123456789abcdef01234567', 'u_e2e_1', 'Test chat', ?, ?)",
   ).run(tState, tState);
+  env.DB.sql.prepare(
+    "INSERT INTO stripe_events (id, type, received_at) VALUES (?, 'checkout.session.completed', ?)",
+  ).run(`evt_sbx_e2e_${runPrefix}_1`, tState);
 
   const preState = await (await worker.fetch(new Request(`https://sandbox.hearthcade.com/__sandbox/state?prefix=${runPrefix}`, { headers: auth }), env, CTX)).json();
   assert.equal(preState.users, 1);
@@ -387,6 +390,7 @@ test('Control plane (/__sandbox/*) auth, frozen Connect+USD health, faults, inbo
   assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM copyright_notices').get().n, 0, 'copyright_notices cleaned up');
   assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM copyright_log').get().n, 0, 'copyright_log cleaned up');
   assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM assistant_sessions').get().n, 0, 'assistant_sessions cleaned up');
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM stripe_events WHERE id LIKE '%sbx_e2e_run42%'").get().n, 0, 'prefix stripe_events cleaned up');
 
   const postState = await (await worker.fetch(new Request(`https://sandbox.hearthcade.com/__sandbox/state?prefix=${runPrefix}`, { headers: auth }), env, CTX)).json();
   assert.equal(postState.users, 0);
@@ -404,9 +408,13 @@ test('Control plane (/__sandbox/*) auth, frozen Connect+USD health, faults, inbo
   assert.equal(delById.deleted_users, 1);
   assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM users WHERE id = 'u_gdpr_1'").get().n, 0);
   assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM users WHERE id = 'u_gdpr_2'").get().n, 1);
+  env.DB.sql.prepare("INSERT INTO stripe_events (id, type, received_at) VALUES ('evt_sbx_default_1', 'checkout.session.completed', ?), ('evt_paytest_default_1', 'charge.dispute.created', ?), ('evt_keep_real_1', 'checkout.session.completed', ?)").run(tState, tState, tState);
   const delDefault = await (await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/state', { method: 'DELETE', headers: auth }), env, CTX)).json();
   assert.equal(delDefault.deleted_users, 1);
   assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM users').get().n, 0, 'all GDPR tombstones purged to 0 rows');
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM stripe_events WHERE id IN ('evt_sbx_default_1', 'evt_paytest_default_1')").get().n, 0, 'default reset clears evt_sbx_* and evt_paytest_* rows');
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM stripe_events WHERE id = 'evt_keep_real_1'").get().n, 1, 'default reset preserves non-synthetic stripe_events');
+  env.DB.sql.prepare("DELETE FROM stripe_events WHERE id = 'evt_keep_real_1'").run();
 
   // Dual Authorization: Bearer <oauth> + X-Sandbox-Token: <control> still authenticates sandbox control & faults
   const dualReq = new Request('https://sandbox.hearthcade.com/mcp', {
@@ -433,6 +441,21 @@ test('Control plane (/__sandbox/*) auth, frozen Connect+USD health, faults, inbo
   assert.equal((await worker.fetch(new Request('https://sandbox.hearthcade.com/t/env'), env, CTX)).status, 401);
   assert.equal((await worker.fetch(new Request('https://sandbox.hearthcade.com/t/env', { headers: { 'x-paytest-key': SBX_PAYTEST_KEY.slice(0, -1) + '0' } }), env, CTX)).status, 401);
   assert.equal((await worker.fetch(new Request('https://sandbox.hearthcade.com/t/state', { headers: { 'x-paytest-key': SBX_PAYTEST_KEY } }), env, CTX)).status, 200);
+
+  // Regression: sendMail() under IS_SANDBOX writes to D1 sandbox inbox AND is visible via GET /t/mail (newest-first)
+  await clearSandboxInbox(env, 'email');
+  await sendMail(env, { to: 'seller@sandbox-e2e.invalid', subject: 'First notice', text: 'Body one', html: '<p>Body one</p>' }, { priority: 'auth' });
+  await new Promise((r) => setTimeout(r, 5));
+  await sendMail(env, { to: 'seller@sandbox-e2e.invalid', subject: 'Second notice', text: 'Body two', html: '<p>Body two</p>' }, { priority: 'auth' });
+  const tMailRes = await worker.fetch(new Request('https://sandbox.hearthcade.com/t/mail', { headers: { 'x-paytest-key': SBX_PAYTEST_KEY } }), env, CTX);
+  assert.equal(tMailRes.status, 200);
+  const tMailJson = await tMailRes.json();
+  assert.equal(tMailJson.mail.length, 2, 'GET /t/mail returns emails captured by sandbox email mock');
+  assert.equal(tMailJson.mail[0].subject, 'Second notice', 'GET /t/mail orders newest-first');
+  assert.equal(tMailJson.mail[0].to, 'seller@sandbox-e2e.invalid');
+  assert.equal(tMailJson.mail[0].text, 'Body two');
+  assert.equal(tMailJson.mail[1].subject, 'First notice');
+  await clearSandboxInbox(env, 'email');
 
   // Authenticated GET /t/env returns Connect + USD contract (stub Stripe balance/account/v2 fetches)
   const origFetch = globalThis.fetch;
