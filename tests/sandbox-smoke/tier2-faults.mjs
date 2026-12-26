@@ -123,6 +123,7 @@ export async function runTier2Faults({ config, http, control, quiet = false }) {
   let playSession = null;
   let creatorSession = null;
   let createdAccount = false;
+  let smokeUserId = '';
 
   // 0. Unauthenticated fault-control & inbox security gates (run even without SANDBOX_CONTROL_TOKEN)
   await r.check('control auth gate: unauthenticated /__sandbox/faults (GET/POST) rejected (401/403)', async () => {
@@ -234,10 +235,12 @@ export async function runTier2Faults({ config, http, control, quiet = false }) {
       assert.equal(confirm.status, 200, `POST /api/auth/signup/confirm expected 200, got ${confirm.status}: ${confirm.text.slice(0, 300)}`);
       assertHostOnlyCookies(confirm.setCookies, 'Play signup confirm');
       createdAccount = true;
+      if (confirm.json?.user?.id) smokeUserId = String(confirm.json.user.id);
 
       const me = await playSession.get('/api/me');
       assert.equal(me.status, 200);
       assert.equal(me.json?.user?.email?.toLowerCase(), smokeEmail.toLowerCase(), 'ephemeral smoke account not authenticated');
+      if (me.json?.user?.id) smokeUserId = String(me.json.user.id);
     });
 
     await r.check(`Email adapter: full error matrix (${TIER2_FAULT_MATRIX.email.errors.join(', ')}) handled cleanly`, async () => {
@@ -490,7 +493,10 @@ export async function runTier2Faults({ config, http, control, quiet = false }) {
         const delAcct = await playSession.post('/api/account/delete', {}).catch(() => null);
         assert.ok(!delAcct || delAcct.status === 200 || delAcct.status === 401, `ephemeral account delete failed: ${delAcct?.status}`);
       }
-      await control.clearState(runId).catch(() => null);
+      await control.clearState(runId, {
+        user_ids: smokeUserId ? [smokeUserId] : [],
+        emails: [smokeEmail],
+      }).catch(() => null);
       for (const ch of ['email', 'push', 'ads', 'norulo']) {
         await control.clearInbox(ch).catch(() => null);
       }

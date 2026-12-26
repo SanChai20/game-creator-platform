@@ -597,9 +597,16 @@ export function createControlClient(http, config) {
     });
   }
 
-  async function clearState(prefix = '') {
+  async function clearState(prefix = '', extra = {}) {
     const qs = prefix ? `?prefix=${encodeURIComponent(prefix)}` : '';
+    const payload = {
+      ...(prefix ? { prefix } : {}),
+      ...(Array.isArray(extra?.user_ids) && extra.user_ids.length ? { user_ids: extra.user_ids } : {}),
+      ...(Array.isArray(extra?.project_ids) && extra.project_ids.length ? { project_ids: extra.project_ids } : {}),
+      ...(Array.isArray(extra?.emails) && extra.emails.length ? { emails: extra.emails } : {}),
+    };
     return http.del(`${base}/__sandbox/state${qs}`, {
+      ...(Object.keys(payload).length ? { json: payload } : {}),
       noRetry: true,
       headers: authHeaders(),
     });

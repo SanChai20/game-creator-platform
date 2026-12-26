@@ -305,6 +305,7 @@ test('control client attaches auth/fault headers and guarantees fault cleanup in
       path: new URL(url).pathname,
       auth: h.get('authorization'),
       sbxToken: h.get('x-sandbox-token'),
+      body: typeof init.body === 'string' ? JSON.parse(init.body) : null,
     });
     return makeMockResponse({ ok: true }, { status: 200 });
   });
@@ -323,13 +324,18 @@ test('control client attaches auth/fault headers and guarantees fault cleanup in
     /simulated assertion failure/,
   );
 
-  assert.equal(trace.length, 2);
+  await control.clearState('sbx_smoke_unit', { user_ids: ['u_tombstone_1'] });
+
+  assert.equal(trace.length, 3);
   assert.equal(trace[0].method, 'POST');
   assert.equal(trace[0].path, '/__sandbox/faults');
   assert.equal(trace[0].auth, 'Bearer sbx-secret-token-xyz');
   assert.equal(trace[1].method, 'DELETE');
   assert.equal(trace[1].path, '/__sandbox/faults/norulo');
   assert.equal(trace[1].auth, 'Bearer sbx-secret-token-xyz');
+  assert.equal(trace[2].method, 'DELETE');
+  assert.equal(trace[2].path, '/__sandbox/state');
+  assert.deepEqual(trace[2].body, { prefix: 'sbx_smoke_unit', user_ids: ['u_tombstone_1'] });
 });
 
 test('all 4 smoke modules pass against a full 1:1 Stripe Connect + USD mock sandbox server and clean up faults', async () => {
@@ -353,6 +359,7 @@ test('all 4 smoke modules pass against a full 1:1 Stripe Connect + USD mock sand
   const pushSubs = new Set();
   const validCrons = new Set(CRON_LANES.map((c) => c.cron));
   let deletedAccount = false;
+  let clearStateBody = null;
 
   const isControlAuthed = (h) =>
     h.get('authorization') === `Bearer ${TOKEN}` || h.get('x-sandbox-token') === TOKEN;
@@ -483,6 +490,7 @@ test('all 4 smoke modules pass against a full 1:1 Stripe Connect + USD mock sand
         );
       }
       if (p === '/__sandbox/state' && m === 'DELETE') {
+        clearStateBody = bodyJson;
         deletedAccount = true;
         return makeMockResponse({ ok: true, deleted_users: 0, deleted_projects: 0, cleared_faults: 0, cleared_inboxes: 0 }, { status: 200, headers: baseHeaders });
       }
@@ -853,6 +861,12 @@ test('all 4 smoke modules pass against a full 1:1 Stripe Connect + USD mock sand
   assert.ok(s4.passed >= 13, `expected >=13 tier2-faults checks across 8 Tier-2 adapters, got ${s4.passed}`);
   assert.equal(activeFaults.size, 0, 'all faults must be cleared in finally');
   assert.equal(deletedAccount, true, 'ephemeral smoke account must be deleted in finally');
+  assert.ok(clearStateBody && typeof clearStateBody === 'object', 'DELETE /__sandbox/state must receive JSON body');
+  assert.ok(
+    Array.isArray(clearStateBody.user_ids) && clearStateBody.user_ids.includes('u_smoke'),
+    `DELETE /__sandbox/state must include smoke user_ids to purge GDPR tombstone, got ${JSON.stringify(clearStateBody)}`,
+  );
+  assert.match(String(clearStateBody.prefix || ''), /^sbx_smoke_/);
 });
 
 test('negative regression: /__sandbox/health rejects legacy vendor tiers, GBP, or live Stripe', async () => {
