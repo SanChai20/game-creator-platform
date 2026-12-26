@@ -114,7 +114,11 @@ export async function runCommercePayoutsSuite(shared) {
 
   // 1. Control health check & Stripe Connect + USD sandbox precondition assertions
   await check('Sandbox /__sandbox/health verifies sandbox stage, USD currency, stripe_connect_direct, and zero legacy keys', async () => {
-    const unauth = await createHttpClient(config.play, { allowLocalhost: config.allowLocalhost }).get('/__sandbox/health', { anonymous: true });
+    const unauth = await createHttpClient(config.play, {
+      allowLocalhost: config.allowLocalhost,
+      cfAccessClientId: config.cfAccessClientId,
+      cfAccessClientSecret: config.cfAccessClientSecret,
+    }).get('/__sandbox/health', { unauthenticated: true });
     assert.ok([401, 403].includes(unauth.status), `unauthenticated /__sandbox/health must be 401/403, got ${unauth.status}`);
 
     if (!control.hasToken()) {
@@ -593,10 +597,14 @@ export async function runCommercePayoutsSuite(shared) {
 
   // 8. Cron money lane trigger via POST /__sandbox/cron
   await check('Cron money lane trigger via POST /__sandbox/cron (auth gate + execution)', async () => {
-    const unauth = await createHttpClient(config.play, { allowLocalhost: config.allowLocalhost }).post(
+    const unauth = await createHttpClient(config.play, {
+      allowLocalhost: config.allowLocalhost,
+      cfAccessClientId: config.cfAccessClientId,
+      cfAccessClientSecret: config.cfAccessClientSecret,
+    }).post(
       '/__sandbox/cron',
       { cron: CRON_LANES.money },
-      { anonymous: true },
+      { unauthenticated: true },
     );
     assert.ok([401, 403].includes(unauth.status), `unauthenticated /__sandbox/cron must return 401/403, got ${unauth.status}`);
 

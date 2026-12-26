@@ -141,7 +141,7 @@ export async function runTier2Faults({ config, http, control, quiet = false }) {
   await r.check('X-Sandbox-Fault without valid X-Sandbox-Token is ignored (fail-closed)', async () => {
     if (config.paytestKey) {
       const res = await http.get(`${playOrigin}/download/desktop/info.json`, {
-        anonymous: true,
+        unauthenticated: true,
         noRetry: true,
         headers: { 'x-paytest-key': config.paytestKey, 'x-sandbox-fault': 'desktop:500' },
       });
@@ -150,7 +150,7 @@ export async function runTier2Faults({ config, http, control, quiet = false }) {
       return;
     }
     const res = await http.get(`${playOrigin}/download/desktop/info.json`, {
-      anonymous: true,
+      unauthenticated: true,
       noRetry: true,
       headers: { 'x-sandbox-fault': 'desktop:500' },
     });

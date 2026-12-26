@@ -1006,4 +1006,28 @@ test('Admin-Only Sandbox Entry Gate blocks anonymous public traffic (403) and en
 
   const tamperedJwt = validJwt.slice(0, -4) + 'AAAA';
   assert.equal((await verifyCfAccessJwt(new Request('https://sandbox.hearthcade.com/', { headers: { 'cf-access-jwt-assertion': tamperedJwt } }), accessEnv, { fetchImpl: jwksFetch, nowSec })).ok, false);
+
+  // 6) Regression: immutable ASSETS.fetch headers on admin-sandbox.hearthcade.com/assets/* must not throw 500
+  const immutableAssetsEnv = makeSandboxEnv({
+    ASSETS: {
+      fetch: async () => {
+        const res = new Response('console.log("admin-asset");', {
+          status: 200,
+          headers: { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'public, max-age=31536000, immutable' },
+        });
+        Object.defineProperty(res.headers, 'set', {
+          value() { throw new TypeError("Can't modify immutable headers"); },
+        });
+        return res;
+      },
+    },
+  });
+  const adminAssetRes = await worker.fetch(
+    new Request('https://admin-sandbox.hearthcade.com/assets/admin-test.js', { headers: { 'x-sandbox-control-token': SBX_CONTROL_TOKEN } }),
+    immutableAssetsEnv,
+    CTX,
+  );
+  assert.equal(adminAssetRes.status, 200, 'admin-sandbox /assets/* with immutable ASSETS.fetch headers must return 200');
+  assert.equal(adminAssetRes.headers.get('x-frame-options'), 'DENY');
+  assert.equal(adminAssetRes.headers.get('x-robots-tag'), 'noindex, nofollow');
 });

@@ -1091,7 +1091,9 @@ const DYNAMIC_ENTITY_PATH = /^\/(?:g|creator|c|jams|collections|bundles|creator-
 app.all('*', async (c) => {
   const served = await c.env.ASSETS.fetch(c.req.raw);
   const method = c.req.method;
-  if ((method !== 'GET' && method !== 'HEAD') || served.status !== 200 || !(served.headers.get('content-type') || '').includes('text/html')) return served;
+  if ((method !== 'GET' && method !== 'HEAD') || served.status !== 200 || !(served.headers.get('content-type') || '').includes('text/html')) {
+    return new Response(served.body, served);
+  }
   const path = new URL(c.req.url).pathname.replace(/\/+$/, '') || '/';
   const siteKind = c.get('site'), sites = c.get('sites'), metaOrigin = siteKind === 'creator' ? sites.creator : siteKind === 'admin' ? sites.admin : sites.play;
   if (siteKind === 'admin' && (path === '/signup' || path === '/verify')) return c.redirect('/login', 302);
