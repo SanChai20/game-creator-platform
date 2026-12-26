@@ -33,6 +33,8 @@
     "test:adapters": "node tests/adapters-browser.mjs",
     "db:local": "wrangler d1 migrations apply gcp-db --local",
     "db:remote": "wrangler d1 migrations apply gcp-db --remote",
+    "db:sandbox:remote": "wrangler d1 migrations apply gcp-sandbox-db --remote -c wrangler.sandbox.jsonc",
+    "db:sandbox:check": "node scripts/check-migrations.mjs --db gcp-sandbox-db --config wrangler.sandbox.jsonc",
     "deploy": "node scripts/check-migrations.mjs && npm run build && wrangler deploy",
     "sandbox:deploy": "node scripts/sandbox-deploy.mjs",
     "sandbox:seed": "node scripts/sandbox-seed.mjs",
