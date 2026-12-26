@@ -94,9 +94,12 @@ check(S, 'SR2 reset succeeds when the selling account has no sales', r.status ==
 S = 'Safety lock';
 const nowMs = Date.now();
 async function stageTakeover(u) {
-  await sql('INSERT INTO account_signins (user_id, at, ip_hash, ua_hash, country) VALUES (?, ?, ?, ?, ?)', [u.id, nowMs - 10 * 86400000, 'ip_old_' + rid(4), 'ua_old_' + rid(4), 'US'], true);
+  const older = nowMs - 10 * 86400000;
+  await sql('UPDATE users SET totp_enabled_at = ? WHERE id = ? AND totp_enabled_at IS NOT NULL', [older, u.id], true);
+  await sql("UPDATE account_security SET at = ? WHERE user_id = ? AND kind = 'two_factor_on'", [older, u.id], true);
+  await sql('INSERT INTO account_signins (user_id, at, ip_hash, ua_hash, country) VALUES (?, ?, ?, ?, ?)', [u.id, older, 'ip_old_' + rid(4), 'ua_old_' + rid(4), 'US'], true);
   await sql('INSERT INTO account_signins (user_id, at, ip_hash, ua_hash, country) VALUES (?, ?, ?, ?, ?)', [u.id, nowMs - 3600000, 'ip_new_' + rid(4), 'ua_new_' + rid(4), 'GB'], true);
-  await sql("INSERT INTO account_security (user_id, at, kind, old_email) VALUES (?, ?, 'email_changed', ?)", [u.id, nowMs - 1800000, 'prev-' + u.email], true);
+  await sql("INSERT INTO account_security (user_id, at, kind, old_email) VALUES (?, ?, 'email_changed', ?)", [u.id, nowMs - 1800000, 'pt-prev-' + u.email], true);
 }
 
 // "No" flow: locks selling account, sales continue, admin unlocks

@@ -1,7 +1,7 @@
 // The creator risk model (docs/risk-model.md) on Stripe Connect + USD:
 // - Modes are off, shadow, flag (no 'hold' mode; Connect holds no creator balances).
 // - Charge reading job is 'sale charges' (reads from the creator's connected account).
-// - L3 pauses NEW SALES (checkout returns 409 selling_paused) while games stay online.
+// - L3 pauses NEW SALES (buyer checkout returns 409 not_for_sale; creator earnings reports risk.paused) while games stay online.
 // - Ban list holds cards only (risk_bans kind = 'card') feeding closed_relink_soft.
 import { t, user, buy, pay, sql, refundsOf, job, waitFor, sleep, check, note, notTestable, done } from './lib.mjs';
 
@@ -81,6 +81,12 @@ function bh(from, hours) {
 }
 const action = (cr, body) => admin.post(`/api/admin/risk/cases/${cr.id}/action`, { note: 'paytest 12', ...body });
 const status = async (cr) => (await cr.get('/api/console/earnings')).json?.risk;
+async function ensureSeller(cr) {
+  const u = (await sql('SELECT stripe_account, stripe_charges_enabled FROM users WHERE id = ?', [cr.id]))[0];
+  if (u?.stripe_account && u.stripe_charges_enabled) return;
+  const r = (await t('POST', 'seller', { user: cr.id })).json;
+  if (!r?.account || !r.ready) throw new Error('seller: ' + JSON.stringify(r));
+}
 function ipFor(id) { let h = 2166136261; for (const ch of id) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0; return `10.${(h >>> 16) & 255}.${(h >>> 8) & 255}.${(h & 255) || 1}`; }
 
 // ======================================================================================================================
@@ -138,12 +144,13 @@ check(S, 'RV1 value_transfer (strong, MOVE, red line) raised for $300 across 2 p
 check(S, 'RV2 behaviour alone never restricts: L2, new sales NOT paused', cV?.level === 2 && stV?.paused === false);
 check(S, 'RV3 red-line L2 due within 24 business hours', !!cV?.review_due_at && Math.abs(cV.review_due_at - (cV.level_since + bh(cV.level_since, 24))) < 1000);
 
+await ensureSeller(other);
 await buyPaid(V, other.games.O, 'pm_card_mastercard').then((x) => readCharges([x.id]));
 await evaluate(V.id);
 const cV2 = await caseOf(V.id), stV2 = await status(V);
 check(S, 'RV4 strong behaviour + strong attribution: L3 Restricted', cV2?.level === 3 && !!cV2.restricted_at);
 const blocked = await buy(await user('buyer'), V.games.A);
-check(S, 'RV4b at L3 new sales are PAUSED (checkout returns 409 selling_paused)', blocked.status === 409 && blocked.error === 'selling_paused', blocked);
+check(S, 'RV4b at L3 new sales are PAUSED (buyer checkout returns 409 not_for_sale)', blocked.status === 409 && blocked.error === 'not_for_sale', blocked);
 check(S, 'RV5 creator sees pause reason "connected" and review deadline, never the internal check name', stV2?.paused === true && stV2.reason === 'connected' && stV2.until === cV2.review_due_at && !JSON.stringify(stV2).includes('linked_strong') && !JSON.stringify(stV2).includes('value_transfer'), stV2);
 check(S, 'RV6 two strong families: risk index 70', cV2?.risk_index === 70, cV2?.risk_index);
 
@@ -160,14 +167,15 @@ check(S, 'RA3 appeal overturned: signals cleared, pause lifted, sales open again
 // ======================================================================================================================
 S = 'Reviewer pause';
 const slaL3 = await settingNow('risk_review_sla_hours_l3'), slaL2 = await settingNow('risk_review_sla_hours_l2'), slaAp = await settingNow('risk_review_sla_hours_appeal');
-const P1 = await user('creator', { games: { A: 199 } }), P2 = await user('creator', { games: { A: 199 } });
+const P1 = await user('creator', { games: { A: 199 } }), P2 = await user('creator', { seller: false, games: { A: 199 } });
 try {
   r = await action(P1, { action: 'pause' }); await evaluate(P1.id);
   const c1 = await caseOf(P1.id);
   await setting({ risk_review_sla_hours_l3: 8, risk_review_sla_hours_appeal: 4 });
   await action(P2, { action: 'pause' }); await evaluate(P2.id);
   const c2 = await caseOf(P2.id);
-  check(S, 'RP1 reviewer pause puts case at L3 and blocks new sales (selling_paused)', r.status === 200 && c1?.level === 3 && (await status(P1))?.paused === true && (await status(P1)).reason === 'review' && (await buy(await user('buyer'), P1.games.A)).error === 'selling_paused');
+  const p1Blocked = await buy(await user('buyer'), P1.games.A);
+  check(S, 'RP1 reviewer pause puts case at L3 and blocks new sales (409 not_for_sale)', r.status === 200 && c1?.level === 3 && (await status(P1))?.paused === true && (await status(P1)).reason === 'review' && p1Blocked.status === 409 && p1Blocked.error === 'not_for_sale', p1Blocked);
   check(S, 'RP2 A/B risk_review_sla_hours_l3 72 vs 8', Math.abs(c1.review_due_at - (c1.level_since + bh(c1.level_since, 72))) < 1000 && Math.abs(c2.review_due_at - (c2.level_since + bh(c2.level_since, 8))) < 1000);
   const tC = Date.now(), ap = await P2.post('/api/console/earnings/risk/appeal', { statement: 'paytest: please look again' }), tD = Date.now();
   check(S, 'RA4 A/B risk_review_sla_hours_appeal 4', ap.status === 200 && ap.json.due >= tC + bh(tC, 4) && ap.json.due <= tD + bh(tD, 4));
@@ -177,7 +185,8 @@ try {
 
 // ======================================================================================================================
 S = 'Card ban & relink';
-const X = await user('creator', { games: { A: 199 } }), Y = await user('creator', { games: { A: 199 } });
+const X = await user('creator', { seller: false, games: { A: 199 } }), Y = await user('creator', { seller: false, games: { A: 199 } });
+await ensureSeller(other);
 const xCard = await buyPaid(X, other.games.O, 'pm_card_amex');
 await readCharges([xCard.id]);
 r = await action(X, { action: 'finding', finding: 'minors', game: X.games.A.id });
