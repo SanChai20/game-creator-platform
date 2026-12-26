@@ -21,6 +21,7 @@ import {
   makePkce,
   makePushSubscription,
   parseSseEvents,
+  pinStableIpFamily,
   planCleanupSteps,
   resolveSandboxConfig,
   signNoruloAssertion,
@@ -242,6 +243,9 @@ export async function runSelfTest() {
  * `finally` cleanup and post-cleanup zero-residue verification.
  */
 export async function runLiveE2e(env = process.env, cliOpts = {}) {
+  if (env.SANDBOX_E2E_KEEP_AUTO_SELECT_FAMILY !== '1') {
+    pinStableIpFamily();
+  }
   const config = resolveSandboxConfig(env, { allowLocalhost: cliOpts.allowLocalhost === true });
   const run = createRunIdentity();
   const ledger = createCleanupLedger(run);

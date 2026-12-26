@@ -293,6 +293,7 @@ export async function mockSandboxAiIntercept(
     return {
       intercepted: true,
       result: {
+        sandbox_mock: true,
         choices: [{ message: { role: 'assistant', content: 'NOT_VALID_JSON{{{' } }],
         response: 'NOT_VALID_JSON{{{',
         usage: { prompt_tokens: 10, completion_tokens: 5 },
@@ -312,11 +313,12 @@ export async function mockSandboxAiIntercept(
         answers[qid] = { type: 'choice', choice: first, probabilities, confidence: 0.95 };
       }
     }
-    return { intercepted: true, result: { answers, usage: { prompt_tokens: 12, completion_tokens: 0 }, model } };
+    return { intercepted: true, result: { sandbox_mock: true, answers, usage: { prompt_tokens: 12, completion_tokens: 0 }, model } };
   }
   return {
     intercepted: true,
     result: {
+      sandbox_mock: true,
       choices: [{ message: { role: 'assistant', content: '{"verdict":"match","reason":"sandbox mock"}' } }],
       response: 'Sandbox mock AI reply.',
       usage: { prompt_tokens: 12, completion_tokens: 8 },

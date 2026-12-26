@@ -26,11 +26,13 @@ import {
   createControlClient,
   createHttpClient,
   createRunIdentity,
+  estimateServerClockSkewMs,
   fetchTextWithTransportRetry,
   isTransientTransportError,
   makePkce,
   makePushSubscription,
   parseSseEvents,
+  pinStableIpFamily,
   planCleanupSteps,
   resolveSandboxConfig,
   signNoruloAssertion,
@@ -38,6 +40,7 @@ import {
   totpAtStep,
   totpNow,
   validateSandboxOrigin,
+  waitForSafeTotpBaseStep,
 } from './sandbox-e2e/lib.mjs';
 import { SUITES, parseCliArgs, runLiveE2e, runSelfTest } from './sandbox-e2e/run.mjs';
 import { assertGameHostCookies, buildCreateProjectArgs, buildMinimalGameFiles } from './sandbox-e2e/creator-game-host.mjs';
@@ -899,4 +902,34 @@ test('transport retry recovers from UND_ERR_SOCKET / ECONNRESET drops without ev
     /fetch failed/,
   );
   assert.equal(noRetryAttempts, 1);
+});
+
+test('server-clock TOTP alignment and IP-family pinning helpers avoid clock-skew and rollover flakes', async () => {
+  assert.equal(typeof pinStableIpFamily, 'function');
+
+  // HTTP Date truncation midpoint (+500ms) minus local time
+  const serverSecMs = Date.UTC(2026, 11, 26, 12, 30, 17);
+  const resWithDate = { headers: new Headers({ date: new Date(serverSecMs).toUTCString() }) };
+  assert.equal(estimateServerClockSkewMs(resWithDate, serverSecMs - 1500), 2000);
+  assert.equal(estimateServerClockSkewMs({ headers: new Headers() }, serverSecMs), 0);
+
+  // Mid-window (10s into 30s step): zero sleep, returns aligned step directly
+  let slept = 0;
+  let clock = 300_000 + 10_000;
+  const stepMid = await waitForSafeTotpBaseStep(0, {
+    nowFn: () => clock,
+    sleepFn: async (ms) => { slept += ms; clock += ms; },
+  });
+  assert.equal(slept, 0);
+  assert.equal(stepMid, 10);
+
+  // Near rollover (27s into step 10 with +1.5s server skew -> 28.5s into step 10): waits cleanly into step 11
+  slept = 0;
+  clock = 300_000 + 27_000;
+  const stepRolled = await waitForSafeTotpBaseStep(1_500, {
+    nowFn: () => clock,
+    sleepFn: async (ms) => { slept += ms; clock += ms; },
+  });
+  assert.equal(slept, 3_000);
+  assert.equal(stepRolled, 11);
 });

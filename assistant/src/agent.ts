@@ -97,6 +97,9 @@ export interface AiCallRecord {
 /** Records one assistant LLM turn in D1 `ai_calls`; telemetry errors never break a turn. */
 export async function recordAiCall(env: Pick<AEnv, 'DB'>, r: AiCallRecord): Promise<void> {
   if (!env?.DB) return;
+  const isSandbox = typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox';
+  const provider = isSandbox ? 'sandbox-mock' : (r.provider || 'workers-ai');
+  const cost = isSandbox ? 0 : costMicro(r.model, r.tokensIn, r.tokensOut);
   try {
     await env.DB.prepare(
       'INSERT INTO ai_calls (at, task, model, provider, attempt, ok, ms, tokens_in, tokens_out, cost_micro, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -104,13 +107,13 @@ export async function recordAiCall(env: Pick<AEnv, 'DB'>, r: AiCallRecord): Prom
       Date.now(),
       r.task || 'creator_assistant',
       r.model,
-      r.provider || 'workers-ai',
+      provider,
       r.attempt,
       r.ok ? 1 : 0,
       Math.max(0, Math.round(r.ms)),
       Math.max(0, r.tokensIn),
       Math.max(0, r.tokensOut),
-      costMicro(r.model, r.tokensIn, r.tokensOut),
+      cost,
       r.error ? String(r.error).slice(0, 300) : null,
     ).run().catch(() => {});
   } catch { /* telemetry must never break an assistant turn */ }

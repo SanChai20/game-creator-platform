@@ -4,6 +4,8 @@
 // and mandatory `finally` cleanup ledger with zero-residue read-back verification.
 import assert from 'node:assert/strict';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
+import dns from 'node:dns';
+import net from 'node:net';
 
 export const PROD_GUARD_EXIT_CODE = 2;
 export const SKIP = Symbol('skip');
@@ -80,6 +82,16 @@ export class CleanupVerificationError extends Error {
 }
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Pins DNS resolution to IPv4-first and disables Node.js Happy Eyeballs (`autoSelectFamily`)
+ * so dual-stack hosts do not randomly alternate between IPv6 and IPv4 across TCP sockets mid-run,
+ * which would change `cf-connecting-ip` and break IP-bound checks (login cooldown & Play <-> Creator handoff).
+ */
+export function pinStableIpFamily() {
+  if (typeof dns.setDefaultResultOrder === 'function') dns.setDefaultResultOrder('ipv4first');
+  if (typeof net.setDefaultAutoSelectFamily === 'function') net.setDefaultAutoSelectFamily(false);
+}
 
 const TRANSIENT_TRANSPORT_CODES = Object.freeze(new Set([
   'UND_ERR_SOCKET',
@@ -1108,6 +1120,38 @@ export function totpAtStep(secretBase32, step) {
 export function totpNow(secretBase32, offsetSteps = 0, nowMs = Date.now()) {
   const step = Math.floor(nowMs / 1000 / 30) + offsetSteps;
   return totpAtStep(secretBase32, step);
+}
+
+/**
+ * Estimates `(serverTimeMs - localTimeMs)` from an HTTP response `Date` header.
+ * Adds +500ms to account for HTTP `Date` 1-second truncation; returns `0` when absent/unparseable.
+ */
+export function estimateServerClockSkewMs(res, receivedAtMs = Date.now()) {
+  const dateHeader = typeof res?.headers?.get === 'function'
+    ? res.headers.get('date')
+    : res?.headers?.date || res?.headers?.Date || null;
+  if (!dateHeader) return 0;
+  const parsed = Date.parse(String(dateHeader));
+  if (!Number.isFinite(parsed)) return 0;
+  return (parsed + 500) - receivedAtMs;
+}
+
+/**
+ * Returns a 30-second TOTP step index aligned to the server clock (`nowFn() + skewMs`), waiting past
+ * an imminent step rollover (`msIntoStep >= safeWindowCutoffMs`) so `baseStep - 1` cannot expire
+ * mid-RTT against `WINDOW = 1`.
+ */
+export async function waitForSafeTotpBaseStep(skewMs = 0, opts = {}) {
+  const nowFn = typeof opts.nowFn === 'function' ? opts.nowFn : Date.now;
+  const sleepFn = typeof opts.sleepFn === 'function' ? opts.sleepFn : sleep;
+  const safeWindowCutoffMs = Number.isFinite(opts.safeWindowCutoffMs) ? opts.safeWindowCutoffMs : 23_000;
+  const marginMs = Number.isFinite(opts.marginMs) ? opts.marginMs : 1_500;
+  const estNowMs = nowFn() + skewMs;
+  const msIntoStep = ((estNowMs % 30_000) + 30_000) % 30_000;
+  if (msIntoStep >= safeWindowCutoffMs) {
+    await sleepFn((30_000 - msIntoStep) + marginMs);
+  }
+  return Math.floor((nowFn() + skewMs) / 30_000);
 }
 
 /** Stripe `Stripe-Signature` header (`t=<ts>,v1=<hex>`). */

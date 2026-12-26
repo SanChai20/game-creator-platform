@@ -87,8 +87,11 @@ export const providerOf = (model: string) => PROVIDERS.find((p) => p.matches(mod
 // ----- logging and the unified atomic daily cap --------------------------------------------------------------------
 const day = (at = Date.now()) => new Date(at).toISOString().slice(0, 10);
 async function logCall(env: Env, r: { task: string; model: string; provider: string; attempt: number; ok: boolean; ms: number; tokensIn: number; tokensOut: number; error?: string }) {
+  const isSandbox = typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox';
+  const provider = isSandbox ? 'sandbox-mock' : r.provider;
+  const cost = isSandbox ? 0 : costMicro(r.model, r.tokensIn, r.tokensOut);
   await env.DB.prepare('INSERT INTO ai_calls (at, task, model, provider, attempt, ok, ms, tokens_in, tokens_out, cost_micro, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .bind(Date.now(), r.task, r.model, r.provider, r.attempt, r.ok ? 1 : 0, Math.round(r.ms), r.tokensIn, r.tokensOut, costMicro(r.model, r.tokensIn, r.tokensOut), r.error ? r.error.slice(0, 300) : null).run().catch(() => {});
+    .bind(Date.now(), r.task, r.model, provider, r.attempt, r.ok ? 1 : 0, Math.round(r.ms), r.tokensIn, r.tokensOut, cost, r.error ? r.error.slice(0, 300) : null).run().catch(() => {});
 }
 
 export interface BudgetOpts { day?: string; scope?: string; cap?: number; requireAi?: boolean; owner?: string | null }

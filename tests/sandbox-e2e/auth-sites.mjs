@@ -4,8 +4,10 @@ import assert from 'node:assert/strict';
 import {
   createHttpClient,
   createSuiteContext,
+  estimateServerClockSkewMs,
   loginWithEmailOtp,
-  totpNow,
+  totpAtStep,
+  waitForSafeTotpBaseStep,
 } from './lib.mjs';
 
 export const SUITE_NAME = 'auth-sites';
@@ -125,12 +127,20 @@ export async function runAuthSitesSuite(shared) {
     }).post('/api/auth/login/verify', { challenge: login.challenge, code: login.code }, { withSandboxToken: true });
     assert.equal(replayRes.status, 401, `replayed OTP code should return 401, got ${replayRes.status}`);
 
-    // Negative: explicit rate-limit cooldown check (pass entry gate with x-sandbox-rate-limit: enforce so D1 rate limit still fires)
+    // Negative: explicit rate-limit cooldown check.
+    // When Cloudflare Access Service Token is configured, omit controlToken/paytestKey entirely so
+    // the Worker runs with zero rate-limit bypass context while CF Access satisfies the entry gate;
+    // otherwise pass controlToken + `x-sandbox-rate-limit: enforce` so D1 rate limits still fire.
     const rlEmail = run.email('rl_probe', 'sandbox-e2e.invalid');
+    const hasCfAccess = !config.allowLocalhost && Boolean(
+      (config.cfAccessClientId || process.env.CF_ACCESS_CLIENT_ID)
+      && (config.cfAccessClientSecret || process.env.CF_ACCESS_CLIENT_SECRET),
+    );
     const rlClient = createHttpClient(config.play, {
       allowLocalhost: config.allowLocalhost,
-      controlToken: config.controlToken,
-      paytestKey: config.paytestKey,
+      ...(hasCfAccess ? {} : { controlToken: config.controlToken, paytestKey: config.paytestKey }),
+      cfAccessClientId: config.cfAccessClientId || undefined,
+      cfAccessClientSecret: config.cfAccessClientSecret || undefined,
     });
     const rlHeaders = { 'x-sandbox-rate-limit': 'enforce' };
     const first = await rlClient.post('/api/auth/login', { email: rlEmail }, { headers: rlHeaders });
@@ -147,25 +157,33 @@ export async function runAuthSitesSuite(shared) {
     assert.ok(setup.json?.secret && String(setup.json.uri || '').startsWith('otpauth://totp/'), '2FA setup missing secret/otpauth URI');
     totpSecret = setup.json.secret;
 
-    // Negative: wrong TOTP code during enable
-    const wrongSetupCode = totpNow(totpSecret, -1) === '000000' ? '111111' : '000000';
+    // Negative: wrong TOTP code during enable (avoid all nearby valid steps)
+    const setupSkewMs = estimateServerClockSkewMs(setup);
+    const approxStep = Math.floor((Date.now() + setupSkewMs) / 30_000);
+    const validNearby = new Set([-2, -1, 0, 1, 2].map((d) => totpAtStep(totpSecret, approxStep + d)));
+    const wrongSetupCode = ['000000', '111111', '222222', '333333', '444444', '555555'].find((c) => !validNearby.has(c)) || '999999';
     const badEnable = await primary.client.post('/api/account/2fa/enable', { code: wrongSetupCode }, { withSandboxToken: true });
     assert.equal(badEnable.status, 400, `bad 2FA enable code should return 400, got ${badEnable.status}`);
 
-    // Positive: enable at step -1 so step 0 and step +1 remain valid within WINDOW=1 without waiting 30s
-    const enableCode = totpNow(totpSecret, -1);
+    // Align to server clock and avoid imminent 30s step rollover so step -1, 0, +1 all fall cleanly
+    // inside WINDOW=1 without racing clock skew or network RTT.
+    const clockSkewMs = estimateServerClockSkewMs(badEnable);
+    const baseStep = await waitForSafeTotpBaseStep(clockSkewMs);
+
+    // Positive: enable at baseStep - 1 so baseStep and baseStep + 1 remain valid within WINDOW=1 without waiting 30s
+    const enableCode = totpAtStep(totpSecret, baseStep - 1);
     const enabled = await primary.client.post('/api/account/2fa/enable', { code: enableCode }, { withSandboxToken: true });
     assert.equal(enabled.status, 200, `2FA enable failed (${enabled.status}): ${enabled.text.slice(0, 300)}`);
     assert.ok(Array.isArray(enabled.json?.recovery_codes) && enabled.json.recovery_codes.length === 10, 'expected 10 recovery codes');
     recoveryCodes = enabled.json.recovery_codes;
     primary.recoveryCodes = recoveryCodes;
 
-    // Step-up confirmation: negative then positive (step 0)
+    // Step-up confirmation: negative then positive (baseStep)
     const badStepUp = await primary.client.post('/api/account/confirm/two-factor', { code: '999999' }, { withSandboxToken: true });
     assert.equal(badStepUp.status, 401, `bad TOTP step-up should return 401, got ${badStepUp.status}`);
     const goodStepUp = await primary.client.post(
       '/api/account/confirm/two-factor',
-      { code: totpNow(totpSecret, 0) },
+      { code: totpAtStep(totpSecret, baseStep) },
       { withSandboxToken: true },
     );
     assert.equal(goodStepUp.status, 200, `valid TOTP step-up failed (${goodStepUp.status}): ${goodStepUp.text.slice(0, 200)}`);
@@ -185,10 +203,10 @@ export async function runAuthSitesSuite(shared) {
     );
     assert.equal(bad2fa.status, 401, `bad 2FA challenge code should return 401, got ${bad2fa.status}`);
 
-    // Positive: step +1 TOTP (or recovery code fallback if clock ticked across boundary)
+    // Positive: baseStep + 1 TOTP (or recovery code fallback if clock ticked across boundary)
     let pass2fa = await login2.client.post(
       '/api/auth/login/code',
-      { challenge: login2.verify.json.challenge, code: totpNow(totpSecret, 1) },
+      { challenge: login2.verify.json.challenge, code: totpAtStep(totpSecret, baseStep + 1) },
       { withSandboxToken: true },
     );
     if (pass2fa.status !== 200) {
@@ -238,23 +256,24 @@ export async function runAuthSitesSuite(shared) {
     const code = issued.json?.code;
     assert.ok(typeof code === 'string' && code.length >= 20, 'handoff code missing');
 
-    creatorClient = createHttpClient(config.creator, {
+    const pendingCreatorClient = createHttpClient(config.creator, {
       allowLocalhost: config.allowLocalhost,
       controlToken: config.controlToken,
     });
-    ledger.addSession(creatorClient, 'auth:creator-handoff', config.creator);
 
     // Peek on Creator origin
-    const peek = await creatorClient.post('/api/auth/handoff/peek', { code }, { withSandboxToken: true });
+    const peek = await pendingCreatorClient.post('/api/auth/handoff/peek', { code }, { withSandboxToken: true });
     assert.equal(peek.status, 200, `handoff peek failed (${peek.status}): ${peek.text.slice(0, 200)}`);
     assert.equal(peek.json?.signed_in, false);
     assert.ok(peek.json?.account?.name, `peek missing account details: ${JSON.stringify(peek.json)}`);
 
     // Redeem on Creator origin
-    const redeem = await creatorClient.post('/api/auth/handoff/redeem', { code }, { withSandboxToken: true });
+    const redeem = await pendingCreatorClient.post('/api/auth/handoff/redeem', { code }, { withSandboxToken: true });
     assert.equal(redeem.status, 200, `handoff redeem failed (${redeem.status}): ${redeem.text.slice(0, 200)}`);
     assert.equal(redeem.json?.signed_in, true);
     assert.equal(redeem.json?.carried, true);
+    creatorClient = pendingCreatorClient;
+    ledger.addSession(creatorClient, 'auth:creator-handoff', config.creator);
     if (config.creator.startsWith('https://')) {
       const sc = redeem.parsedCookies.find((c) => c.name === '__Host-gcp_session');
       assert.ok(sc && !sc.attrs.domain, `creator handoff must set host-only __Host-gcp_session: ${JSON.stringify(redeem.setCookies)}`);

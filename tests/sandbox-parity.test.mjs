@@ -28,6 +28,7 @@ const { injectMeta, SANDBOX_ROBOTS_TXT } = await import('../src/seo.ts');
 const { sendMail, drainOutbox, enqueueMail } = await import('../src/mail.ts');
 const { notify, saveSubscription, subscribed } = await import('../src/push.ts');
 const { runAi } = await import('../src/ai-gateway.ts');
+const { write: aiWrite, decide: aiDecideTask } = await import('../src/ai.ts');
 const { browserVerify } = await import('../src/verify.ts');
 const { stripe, stripeV2, verifyWebhook } = await import('../src/stripe.ts');
 const { getSettings, putSettings } = await import('../src/settings.ts');
@@ -744,6 +745,27 @@ test('Tier 2 Email, Norulo, Ads, Turnstile (+ rate-limit bypass), TURN, Push, De
     await assert.rejects(() => rateLimit(env, 'sbx_rl_probe', 2, 60), /Too many attempts/);
   });
 
+  // With X-Sandbox-Control-Token + X-Sandbox-Rate-Limit: enforce, /api/auth/login enforces 45s cooldown per IP
+  const rlEnforceHeaders = {
+    origin: 'https://sandbox.hearthcade.com',
+    'content-type': 'application/json',
+    'cf-connecting-ip': '203.0.113.42',
+    'x-sandbox-control-token': SBX_CONTROL_TOKEN,
+    'x-sandbox-rate-limit': 'enforce',
+  };
+  const rlLogin1 = await worker.fetch(new Request('https://sandbox.hearthcade.com/api/auth/login', {
+    method: 'POST',
+    headers: rlEnforceHeaders,
+    body: JSON.stringify({ email: 'rl_enforce@sandbox-e2e.invalid' }),
+  }), env, CTX);
+  assert.equal(rlLogin1.status, 200, 'first login probe with x-sandbox-rate-limit: enforce succeeds');
+  const rlLogin2 = await worker.fetch(new Request('https://sandbox.hearthcade.com/api/auth/login', {
+    method: 'POST',
+    headers: rlEnforceHeaders,
+    body: JSON.stringify({ email: 'rl_enforce@sandbox-e2e.invalid' }),
+  }), env, CTX);
+  assert.equal(rlLogin2.status, 429, 'immediate second login probe from same IP with x-sandbox-rate-limit: enforce returns 429');
+
   // #5 TURN: ok + graceful STUN-only fallback on 503/timeout/empty
   await putSettings(env, { social_enabled: true, parties_enabled: true, party_voice_enabled: true });
   env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_turn', 'turn@example.com', 'Turn', '', 'user', 'active', ?)").run(t);
@@ -796,7 +818,21 @@ test('Tier 2 Email, Norulo, Ads, Turnstile (+ rate-limit bypass), TURN, Push, De
   const aiEnv = { ...env, AI: { run: async () => { aiCalled++; return { response: 'real-ai' }; } } };
   const defaultMockAi = await runAi(aiEnv, '@cf/meta/llama-3', { messages: [] });
   assert.equal(aiCalled, 0, 'default runAi() in sandbox must NEVER invoke real env.AI.run');
+  assert.equal(defaultMockAi.sandbox_mock, true);
   assert.ok(defaultMockAi.response);
+
+  // Zero-cost mock telemetry: src/ai.ts write() and decide() log provider='sandbox-mock' and cost_micro=0
+  const writeOut = await aiWrite(aiEnv, 'support_draft', 'You are helpful.', 'Hello player');
+  assert.ok(writeOut?.text);
+  const decideOut = await aiDecideTask(aiEnv, 'support_triage', { text: 'ok' }, { urgent: { type: 'noul', instructions: 'urgent?' } });
+  assert.equal(typeof decideOut?.answers?.urgent?.noul, 'number');
+  assert.equal(aiCalled, 0, 'aiWrite/aiDecideTask in sandbox must invoke 0 real Workers AI calls');
+  const platformAiRows = env.DB.sql.prepare('SELECT task, provider, cost_micro FROM ai_calls').all();
+  assert.ok(platformAiRows.length >= 2, 'ai_calls records platform sandbox mock calls');
+  for (const row of platformAiRows) {
+    assert.equal(row.provider, 'sandbox-mock', `sandbox ai_calls provider must be sandbox-mock, got ${row.provider}`);
+    assert.equal(row.cost_micro, 0, `sandbox ai_calls cost_micro must be 0, got ${row.cost_micro}`);
+  }
 
   await setSandboxFault(aiEnv, { vendor: 'ai', scenario: 'ok_mock', remaining: 1 });
   const mockedAi = await runAi(aiEnv, '@cf/meta/llama-3', { messages: [] });
@@ -888,6 +924,14 @@ test('Tier 2 Email, Norulo, Ads, Turnstile (+ rate-limit bypass), TURN, Push, De
   assert.match(busySse, /event: error/, 'ai:3040 emits SSE error');
   assert.match(busySse, /event: done/, 'ai:3040 still emits SSE done');
   assert.equal(assistantRealAiCalls, 0, 'ai:3040 invokes 0 real Workers AI calls');
+
+  // Every ai_calls row (platform + assistant) in sandbox records provider='sandbox-mock' and cost_micro=0
+  const allSandboxAiRows = env.DB.sql.prepare('SELECT task, provider, cost_micro FROM ai_calls').all();
+  assert.ok(allSandboxAiRows.some((r) => r.task === 'creator_assistant'), 'assistant sandbox mock turns logged in ai_calls');
+  for (const row of allSandboxAiRows) {
+    assert.equal(row.provider, 'sandbox-mock', `all sandbox ai_calls must have provider=sandbox-mock (${row.task})`);
+    assert.equal(row.cost_micro, 0, `all sandbox ai_calls must have cost_micro=0 (${row.task})`);
+  }
 });
 
 // ---- 6. Admin-Only Sandbox Entry Gate (Worker Defense-in-Depth) -----------------------------------------------------
