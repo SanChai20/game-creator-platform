@@ -1,18 +1,24 @@
-# CI and Cloudflare Workers Builds
+# CI and Cloudflare Workers Builds (Branch-Decoupled Live & Sandbox)
 
-HearthCade splits continuous integration and production deployment between **GitHub Actions** (PRs, non-`main` branches, Playwright matrices, runtime suites, and Tauri desktop releases) and **Cloudflare Workers Builds** (automatic build, check, and deploy on `main`).
+HearthCade strictly decouples **Production (Live)** and **Sandbox** by Git branch across both **GitHub Actions** and **Cloudflare Workers Builds**:
+
+- **`main` branch -> Production (Live) ONLY** (`game-creator-platform`, `hearthcade-assistant`, `gcp-db`, `gcp-games`, `gcp-oauth`). Non-`main` branches can NEVER touch production Workers, D1/R2/KV, or live secrets.
+- **`sandbox` branch -> Sandbox ONLY** (`game-creator-platform-sandbox`, `hearthcade-assistant-sandbox`, `gcp-sandbox-db`, `gcp-sandbox-games`, `gcp-sandbox-oauth`, Stripe Test keys).
+
+All new features and fixes are developed and verified in **`sandbox`** first, pass live Sandbox Smoke / E2E / `paytest` suites, and only then promote via Pull Request to **`main`**.
 
 ## Workflow Split
 
 | Workflow / System | Triggers | Purpose |
 | --- | --- | --- |
-| **Cloudflare Workers Builds** | Push to `main` only | Runs `build`, `typecheck`, `npm test`, checks D1 migrations, and deploys `game-creator-platform`. |
-| `.github/workflows/test.yml` | `pull_request`, `push` (`branches-ignore: [main]`), `workflow_dispatch` | Runs build, typecheck, sharded `npm test`, and Chromium `npm run test:browser` on PRs and non-`main` branches (including `feature/stripe-connect-usd`). |
+| **Cloudflare Workers Builds (Production)** | Push to `main` ONLY | Builds, runs `typecheck` + `sandbox:verify-dce` + `npm test`, checks `gcp-db` migrations, and deploys `game-creator-platform` (and `hearthcade-assistant` on `assistant/**` changes). |
+| **Cloudflare Workers Builds (Sandbox)** | Push to `sandbox` ONLY | Builds, runs `typecheck` + `sandbox:verify-dce`, checks `gcp-sandbox-db` migrations, and deploys `game-creator-platform-sandbox` (and `hearthcade-assistant-sandbox` on `assistant/**` changes). |
+| `.github/workflows/test.yml` | `pull_request`, `push` (`branches-ignore: [main]`), `workflow_dispatch` | Runs `build`, `typecheck`, `sandbox:verify-dce`, 4-config Wrangler `--dry-run`, sharded `npm test`, and Chromium `npm run test:browser` on PRs and non-`main` branches (including `sandbox` and feature branches). |
 | `.github/workflows/capture.yml` | `pull_request` (path-filtered), `workflow_dispatch` | Cross-browser SDK capture & capture contract Playwright suites (`chromium`, `firefox`, `webkit`). |
 | `.github/workflows/scroll-keys.yml` | `pull_request` (path-filtered), `workflow_dispatch` | Cross-browser scroll-keys Playwright suite. |
 | `.github/workflows/ad-prompt.yml` | `pull_request` (path-filtered), `workflow_dispatch` | Ad consent prompt Chromium Playwright suite + screenshots artifact. |
 | `.github/workflows/runtime-daily.yml` | `workflow_dispatch` only | Rooms, matches, and bots `wrangler dev` runtime suites (daily cron and PR auto-triggers disabled). |
-| `.github/workflows/desktop.yml` | Unchanged (`desktop/**` PR / `main` push / `workflow_dispatch`) | Builds Windows, macOS, and Linux Tauri shells and publishes `desktop-v<version>` GitHub releases. |
+| `.github/workflows/desktop.yml` | PR + `push: branches: [main]` (`desktop/**`) + `workflow_dispatch` | Builds Windows, macOS, and Linux Tauri shells and publishes `desktop-v<version>` GitHub releases (never triggered by `sandbox`). |
 
 ### Running Playwright Locally
 
@@ -31,41 +37,36 @@ npm run test:scroll-keys
 npm run test:ad-prompt
 ```
 
-## Cloudflare Workers Builds Dashboard Configuration
+## Cloudflare Workers Builds Trigger Matrix (Account `a659b71fbdcc5e9023f24bd247b76933`)
 
-Configure Workers Builds in the Cloudflare Dashboard under **Workers & Pages -> `game-creator-platform` -> Settings -> Builds & Deployments** (account `Horylo LLC`, ID `a659b71fbdcc5e9023f24bd247b76933`):
+Repository connection: `SanChai20/game-creator-platform` (GitHub `repo_id: 1455250334`, `NODE_VERSION=22`, `previews_enabled: false` on all 4 Workers):
 
-| Setting | Value |
-| --- | --- |
-| **Worker** | `game-creator-platform` |
-| **Git repository** | `SanChai20/game-creator-platform` |
-| **Production branch** | `main` |
-| **Root directory** | `/` |
-| **Build command** | `npm ci && npm run build && npm run typecheck && npm test` |
-| **Deploy command** | `node scripts/check-migrations.mjs && npx wrangler deploy` |
-| **Production branch builds** | Enabled for `main` **ONLY** |
-| **Non-production branch builds / Preview URLs** | **DISABLED** (must exclude `feature/stripe-connect-usd` and all PR / non-`main` branches) |
+| Worker | Environment | `git_repository.branch` & `branch_includes` | `path_includes` / `path_excludes` | Build command | Deploy command |
+| --- | --- | --- | --- | --- | --- |
+| `game-creator-platform` | **Production** | `["main"]` | `*` / excl. `*.md`, `docs/*`, `desktop/*`, `paytest/*` | `npm ci && npm run build && npm run typecheck && npm run sandbox:verify-dce && npm test` | `node scripts/check-migrations.mjs && npx wrangler deploy` |
+| `hearthcade-assistant` | **Production** | `["main"]` | `assistant/*`, `package.json`, `package-lock.json`, `tsconfig.json` / excl. `*.md`, `assistant/*.md` | `node scripts/prepare.mjs` | `npx wrangler deploy --minify -c assistant/wrangler.jsonc` |
+| `game-creator-platform-sandbox` | **Sandbox** | `["sandbox"]` | `*` / excl. `*.md`, `docs/*`, `desktop/*` | `npm ci && npm run build && npm run typecheck && npm run sandbox:verify-dce` | `node scripts/check-migrations.mjs --db gcp-sandbox-db --config wrangler.sandbox.jsonc && npx wrangler deploy -c wrangler.sandbox.jsonc` |
+| `hearthcade-assistant-sandbox` | **Sandbox** | `["sandbox"]` | `assistant/*`, `package.json`, `package-lock.json`, `tsconfig.json` / excl. `*.md`, `assistant/*.md` | `node scripts/prepare.mjs` | `npx wrangler deploy --minify -c assistant/wrangler.sandbox.jsonc` |
 
-> **Note on `hearthcade-assistant`**: `game-creator-platform` binds the `ASSISTANT` service (`assistant/wrangler.jsonc`). If `hearthcade-assistant` is deployed separately when `assistant/` changes, keep its `workers_dev: false` and `preview_urls: false` settings and deploy it before `game-creator-platform` (`npx wrangler deploy -c assistant/wrangler.jsonc`).
+### D1 Migrations & Non-Worker Artifacts (Run Before Push!)
 
-### Required Build Environment Variables / Secrets
+Cloudflare Workers Builds only deploys Worker code and Static Assets — it does **not** run `wrangler d1 migrations apply`. Both Platform deploy commands run `scripts/check-migrations.mjs` fail-closed and abort deployment if any SQL migration in `migrations/` has not yet been applied to that environment's D1 database:
 
-Set the following in the Workers Builds build environment so `scripts/check-migrations.mjs` (which runs `wrangler d1 migrations list gcp-db --remote`) and `npx wrangler deploy` succeed:
+1. **Before pushing `origin/sandbox`** (whenever `migrations/` changes):
+   ```sh
+   npm run db:sandbox:remote   # applies to gcp-sandbox-db ONLY (-c wrangler.sandbox.jsonc)
+   npm run db:sandbox:check    # verifies gcp-sandbox-db is up to date
+   ```
+   Never run `npm run db:remote` for Sandbox work — `db:remote` targets production `gcp-db`.
+2. **Before merging a PR into `main`** (whenever `migrations/` changes):
+   ```sh
+   npm run db:remote           # applies to production gcp-db ONLY (wrangler.jsonc)
+   ```
+3. **Non-Worker artifacts** (R2 static assets, Desktop releases, external webhooks/secrets): upload to the matching isolated target (`gcp-sandbox-games` vs `gcp-games`, `-c wrangler.sandbox.jsonc` vs `-c wrangler.jsonc`) before pushing the corresponding branch.
 
-- `CLOUDFLARE_API_TOKEN` — API token with `Workers Scripts:Edit`, `D1:Read` (or `Edit`), and `Workers Routes:Edit`
-- `CLOUDFLARE_ACCOUNT_ID` = `a659b71fbdcc5e9023f24bd247b76933`
+### Safety Invariants (`wrangler*.jsonc` & Branch Isolation)
 
-### Safety Invariants (`wrangler.jsonc` & Branch Exclusion)
-
-1. **Never enable PR Preview deploys or `preview_urls` on `wrangler.jsonc`**. `wrangler.jsonc` binds production resources (`gcp-db`, `gcp-games`, `OAUTH_KV`) and explicitly sets `"workers_dev": false` and `"preview_urls": false`.
-2. **Exclude `feature/stripe-connect-usd` and all non-`main` branches from Workers Builds**. Non-`main` branches are verified by GitHub Actions `test.yml` (`branches-ignore: [main]`) and must never trigger production-bound Workers Builds deployments.
-3. **Fail-closed migration gate**: `node scripts/check-migrations.mjs` aborts the deploy command before `wrangler deploy` if any migration in `migrations/` has not yet been applied to `gcp-db` (`npm run db:remote`).
-
-## CLI / API Probe & Optional Scoped API Setup
-
-Verified against `wrangler 4.161.0` and account `a659b71fbdcc5e9023f24bd247b76933`:
-
-- `npx wrangler builds --help` fails with `Unknown argument: builds` (`wrangler 4.161.0` has no `builds` subcommand).
-- Probing Cloudflare REST API endpoints (`/accounts/a659b71fbdcc5e9023f24bd247b76933/builds`, `/builds/workers/game-creator-platform/builds`, `/builds/repos`) with Wrangler's local OAuth token returns HTTP `403` (`{"success":false,"errors":[{"code":10000,"message":"Authentication error"}]}`) because Wrangler OAuth does not include `Workers CI` scopes.
-
-If you want to configure or inspect Workers Builds programmatically via `/accounts/a659b71fbdcc5e9023f24bd247b76933/builds/...`, create a dedicated Cloudflare API token with **Account -> Workers CI -> Edit** (`Workers CI Write`) and **Workers Metadata -> Read** (`Workers Metadata Read-Only`), then query or update triggers via the Cloudflare Workers Builds REST API (`/client/v4/accounts/a659b71fbdcc5e9023f24bd247b76933/builds/...`).
+1. **Standalone Wrangler configs**: Production uses `wrangler.jsonc` / `assistant/wrangler.jsonc` (`__HC_STAGE__="production"`). Sandbox uses standalone `wrangler.sandbox.jsonc` / `assistant/wrangler.sandbox.jsonc` (`__HC_STAGE__="sandbox"`) with 100% disjoint D1/R2/KV/RateLimit/AI Gateway/routes and zero `send_email` or `CF_API_TOKEN`.
+2. **Never enable PR Preview deploys or `preview_urls`** on any Worker (`workers_dev: false`, `preview_urls: false`, `previews_enabled: false`).
+3. **Zero cross-branch deployment**: Production Workers listen strictly to `main`; Sandbox Workers listen strictly to `sandbox`. Feature branches run GitHub Actions `test.yml` only and never deploy.
+4. **Fail-closed migration & DCE gates**: Every platform deploy verifies `sandbox:verify-dce` (0 sandbox/mock/paytest symbols in production bundles) and `scripts/check-migrations.mjs` against that environment's own D1 database.
