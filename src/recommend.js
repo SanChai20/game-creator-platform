@@ -97,13 +97,17 @@ export async function forYou(db, uid, limit = 12, t = now()) {
   const topTags = [...taste.tags].filter(([, w]) => w > 0).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([tag]) => tag);
   const coIds = [...coplay.keys()].slice(0, 200);
   const base = "p.status = 'live' AND p.hidden_at IS NULL AND COALESCE(p.age, 0) < 18 AND p.owner_id != ?";
-  const [a, b] = await Promise.all([
-    coIds.length ? db.prepare(`SELECT p.id, p.owner_id, p.tags, p.rating_sum, p.rating_count, p.plays, p.published_at FROM projects p WHERE ${base} AND p.id IN (${coIds.map(() => '?').join(',')})`).bind(uid, ...coIds).all() : { results: [] },
+  // Chunk IN (...) queries to <= 80 binds so D1's 100-variable statement limit is never exceeded (OPS-5).
+  const IN_CHUNK = 80;
+  const coChunks = [];
+  for (let i = 0; i < coIds.length; i += IN_CHUNK) coChunks.push(coIds.slice(i, i + IN_CHUNK));
+  const [coPages, b] = await Promise.all([
+    Promise.all(coChunks.map((part) => db.prepare(`SELECT p.id, p.owner_id, p.tags, p.rating_sum, p.rating_count, p.plays, p.published_at FROM projects p WHERE ${base} AND p.id IN (${part.map(() => '?').join(',')})`).bind(uid, ...part).all())),
     topTags.length ? db.prepare(`SELECT p.id, p.owner_id, p.tags, p.rating_sum, p.rating_count, p.plays, p.published_at FROM projects p WHERE ${base} AND EXISTS (SELECT 1 FROM json_each(p.tags) j WHERE j.value IN (${topTags.map(() => '?').join(',')}))
         ORDER BY p.recent DESC, p.plays DESC LIMIT ${LIMITS.candidates}`).bind(uid, ...topTags).all() : { results: [] },
   ]);
   const byId = new Map();
-  for (const r of [...a.results, ...b.results]) byId.set(r.id, { id: r.id, owner_id: r.owner_id, tags: parse(r.tags, []), rating: r.rating_count ? r.rating_sum / r.rating_count : 0, rating_count: r.rating_count, plays: r.plays, published_at: r.published_at });
+  for (const r of [...coPages.flatMap((p) => p.results), ...b.results]) byId.set(r.id, { id: r.id, owner_id: r.owner_id, tags: parse(r.tags, []), rating: r.rating_count ? r.rating_sum / r.rating_count : 0, rating_count: r.rating_count, plays: r.plays, published_at: r.published_at });
   return rank(taste, [...byId.values()], coplay, t, Math.min(LIMITS.max, limit));
 }
 

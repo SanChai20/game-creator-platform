@@ -7,6 +7,7 @@ import { eventMatchesKey } from '../../stripe-sandbox';
 import { inboxStripeEvent, processStripeEvent, retryStripeEvents } from '../../services/orders';
 import { readCapped } from '../../util';
 import { createRouter } from './shared';
+import type {} from '../../sandbox/stage';
 
 export { processStripeEvent, retryStripeEvents };
 
@@ -35,8 +36,10 @@ async function handleStripeWebhook(c: Ctx) {
   const body = await readWebhookText(c);
   if (body === null) return c.json({ error: 'Webhook payload too large.', code: 'too_large' }, 413);
   const { event, source } = await verifyWebhook(c.env, body, c.req.header('stripe-signature') || null);
-  // an event from the other mode than the key (a sandbox endpoint still pointing here after going live) changes nothing
-  if (!eventMatchesKey(c.env, event)) return c.json({ received: true, ignored: 'mode' });
+  // an event from the other mode than the key (or a live-mode event reaching Sandbox) changes nothing
+  if ((typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox' && event?.livemode === true) || !eventMatchesKey(c.env, event)) {
+    return c.json({ received: true, ignored: 'mode' });
+  }
   // A creator's selling account changed: a thin event that carries only the account's id. The account is read back from
   // Stripe, so nothing in the event is trusted beyond which account to look at. A failed read answers an error, and Stripe
   // sends the event again.
@@ -66,6 +69,7 @@ async function handleStripeWebhook(c: Ctx) {
 // Canonical mounted router at /webhooks
 export const webhooks = createRouter();
 webhooks.post('/stripe', handleStripeWebhook);
+webhooks.all('*', (c) => c.json({ error: 'Not found', code: 'not_found' }, 404));
 
 // Legacy compatibility paths mounted inside /api (and /api/v1)
 export const legacyWebhookRoutes = createRouter();

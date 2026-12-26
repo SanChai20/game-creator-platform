@@ -104,18 +104,23 @@ export async function beginTrial(env: Env, p: Project, s: Settings, userId: stri
     if (existing) {
       await settleOpenPlays(existing.play_id);
       const pl = await env.DB.prepare('SELECT closed FROM plays WHERE id = ?').bind(existing.play_id).first<{ closed: number }>();
-      let st = (await trialState(env, p, s, userId))!;
-      const left = Math.max(0, Math.ceil((existing.trial_until - t) / 1000));
-      if (left <= 0 || (pl?.closed && st.over)) throw new AppError(402, `Your ${st.minutes}-minute free trial is used up. Buy the game to keep playing.`, 'trial_over');
       // the same launch again (a retry after a lost answer) of a session its page had closed: it was open all along by
-      // the clock, so it is charged up to now and opened again, since a closed trial session is refused everywhere
-      // (session-binding.js, review 2026-12-20 F1)
-      if (pl?.closed) {
-        await chargeTrialUse(env.DB, existing.play_id, p.id, t);
-        await env.DB.prepare('UPDATE plays SET closed = 0 WHERE id = ?').bind(existing.play_id).run();
-        st = (await trialState(env, p, s, userId))!;
+      // the clock, so charge it up to now BEFORE checking whether the trial is exhausted (A084 F1 edge bug)
+      if (pl?.closed) await chargeTrialUse(env.DB, existing.play_id, p.id, t, existing.trial_until);
+      const st = (await trialState(env, p, s, userId))!;
+      const left = Math.max(0, Math.ceil((existing.trial_until - t) / 1000));
+      const elapsed = Math.max(0, Math.floor((t - existing.started_at) / 1000));
+      // The up-front TRIAL_MIN_CHARGE_S charge is already part of this launch's allowance; once elapsed >= TRIAL_MIN_CHARGE_S,
+      // remaining time is capped strictly by Math.min(left, st.remaining_seconds).
+      const remaining = Math.min(left, st.remaining_seconds + Math.max(0, TRIAL_MIN_CHARGE_S - elapsed));
+      if (left <= 0 || remaining <= 0 || (pl?.closed && st.over)) {
+        throw new AppError(402, `Your ${st.minutes}-minute free trial is used up. Buy the game to keep playing.`, 'trial_over');
       }
-      return { ...st, remaining_seconds: left, over: false, play_id: existing.play_id, started_at: existing.started_at, trial_until: existing.trial_until, resumed: true };
+      const capUntil = Math.min(existing.trial_until, t + remaining * 1000);
+      if (pl?.closed) {
+        await env.DB.prepare('UPDATE plays SET closed = 0, trial_until = MIN(COALESCE(trial_until, ?1), ?1) WHERE id = ?2').bind(capUntil, existing.play_id).run();
+      }
+      return { ...st, remaining_seconds: remaining, over: false, play_id: existing.play_id, started_at: existing.started_at, trial_until: capUntil, resumed: true };
     }
     await settleOpenPlays();
     const st = (await trialState(env, p, s, userId))!;

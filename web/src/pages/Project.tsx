@@ -23,6 +23,7 @@ import { BundlesCard, BundlesCardSkeleton } from '../bundle-ui';
 import { PublishElsewhereCard, PublishElsewhereCardSkeleton } from '../export-ui';
 import { CoverUpload } from '../cover-ui';
 import { UploadBuildCard, UploadBuildCardSkeleton } from '../upload-build';
+import { versionFileCount, versionNumber } from '../ux-helpers';
 import { PlayerFeaturesCard, PlayerFeaturesCardSkeleton } from '../player-features-ui';
 import { processingNote } from '../license-terms';
 // the game player, loaded when a preview opens: most visits to a project never open one
@@ -631,7 +632,10 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
 
   const working = !!data?.versions?.some((v: any) => ['queued', 'deploying', 'verifying'].includes(v.status));
   useEffect(() => { if (!working) return; const i = setInterval(() => { if (document.visibilityState === 'visible') void reload(); }, 4000); return () => clearInterval(i); }, [working, reload]);
-  useEffect(() => { if (data && open === null && data.versions?.[0]) setOpen(data.versions[0].version); }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const first = versionNumber(data?.versions?.[0]);
+    if (data && open === null && first !== null) setOpen(first);
+  }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (error && !data) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
   if (loading && !data) return <ProjectSkeleton id={id} section={section} />;
@@ -779,7 +783,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
                 {s.paid_games_enabled && data.sale && <SaleCard id={id} regular={reg} sale={data.sale as SaleView} canMonetize={canMonetize} reload={reload} />}
               </fieldset>
               <fieldset className="ap-readonly" disabled={readOnly || !canMonetize}>
-                {s.paid_games_enabled && s.trials_enabled !== false && <FreeTrial id={id} paid={p.price_cents > 0} trial={data.trial} max={Number(s.trial_max_minutes) || 120} reload={reload} />}
+                {s.paid_games_enabled && s.trials_enabled !== false && data.trial && <FreeTrial id={id} paid={p.price_cents > 0} trial={data.trial} max={Number(s.trial_max_minutes) || 120} reload={reload} />}
               </fieldset>
             </div>
             <div className="hc-col" style={{ gap: 20 }}>
@@ -922,7 +926,7 @@ export function Project({ id, section = 'overview' }: { id: string; section?: 'o
             <div className="fb-stack">
               <div ref={stageBox} inert={shot ? true : undefined}>
                 {pvOpen?.error && !preview && <Notice tone="bad" role="alert" actions={<Button size="sm" onClick={() => void playPreview()}>{t('Retry', '重试')}</Button>}>{pvOpen.error}</Notice>}
-                <Suspense fallback={null}><Stage ctl={stage} poster={null} seed={p.slug} url={preview} starting={!preview && !pvOpen?.error} orientation={previewOrient} viewport={screen.viewport} controls={versions.find((v) => v.version === p.preview_version)?.controls ?? null} onQuit={closePreview} tools={capture(false)} badge={capture(true)} onCaptureHook={setCanCapture} /></Suspense>
+                <Suspense fallback={null}><Stage ctl={stage} poster={null} seed={p.slug} url={preview} starting={!preview && !pvOpen?.error} orientation={previewOrient} viewport={screen.viewport} controls={versions.find((v) => versionNumber(v) === p.preview_version)?.controls ?? null} onQuit={closePreview} tools={capture(false)} badge={capture(true)} onCaptureHook={setCanCapture} /></Suspense>
               </div>
               {shot && <div className="fb-over"><FeedbackEditor projectId={id} shot={shot} onCancel={() => setShot(null)} onDone={() => { setShot(null); setFbStamp((n) => n + 1); }} /></div>}
             </div>
@@ -961,24 +965,29 @@ function ProjectVersionsCard({ id, project: p, initial, total, open, setOpen }: 
         <span className="hc-small">{VERSIONS_ASIDE()}</span>
       </header>
       <div>
-        {loading ? <Skeleton>{rows.map((v) => <SkVersion key={v.version} />)}</Skeleton> : rows.length ? rows.map((v) => (
-          <div className={'ver' + (open === v.version ? ' open' : '')} key={v.version}>
-            <button onClick={() => setOpen(open === v.version ? null : v.version)} aria-expanded={open === v.version}>
+        {loading ? <Skeleton>{rows.map((v, idx) => <SkVersion key={versionNumber(v) ?? idx} />)}</Skeleton> : rows.length ? rows.map((v, idx) => {
+          const ver = versionNumber(v);
+          const isOpen = ver !== null && open === ver;
+          const fileCount = versionFileCount(v);
+          const filesText = fileCount !== null ? `${fileCount} · ${bytes(v.bytes)}` : bytes(v.bytes);
+          return (
+          <div className={'ver' + (isOpen ? ' open' : '')} key={ver ?? idx}>
+            <button onClick={() => ver !== null && setOpen(isOpen ? null : ver)} aria-expanded={isOpen}>
               <span className="chev" aria-hidden="true" />
-              <b className="hc-code">v{v.version}</b><StatusBadge status={v.status} />
-              {p.live_version === v.version && <Badge tone="good" dot={false}>{t('Live', '线上')}</Badge>}
-              {p.preview_version === v.version && <Badge tone="info" dot={false}>{t('Preview', '预览')}</Badge>}
+              <b className="hc-code">{ver !== null ? `v${ver}` : 'v—'}</b><StatusBadge status={v.status} />
+              {ver !== null && p.live_version === ver && <Badge tone="good" dot={false}>{t('Live', '线上')}</Badge>}
+              {ver !== null && p.preview_version === ver && <Badge tone="info" dot={false}>{t('Preview', '预览')}</Badge>}
               {v.human_ok && <Badge dot={false}>{t('Verified by play', '试玩验证')}</Badge>}
               <span className="hc-mute clip" style={{ flex: 1, fontSize: 13 }}>{v.note || stageText(v.stage)}</span>
               <span className="hc-small" style={{ whiteSpace: 'nowrap' }}>{ago(v.created_at)}</span>
             </button>
-            {open === v.version && (
+            {isOpen && (
               <div className="body">
                 <div className="hc-col" style={{ gap: 12 }}>{v.report?.summary && <p>{v.report.summary}</p>}<Report v={v} /></div>
                 <div className="hc-col" style={{ gap: 12 }}>
                   {v.screenshot ? <a href={v.screenshot} target="_blank" rel="noreferrer"><img src={v.screenshot} alt={t('Verification screenshot', '验证截图')} /></a> : <EmptyState compact title={t('No screenshot', '暂无截图')} />}
                   <KeyValue items={[
-                    [t('Files', '文件'), `${v.files} · ${bytes(v.bytes)}`],
+                    [t('Files', '文件'), filesText],
                     v.report?.metrics && [t('Load time', '加载耗时'), `${v.report.metrics.loadMs} ms`],
                     v.report?.metrics && [t('Frame rate in check', '检查帧率'), `${v.report.metrics.fps} fps`],
                     [t('Created', '创建于'), dateTime(v.created_at)],
@@ -989,7 +998,8 @@ function ProjectVersionsCard({ id, project: p, initial, total, open, setOpen }: 
               </div>
             )}
           </div>
-        )) : <p className="hc-mute" style={{ padding: '0 24px 24px' }}>{t('No version yet. Ask your agent to run deploy_preview.', '还没有版本。让你的智能体执行 deploy_preview。')}</p>}
+          );
+        }) : <p className="hc-mute" style={{ padding: '0 24px 24px' }}>{t('No version yet. Ask your agent to run deploy_preview.', '还没有版本。让你的智能体执行 deploy_preview。')}</p>}
       </div>
       <div style={{ padding: '0 24px' }}><ListPager flush page={page} total={countTotal} perPage={VER_PER} onPage={setPage} /></div>
     </section>

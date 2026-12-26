@@ -149,11 +149,18 @@ async function runPreview(env: Env, job: PersistedJob, p: Project, v: Version, c
     await env.DB.batch([play.bind(sid, p.id, v.n, p.owner_id, now(), now()), play.bind(sid2, p.id, v.n, p.owner_id, now(), now())]);
     const token = await signPlayToken({ g: p.id, e: 'preview', u: verifierId(sid), n: 'Player', k: 'verify', s: sid, x }, key);
     const guestToken = await signPlayToken({ g: p.id, e: 'preview', u: verifierId(sid2), n: 'Player 2', k: 'verify', s: sid2, x }, key);
-    const mf = parseJson<{ usesWebGPU?: boolean; engine?: { usesWasm?: boolean }; compat?: { requirements?: { devices?: string[]; orientation?: string } } }>(v.manifest, {}), req = mf.compat?.requirements || {};
+    const mf = parseJson<{ usesWebGPU?: boolean; engine?: { usesWasm?: boolean }; network?: { connect?: string[] }; compat?: { requirements?: { devices?: string[]; orientation?: string } } }>(v.manifest, {}), req = mf.compat?.requirements || {};
     const device = { devices: Array.isArray(req.devices) && req.devices.length ? req.devices : ['desktop', 'tablet', 'mobile'], orientation: String(req.orientation || 'any'), wasm: !!mf.engine?.usesWasm };
     const out = await browserVerify(env, `${url}?gcp_t=${token}&gcp_autostart=1`, !!mf.usesWebGPU, job.origin, `${url}?gcp_t=${guestToken}&gcp_autostart=1`, device, p.status === 'live');
     report = out.report; shot = out.shot; frames = out.frames || [];
     report.deploy = health.detail;
+    // HOST-1: surface declared external origins (gcp.json "network.connect") into the version report for content reviewers.
+    const declaredOrigins = Array.isArray(mf.network?.connect) ? mf.network.connect.filter((o): o is string => typeof o === 'string' && !!o) : [];
+    if (declaredOrigins.length) {
+      report.declaredExternalOrigins = declaredOrigins;
+      report.conduct = { ...(report.conduct || {}), declaredExternalOrigins: declaredOrigins };
+      report.notes = [...(report.notes || []), `Declared external origins (gcp.json network.connect): ${declaredOrigins.join(', ')}.`];
+    }
   }
   let shotKey: string | null = null;
   if (shot) { shotKey = `shots/${p.id}/${v.n}.png`; await env.FILES.put(shotKey, shot, { httpMetadata: { contentType: 'image/png' } }); }

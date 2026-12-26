@@ -168,7 +168,7 @@
 :lang(zh) .pl-stage h1, :lang(ja) .pl-stage h1, :lang(ko) .pl-stage h1 { font-size: max(30px, min(clamp(48px, 7.6vw, 124px), 24cqi, calc(98cqi / var(--title-em, 4)), var(--title-fit))); }
 .pl-stage p { overflow-wrap: anywhere; font-size: max(14px, min(var(--fs-lg), calc(min(100cqi, 23em) * .9 * var(--blurb-lines, 3) / var(--blurb-len, 40)))); }
 .pl-stage h1, .pl-stage p { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; flex: none; }
-.pl-stage h1 { -webkit-line-clamp: 3; }
+.pl-stage h1 { -webkit-line-clamp: 3; line-height: 1.08; padding-bottom: .18em; margin-bottom: -.18em; }
 .pl-stage p { -webkit-line-clamp: 3; line-height: 1.5; }
 .pl-stage .acts { flex: none; }
 @media (min-width: 901px) {
@@ -277,6 +277,7 @@
 .pl-grid.sm { grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: var(--grid-row-gap, 32px) var(--grid-gap, 20px); }
 @media (max-width: 560px) {
   .pl-grid, .pl-grid.sm { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 12px; }
+  .pl-grid.pl-jam-entries.is-voting { grid-template-columns: minmax(0, 1fr); }
   .pl-grid .pl-card { gap: 12px; }
   .pl-grid .pl-card .t { display: grid; gap: 2px; }
   .pl-grid .pl-card .t b { font-size: var(--fs-md); }
@@ -413,6 +414,7 @@
 .pl-gh > .buy h1 { font-size: min(clamp(32px, 14cqi, 52px), max(24px, calc(96cqi / var(--word-em, 1)))); overflow-wrap: break-word; }
 .pl-gh > .buy h1[data-long-title] { font-size: min(clamp(26px, 10cqi, 36px), max(22px, calc(96cqi / var(--word-em, 1)))); }
 .pl-gh > .buy p { opacity: .86; font-size: var(--fs-lg); }
+.pl-gh > .buy .buy-note { font-size: var(--fs-sm); color: inherit; opacity: 1; }
 .pl-gh > .buy .price { display: flex; align-items: baseline; flex-wrap: wrap; gap: 12px; font: 800 40px/1 var(--font-sans); letter-spacing: -.03em; overflow-wrap: anywhere; }
 .pl-gh > .buy .price s { font-size: 20px; opacity: .6; font-weight: 600; }
 .pl-gh > .buy .price em { font-style: normal; font-size: 15px; height: 30px; padding: 0 12px; border-radius: 999px; background: rgb(0 0 0 / .2); display: inline-flex; align-items: center; font-weight: 700; letter-spacing: 0; }
@@ -506,7 +508,12 @@
 .pl-score .hc-meter > i { background: var(--key); }
 @media (max-width: 560px) { .pl-score { grid-template-columns: 1fr; gap: 18px; padding: 22px; } }
 
-.pl-star-pick { display: inline-flex; align-items: center; gap: 4px; }
+.pl-star-pick { display: inline-flex; align-items: center; gap: 4px; flex: none; max-width: 100%; }
+.pl-votebox { min-width: 0; }
+.pl-vote-row { flex-wrap: wrap; gap: 6px 10px; min-width: 0; }
+@media (max-width: 420px) {
+  .pl-vote-row { flex-direction: column; align-items: flex-start; }
+}
 .pl-star-pick button { width: 38px; height: 38px; border-radius: 10px; display: grid; place-items: center; color: var(--text-3); background: var(--fill); transition: background-color var(--dur-fast), color var(--dur-fast), transform 80ms; }
 .pl-star-pick button:hover { background: var(--fill-2); color: var(--c-gold); }
 .pl-star-pick button.on { background: rgb(242 178 58 / .18); color: var(--c-gold); }
@@ -720,6 +727,12 @@
 @media (max-width: 480px) {
   .pl-authform { padding: 16px 8px 32px; }
   .pl-authform .top { gap: 6px; }
+  .pl-authform .hc-btn { max-width: 100%; height: auto; min-height: var(--btn-h); padding-block: 12px; white-space: normal; text-align: center; line-height: 1.25; overflow-wrap: break-word; }
+  .pl-authform .hc-btn--lg { min-height: var(--btn-h-lg); padding-inline: 18px; }
+  .pl-authform .hc-btn--sm { min-height: var(--btn-h-sm); padding-block: 8px; }
+}
+@media (max-width: 380px) {
+  .pl-authform .hc-btn--lg { min-height: 56px; padding: 12px 14px; font-size: var(--fs-base); }
 }
 /* The cover fades in once it has loaded instead of popping over the plain panel. */
 .pl-authart.has-art img { opacity: 0; transition: opacity 200ms var(--ease); }
@@ -804,7 +817,7 @@
 .pl-gift > * { min-width: 0; overflow-wrap: anywhere; }
 .pl-gift-received { padding-top: 24px; }
 .pl-gift-received .pl-gift { gap: 20px; }
-.pl-gift-received .pl-gift small { font-weight: 650; opacity: .88; }
+.pl-gift-received .pl-gift small { font-weight: 650; }
 @media (max-width: 560px) { .pl-gift { padding: 20px; } }
 .pl-missing .pl-gift { --key: #4d6b8a; --on-key: #fff; }
 .pl-missing .pl-gift b { font-size: clamp(60px, 10vw, 96px); }
@@ -1021,7 +1034,7 @@ button.pl-receipt:hover, button.pl-receipt[aria-current="true"] { background: va
 
 /* Small text on a key colour is the solid --on-key, never a faded one: four presets (Ember, Neon, Tidal, Forest) keep
    white for their look at 3.7 to 4.15:1, and fading it would drop small text well below that. */
-.pl-prof p, .pl-prof .nums span, .pl-gh > .buy p, .pl-gh > .buy .facts span, .pl-tile span, .pl-stage p, .pl-count span { opacity: 1; }
+.pl-prof p, .pl-prof .nums span, .pl-gh > .buy p, .pl-gh > .buy .facts span, .pl-tile span, .pl-stage p, .pl-jam p, .pl-count span { opacity: 1; }
 .pl-continue .main small { color: #fff; }
 
 /* Help and support (/support) */

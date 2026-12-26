@@ -22,13 +22,13 @@
 //
 // Every number comes from what the platform measures (player_games, src/play-clock.ts) and from player ratings.
 import type { Env, Project } from './env';
-import type { Settings } from './settings';
+import { getSettings, type Settings } from './settings';
 import { logEvent } from './projects';
 import { now } from './util';
 import { PRIOR_MEAN, PRIOR_N } from './rankings';
 import { closeShelfRequestsStmt, shelfRequestView } from './shelf-requests';
 import { moneyAlertMail, severeReportAdminMail } from './mail';
-import { recordContentEvent } from './risk';
+import { REDLINE_CATEGORIES, recordContentEvent, updateCase } from './risk';
 // @ts-ignore plain JS module
 import { VOTER_MIN_AGE_MS } from './voter-trust.js';
 
@@ -343,10 +343,8 @@ export async function autoHide(env: Env, s: R, p: Pick<Project, 'id' | 'owner_id
   const r = await env.DB.prepare("UPDATE projects SET hidden_at = ?, hidden_reason = 'reports' WHERE id = ? AND hidden_at IS NULL").bind(t, p.id).run();
   if (r.meta.changes) {
     await logEvent(env, p.id, 'auto_hidden', `Hidden from the store: ${open} players reported it. It stays playable by its link, and comes back by itself when a new version goes live (or when a platform admin reviews the reports).`, p.live_version ?? null, 'system');
-    const topReason = await env.DB.prepare(`SELECT r.reason, COUNT(*) AS n FROM game_reports r WHERE ${countedOpenWhere}
-      GROUP BY r.reason ORDER BY CASE r.reason WHEN 'phishing' THEN 4 WHEN 'malicious' THEN 4 WHEN 'offensive' THEN 3 WHEN 'stolen' THEN 2 ELSE 1 END DESC, n DESC LIMIT 1`).bind(p.id, p.owner_id, t).first<{ reason: string; n: number }>();
-    const category = topReason?.reason ? (EVENT_CATEGORY[topReason.reason] || topReason.reason) : 'other';
-    await recordContentEvent(env, p.id, p.live_version ?? null, 'reports_hidden', category).catch((e) => console.error('risk content event failed', (e as Error).message));
+    // Unverified player reports hide the listing and alert admins immediately, but never auto-trigger creator risk
+    // enforcement before an admin upholds serious reports (MOD-2).
     const title = row?.title || p.title || p.id, slug = row?.slug || p.slug || p.id;
     await moneyAlertMail(env, `Game auto-hidden by reports: ${title}`, [
       `"${title}" (${p.id}, /g/${slug}) was automatically hidden from the store after reaching ${open} open player reports (threshold: ${th}).`,
@@ -354,6 +352,58 @@ export async function autoHide(env: Env, s: R, p: Pick<Project, 'id' | 'owner_id
     ]).catch(() => 0);
   }
   return { open, threshold: th, hidden: true };
+}
+
+/**
+ * Revokes report-triggered risk events and clears any report-triggered content_redline_live risk signal / sale links
+ * on this game when an admin dismisses reports or unhides the game (MOD-2). Never disturbs signals backed by an
+ * independent live_refused redline event (including 'minors'). Uses O(1) set-based SQL under D1's query limit.
+ */
+async function revokeReportRisk(env: Env, adminId: string, projectId: string, action: 'dismiss' | 'unhide', t: number): Promise<void> {
+  const db = env.DB;
+  const proj = await db.prepare('SELECT owner_id FROM projects WHERE id = ?').bind(projectId).first<{ owner_id: string }>();
+  if (!proj) return;
+  const ownerId = proj.owner_id;
+  const del = await db.prepare("DELETE FROM risk_content_events WHERE project_id = ? AND kind = 'reports_hidden'").bind(projectId).run();
+  const hasSignal = del.meta.changes ? true : !!(await db.prepare(
+    "SELECT 1 FROM risk_signals WHERE creator_id = ? AND code = 'content_redline_live' AND status = 'active' LIMIT 1",
+  ).bind(ownerId).first());
+  if (!hasSignal) return;
+
+  // Check remaining redline events using the canonical REDLINE_CATEGORIES set from src/risk.ts (including 'minors').
+  const redlineCats = [...REDLINE_CATEGORIES];
+  const redlinePh = redlineCats.map(() => '?').join(', ');
+  const projStillRedline = await db.prepare(
+    `SELECT 1 FROM risk_content_events WHERE project_id = ? AND kind IN ('live_refused', 'reports_hidden') AND category IN (${redlinePh}) LIMIT 1`,
+  ).bind(projectId, ...redlineCats).first();
+  const creatorStillRedline = projStillRedline || await db.prepare(
+    `SELECT 1 FROM risk_content_events WHERE creator_id = ? AND kind IN ('live_refused', 'reports_hidden') AND category IN (${redlinePh}) LIMIT 1`,
+  ).bind(ownerId, ...redlineCats).first();
+
+  if (!creatorStillRedline) {
+    await db.prepare(
+      "UPDATE risk_signals SET status = 'cleared', decided_by = ?, decided_at = ?, note = ? WHERE creator_id = ? AND code = 'content_redline_live' AND status = 'active'",
+    ).bind(adminId, t, `reports ${action} on ${projectId}`, ownerId).run();
+  }
+
+  if (!projStillRedline) {
+    await db.batch([
+      db.prepare(
+        `DELETE FROM risk_signal_sales
+         WHERE item = 'game'
+           AND sale_id IN (SELECT id FROM purchases WHERE project_id = ?1)
+           AND signal_id IN (SELECT id FROM risk_signals WHERE creator_id = ?2 AND code = 'content_redline_live' AND status != 'confirmed')`,
+      ).bind(projectId, ownerId),
+      db.prepare(
+        `DELETE FROM risk_signal_sales
+         WHERE item = 'skill'
+           AND sale_id IN (SELECT id FROM skill_purchases WHERE project_id = ?1)
+           AND signal_id IN (SELECT id FROM risk_signals WHERE creator_id = ?2 AND code = 'content_redline_live' AND status != 'confirmed')`,
+      ).bind(projectId, ownerId),
+    ]);
+  }
+
+  await updateCase(env, ownerId, null, await getSettings(env), t).catch(() => {});
 }
 
 export type ReviewAction = 'dismiss' | 'hide' | 'unhide';
@@ -364,6 +414,15 @@ export type ReviewAction = 'dismiss' | 'hide' | 'unhide';
  */
 export async function reviewReports(env: Env, adminId: string, p: Pick<Project, 'id' | 'live_version'>, action: ReviewAction, t = now()): Promise<void> {
   const db = env.DB;
+  let upheldCategory: string | null = null;
+  if (action === 'hide') {
+    const topSerious = await db.prepare(
+      `SELECT reason, COUNT(*) AS n FROM game_reports
+       WHERE project_id = ? AND status = 'open' AND reason IN ('phishing', 'malicious', 'offensive')
+       GROUP BY reason ORDER BY CASE reason WHEN 'phishing' THEN 3 WHEN 'malicious' THEN 3 ELSE 2 END DESC, n DESC LIMIT 1`,
+    ).bind(p.id).first<{ reason: string; n: number }>();
+    if (topSerious?.reason) upheldCategory = EVENT_CATEGORY[topSerious.reason] || topSerious.reason;
+  }
   if (action === 'dismiss') await db.batch([
     db.prepare("UPDATE game_reports SET status = 'dismissed', resolved_at = ?, resolved_by = ? WHERE project_id = ? AND status = 'open'").bind(t, adminId, p.id),
     // only the hiding that reports (or an earlier report review) caused is lifted: a game hidden for a confirmed risk
@@ -385,6 +444,11 @@ export async function reviewReports(env: Env, adminId: string, p: Pick<Project, 
     // and the hiding waiting under a suspension: lifting the suspension then shows the game
     db.prepare("UPDATE projects SET hidden_prev_at = NULL, hidden_prev_reason = NULL WHERE id = ? AND hidden_reason IN ('risk_sanctions', 'owner_suspended')").bind(p.id),
   ]);
+  if (action === 'hide' && upheldCategory) {
+    await recordContentEvent(env, p.id, p.live_version ?? null, 'reports_hidden', upheldCategory).catch((e) => console.error('risk content event failed', (e as Error).message));
+  } else if (action === 'dismiss' || action === 'unhide') {
+    await revokeReportRisk(env, adminId, p.id, action, t);
+  }
   const what = action === 'dismiss' ? 'Reports reviewed and dismissed: the game is back in the store.' : action === 'hide' ? 'Reports upheld: the game stays hidden from the store. Fix what players reported and contact the platform.' : 'Back in the store (an admin lifted the hiding).';
   await logEvent(env, p.id, 'reports_' + action, what, p.live_version ?? null, 'admin:' + adminId);
 }

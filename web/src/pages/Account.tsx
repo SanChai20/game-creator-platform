@@ -371,12 +371,13 @@ function NameEmailCard({ run }: { run: Run }) {
 }
 
 function PasskeysCard({ keys, reload, run }: { keys: Passkey[]; reload: () => Promise<void>; run: Run }) {
+  const { refresh } = useApp();
   const [err, setErr] = useState(''), [msg, setMsg] = useState(''), [busy, setBusy] = useState(''), [edit, setEdit] = useState<{ id: string; name: string } | null>(null);
   const pg = useClientPage(keys, 10);
   const supported = passkeysSupported();
   const act = async (key: string, fn: () => Promise<void>, ok: string) => {
     setErr(''); setMsg(''); setBusy(key);
-    try { await run(fn); setMsg(ok); await reload(); } catch (x) { if (!passkeyCancelled(x)) setErr(authError(x)); }
+    try { await run(fn); setMsg(ok); await Promise.all([reload(), refresh()]); } catch (x) { if (!passkeyCancelled(x)) setErr(authError(x)); }
     setBusy('');
   };
   const add = () => act('add', async () => { const o = await api<Parameters<typeof createPasskey>[0]>('/account/passkeys/options', { body: {} }); await api('/account/passkeys', { body: { credential: await createPasskey(o) } }); }, t('Passkey added. Next time, choose Sign in with a passkey.', '通行密钥已添加。下次登录时，选择“使用通行密钥登录”即可。'));
@@ -537,16 +538,17 @@ function RecoveryCodes({ codes, onDone }: { codes: string[]; onDone: () => void 
 }
 
 function TwoFactorCard({ state, creator, reload, run }: { state: TwoFactor; creator: boolean; reload: () => Promise<void>; run: Run }) {
+  const { refresh } = useApp();
   type Step = 'idle' | 'scan' | 'codes' | 'disable' | 'regen';
   const [step, setStep] = useState<Step>('idle'), [code, setCode] = useState(''), [err, setErr] = useState(''), [busy, setBusy] = useState(false);
   const [setup, setSetup] = useState<{ secret: string; uri: string } | null>(null), [codes, setCodes] = useState<string[]>([]), [msg, setMsg] = useState('');
   const reset = (s: Step = 'idle') => { setStep(s); setCode(''); setErr(''); setBusy(false); };
   const go = async (fn: () => Promise<void>) => { setErr(''); setBusy(true); try { await run(fn); } catch (x) { setErr(authError(x)); } setBusy(false); };
   const start = () => { setMsg(''); void go(async () => { setSetup(await api('/account/2fa/setup', { body: {} })); setStep('scan'); }); };
-  const enable = (e: FormEvent) => { e.preventDefault(); void go(async () => { const r = await api<{ recovery_codes: string[] }>('/account/2fa/enable', { body: { code } }); setCodes(r.recovery_codes); setSetup(null); setCode(''); setStep('codes'); }); };
-  const disable = (e: FormEvent) => { e.preventDefault(); void go(async () => { await api('/account/2fa/disable', { body: { code } }); reset(); setMsg(t('Two-factor sign-in is off.', '两步验证登录已关闭。')); await reload(); }); };
+  const enable = (e: FormEvent) => { e.preventDefault(); void go(async () => { const r = await api<{ recovery_codes: string[] }>('/account/2fa/enable', { body: { code } }); setCodes(r.recovery_codes); setSetup(null); setCode(''); setStep('codes'); void refresh(); }); };
+  const disable = (e: FormEvent) => { e.preventDefault(); void go(async () => { await api('/account/2fa/disable', { body: { code } }); reset(); setMsg(t('Two-factor sign-in is off.', '两步验证登录已关闭。')); await Promise.all([reload(), refresh()]); }); };
   const regen = (e: FormEvent) => { e.preventDefault(); void go(async () => { const r = await api<{ recovery_codes: string[] }>('/account/2fa/recovery-codes', { body: { code } }); setCodes(r.recovery_codes); setCode(''); setStep('codes'); }); };
-  const done = () => { setCodes([]); reset(); setMsg(t('Two-factor sign-in is on. Every other sign-in was ended.', '两步验证登录已开启，其他所有登录已退出。')); void reload(); };
+  const done = () => { setCodes([]); reset(); setMsg(t('Two-factor sign-in is on. Every other sign-in was ended.', '两步验证登录已开启，其他所有登录已退出。')); void Promise.all([reload(), refresh()]); };
   const errLine = err && <Notice tone="bad" role="alert">{err}</Notice>;
 
   return (

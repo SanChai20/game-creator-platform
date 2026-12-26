@@ -48,7 +48,17 @@ In the order worth trying:
 
 ## Loading content at run time
 
-The game page has no Content-Security-Policy restricting connections or media, so `fetch()`, XHR, `<img>`, `<audio>`, `<video>`, Three.js loaders and `WebAssembly.instantiateStreaming` can load from any HTTPS host. There is no allow-list to ask for. What the host needs, and what the game should do:
+The game page enforces a Content-Security-Policy (`connect-src`, and `img-src`/`media-src` for declared hosts). To load data or media at run time with `fetch()`, XHR, WebSocket, `<img>`, `<audio>`, `<video>`, Three.js loaders or `WebAssembly.instantiateStreaming`, declare each public `https://` or `wss://` origin in `gcp.json` under `network.connect`:
+
+```json
+{
+  "network": {
+    "connect": ["https://assets.example.com"]
+  }
+}
+```
+
+Up to 16 public `https://` / `wss://` origins may be declared per version (plain `http://`, `ws://`, private/loopback addresses and platform domains are refused). Declared origins are added to the game page's Content-Security-Policy and surfaced to content reviewers during verification. What the host needs, and what the game should do:
 
 - **CORS.** The host must send `Access-Control-Allow-Origin` (`*`, or the game's address) for `fetch()`, WebGL and WebGPU textures, and audio decoded with Web Audio. Object storage with public CORS (Cloudflare R2, S3, Google Cloud Storage) or a CDN works; a file-sharing page does not. Set `crossOrigin = 'anonymous'` on images and loaders (`new THREE.TextureLoader().setCrossOrigin('anonymous')`).
 - **Boot without it.** Call `GCP.ready()` once the core game is playable, then stream the rest with `GCP.progress(f, label)` or an in-game loading state. The start-time budget in the `loading` guide still applies.

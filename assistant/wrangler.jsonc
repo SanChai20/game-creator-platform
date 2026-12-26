@@ -11,7 +11,7 @@
   "workers_dev": false,
   "preview_urls": false,
   // pi reads import.meta.url at start-up to find its own files; in one bundle there are none to find
-  "define": { "import.meta.url": "\"file:///assistant/index.js\"" },
+  "define": { "import.meta.url": "\"file:///assistant/index.js\"", "__HC_STAGE__": "\"production\"" },
   // packages pi imports for features the assistant switches off (assistant/stub.cjs)
   "alias": {
     "jiti": "./stub.cjs",

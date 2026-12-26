@@ -14,7 +14,7 @@ import { DurableObject } from 'cloudflare:workers';
 import type { Env } from './env';
 import {
   BIND_EVERY_MS, FLUSH_EVERY_MS, PERSIST_EVERY_MS, TALLY_EVERY_MS, TALLY_WRITE_EVERY_MS, TALLY_ONLINE_REFRESH_MS, addToTally, beatBook, checkInBook, openInBook, dirtySessions,
-  dropIdle, emptyBook, emptyTally, fromRow, idleSessions, markFlushed, onlineOf, scopeOf, takeTally, type Book, type ClockSession, type Tally, type TallyAdd,
+  dropIdle, emptyBook, emptyTally, fromRow, idleSessions, onlineOf, scopeOf, takeTally, type Book, type ClockSession, type Tally, type TallyAdd,
 } from './clock-core';
 import type { CheckinResult, PlayRow } from './play-clock';
 // @ts-ignore plain JS module
@@ -35,6 +35,14 @@ export const gameTally = (env: Env, project: string) => env.GAME_TALLY!.get(env.
 export class PlayClock extends DurableObject<Env> {
   private book: Book | null = null;
   private alarmSet = false;
+  private queue: Promise<void> = Promise.resolve();
+
+  /** Serializes all state mutations and DB flushes so concurrent check-ins, heartbeats, flushes and alarms never interleave (RUN-2). */
+  private runSerial<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.queue.then(fn, fn);
+    this.queue = run.then(() => undefined, () => undefined);
+    return run;
+  }
 
   private async load(): Promise<Book> {
     if (!this.book) {
@@ -70,11 +78,13 @@ export class PlayClock extends DurableObject<Env> {
 
   /** A session as it starts (POST /play, after the database has it): the clock takes it without reading it back. */
   async open(row: PlayRow, t: number): Promise<void> {
-    const book = await this.load();
-    if (row.kind === 'verify' || row.trial) return;
-    await this.scope(book, row.project_id, row.env, row.user_id);
-    if (!book.sessions[row.id]) openInBook(book, row, t);
-    await this.after(book, t, true);
+    return this.runSerial(async () => {
+      const book = await this.load();
+      if (row.kind === 'verify' || row.trial) return;
+      await this.scope(book, row.project_id, row.env, row.user_id);
+      if (!book.sessions[row.id]) openInBook(book, row, t);
+      await this.after(book, t, true);
+    });
   }
 
   /** The session must still belong to the sign-in (or unclaimed guest) that started it: confirmed at most once a minute. */
@@ -87,63 +97,71 @@ export class PlayClock extends DurableObject<Env> {
   }
 
   async checkIn(sid: string, player: string, visibleMs: unknown, t: number, minSeconds: number, final = false): Promise<CheckinResult | ClockRefusal> {
-    const book = await this.load();
-    const s = await this.session(book, sid, player, t);
-    if (!s) return { ok: false, reason: 'unknown' };
-    if (s.closed && s.env === 'live' && (s.kind === 'player' || s.kind === 'guest_extra')) {
-      return { ok: false, reason: 'ended', code: 'session_ended', message: 'This play session ended. Reopen the game from its page.' };
-    }
-    const refused = await this.bound(s, t);
-    if (refused) return refused;
-    const r = checkInBook(book, sid, player, visibleMs, t, minSeconds, final);
-    if (final && r.ok) await this.writeOut(book, t, true);
-    await this.after(book, t, r.ok);
-    return r;
+    return this.runSerial(async () => {
+      const book = await this.load();
+      const s = await this.session(book, sid, player, t);
+      if (!s) return { ok: false, reason: 'unknown' };
+      if (s.closed && s.env === 'live' && (s.kind === 'player' || s.kind === 'guest_extra')) {
+        return { ok: false, reason: 'ended', code: 'session_ended', message: 'This play session ended. Reopen the game from its page.' };
+      }
+      const refused = await this.bound(s, t);
+      if (refused) return refused;
+      const r = checkInBook(book, sid, player, visibleMs, t, minSeconds, final);
+      if (final && r.ok) await this.writeOut(book, t, true);
+      await this.after(book, t, r.ok);
+      return r;
+    });
   }
 
   async beat(b: BeatIn): Promise<{ ok: true; seconds: number } | ClockRefusal> {
-    const book = await this.load();
-    const s = await this.session(book, b.sid, b.player, b.t);
-    if (!s || s.project_id !== b.tok.g) return { ok: false, reason: 'unknown' };
-    if (s.closed && s.env === 'live' && (s.kind === 'player' || s.kind === 'guest_extra')) {
-      return { ok: false, reason: 'ended', code: 'session_ended', message: 'This play session ended. Reopen the game from its page.' };
-    }
-    const refused = await this.bound(s, b.t);
-    if (refused) return refused;
-    const errs = b.errors.slice(0, 5).map((e) => String(e).slice(0, 500));
-    const wasReady = s.ready, newErrors = errs.length + (b.fatal ? 1 : 0);
-    beatBook(book, b.sid, b.frames, newErrors, b.t);
-    const db = this.env.DB, stmts: D1PreparedStatement[] = [];
-    // New error messages and a creator qualifying a preview are rare and are written at once, as before.
-    for (const m of errs) {
-      stmts.push(db.prepare(`INSERT INTO client_errors (project_id, version, env, message, first_at, last_at) SELECT ?1, ?2, ?3, ?4, ?5, ?5
-        WHERE (SELECT COUNT(*) FROM client_errors WHERE project_id = ?1 AND version = ?2 AND env = ?3) < ?6
-           OR EXISTS (SELECT 1 FROM client_errors WHERE project_id = ?1 AND version = ?2 AND env = ?3 AND message = ?4)
-        ON CONFLICT(project_id, version, env, message) DO UPDATE SET count = count + 1, last_at = excluded.last_at`).bind(s.project_id, s.version, s.env, m, b.t, MAX_ERROR_KINDS));
-    }
-    if (s.kind === 'owner' && s.env === 'preview' && !s.human_ok_sent && (b.t - s.started_at) / 1000 >= b.human_min_seconds && s.errors === 0) {
-      stmts.push(db.prepare('UPDATE versions SET human_ok = 1 WHERE project_id = ? AND n = ? AND human_ok = 0').bind(s.project_id, s.version));
-      s.human_ok_sent = true;
-    }
-    if (stmts.length) await db.batch(stmts);
-    await this.after(book, b.t, !wasReady || newErrors > 0 || stmts.length > 0);
-    return { ok: true, seconds: s.seconds };
+    return this.runSerial(async () => {
+      const book = await this.load();
+      const s = await this.session(book, b.sid, b.player, b.t);
+      if (!s || s.project_id !== b.tok.g) return { ok: false, reason: 'unknown' };
+      if (s.closed && s.env === 'live' && (s.kind === 'player' || s.kind === 'guest_extra')) {
+        return { ok: false, reason: 'ended', code: 'session_ended', message: 'This play session ended. Reopen the game from its page.' };
+      }
+      const refused = await this.bound(s, b.t);
+      if (refused) return refused;
+      const errs = b.errors.slice(0, 5).map((e) => String(e).slice(0, 500));
+      const wasReady = s.ready, newErrors = errs.length + (b.fatal ? 1 : 0);
+      beatBook(book, b.sid, b.frames, newErrors, b.t);
+      const db = this.env.DB, stmts: D1PreparedStatement[] = [];
+      // New error messages and a creator qualifying a preview are rare and are written at once, as before.
+      for (const m of errs) {
+        stmts.push(db.prepare(`INSERT INTO client_errors (project_id, version, env, message, first_at, last_at) SELECT ?1, ?2, ?3, ?4, ?5, ?5
+          WHERE (SELECT COUNT(*) FROM client_errors WHERE project_id = ?1 AND version = ?2 AND env = ?3) < ?6
+             OR EXISTS (SELECT 1 FROM client_errors WHERE project_id = ?1 AND version = ?2 AND env = ?3 AND message = ?4)
+          ON CONFLICT(project_id, version, env, message) DO UPDATE SET count = count + 1, last_at = excluded.last_at`).bind(s.project_id, s.version, s.env, m, b.t, MAX_ERROR_KINDS));
+      }
+      if (s.kind === 'owner' && s.env === 'preview' && !s.human_ok_sent && (b.t - s.started_at) / 1000 >= b.human_min_seconds && s.errors === 0) {
+        stmts.push(db.prepare('UPDATE versions SET human_ok = 1 WHERE project_id = ? AND n = ? AND human_ok = 0').bind(s.project_id, s.version));
+        s.human_ok_sent = true;
+      }
+      if (stmts.length) await db.batch(stmts);
+      await this.after(book, b.t, !wasReady || newErrors > 0 || stmts.length > 0);
+      return { ok: true, seconds: s.seconds };
+    });
   }
 
   /** Access to a game was taken back (a refund or a dispute): this player's sessions of it confirm their binding on their
    *  next check-in or heartbeat instead of up to a minute later, so the game stops at once. */
   async recheck(project: string): Promise<void> {
-    const book = await this.load();
-    let n = 0;
-    for (const s of Object.values(book.sessions)) if (s.project_id === project && s.bound_at) { s.bound_at = 0; n++; }
-    if (n) await this.persist(book, Date.now());
+    return this.runSerial(async () => {
+      const book = await this.load();
+      let n = 0;
+      for (const s of Object.values(book.sessions)) if (s.project_id === project && s.bound_at) { s.bound_at = 0; n++; }
+      if (n) await this.persist(book, Date.now());
+    });
   }
 
   /** Writes everything this player's clock holds to the database now (before a refund reads the play time). */
   async flush(t = Date.now()): Promise<void> {
-    const book = await this.load();
-    await this.writeOut(book, t, true);
-    await this.persist(book, t);
+    return this.runSerial(async () => {
+      const book = await this.load();
+      await this.writeOut(book, t, true);
+      await this.persist(book, t);
+    });
   }
 
   /** What is due after a check-in or heartbeat: tallies, the database, saving the book, and the alarm that ends sessions.
@@ -176,35 +194,73 @@ export class PlayClock extends DurableObject<Env> {
     const dirty = dirtySessions(book);
     if (!dirty.length) { book.flushed_at = t; return false; }
     const db = this.env.DB, stmts: D1PreparedStatement[] = [];
-    for (const s of dirty) {
+    // Snapshot every value before awaiting db.batch so only what was actually written is marked saved/subtracted (RUN-2).
+    const snaps = dirty.map((s) => {
+      const scope = scopeOf(s.project_id, s.env), sc = book.scopes[scope];
+      const writeRecord = s.kind !== 'verify' && (s.record_add > 0 || (s.record_first && s.seen_at !== null));
+      return {
+        s,
+        scope,
+        clockAt: sc?.clock_at ?? (s.seen_at ?? t),
+        seen_at: s.seen_at,
+        seconds: s.seconds,
+        counted: s.counted,
+        counted_at: s.counted_at,
+        last_beat_at: s.last_beat_at,
+        frames: s.frames,
+        ready: s.ready,
+        errors: s.errors,
+        gap_ms: s.gap_ms,
+        closed: s.closed || 0,
+        record_add: writeRecord ? s.record_add : 0,
+        record_first: writeRecord && s.record_first,
+        writeRecord,
+      };
+    });
+    for (const snap of snaps) {
+      const { s } = snap;
       stmts.push(db.prepare('UPDATE plays SET seen_at = ?, seconds = ?, counted = ?, counted_at = ?, last_beat_at = ?, frames = ?, ready = MAX(ready, ?), errors = ?, gap_ms = ?, closed = MAX(closed, ?) WHERE id = ?')
-        .bind(s.seen_at, s.seconds, s.counted, s.counted_at, s.last_beat_at, s.frames, s.ready, s.errors, s.gap_ms, s.closed || 0, s.id));
-      if (s.kind !== 'verify' && (s.record_add || (s.record_first && s.seen_at !== null))) {
-        const scope = scopeOf(s.project_id, s.env), sc = book.scopes[scope], at = s.seen_at ?? t;
+        .bind(snap.seen_at, snap.seconds, snap.counted, snap.counted_at, snap.last_beat_at, snap.frames, snap.ready, snap.errors, snap.gap_ms, snap.closed, s.id));
+      if (snap.writeRecord) {
+        const at = snap.seen_at ?? t;
         stmts.push(db.prepare(`INSERT INTO player_games (project_id, user_id, first_at, last_at, sessions, seconds, last_version, clock_at) VALUES (?1, ?2, ?3, ?3, ?4, ?5, ?6, ?7)
           ON CONFLICT(project_id, user_id) DO UPDATE SET last_at = MAX(player_games.last_at, excluded.last_at), sessions = player_games.sessions + excluded.sessions,
             seconds = player_games.seconds + excluded.seconds, last_version = excluded.last_version, clock_at = MAX(COALESCE(player_games.clock_at, 0), excluded.clock_at)`)
-          .bind(scope, s.user_id, at, s.record_first ? 1 : 0, s.record_add, s.version, sc?.clock_at ?? at));
+          .bind(snap.scope, s.user_id, at, snap.record_first ? 1 : 0, snap.record_add, s.version, snap.clockAt));
       }
     }
     if (!all && !stmts.length) return false;
     await db.batch(stmts);
-    markFlushed(book, dirty, t);
+    for (const snap of snaps) {
+      snap.s.saved = {
+        seen_at: snap.seen_at, seconds: snap.seconds, counted: snap.counted, gap_ms: snap.gap_ms, closed: snap.closed,
+        last_beat_at: snap.last_beat_at, frames: snap.frames, ready: snap.ready, errors: snap.errors,
+      };
+      if (snap.writeRecord) {
+        snap.s.record_add = Math.max(0, snap.s.record_add - snap.record_add);
+        if (snap.record_first) snap.s.record_first = false;
+      }
+      const sc = book.scopes[snap.scope];
+      if (sc && snap.clockAt > sc.clock_saved) sc.clock_saved = snap.clockAt;
+    }
+    book.flushed_at = t;
     return true;
   }
 
   async alarm(): Promise<void> {
-    const t = Date.now(), book = await this.load();
-    this.alarmSet = false;
-    try {
-      await this.sendTallies(book, t);
-      await this.writeOut(book, t, true);
-      dropIdle(book, t);
-    } finally {
-      await this.persist(book, t);
-      // keep ticking while any session is still open, so the last minutes of a session reach the database
-      if (Object.keys(book.sessions).length) { await this.ctx.storage.setAlarm(t + ALARM_EVERY_MS); this.alarmSet = true; }
-    }
+    return this.runSerial(async () => {
+      const t = Date.now(), book = await this.load();
+      this.alarmSet = false;
+      try {
+        await this.sendTallies(book, t);
+        await this.writeOut(book, t, true);
+        dropIdle(book, t);
+      } finally {
+        await this.persist(book, t);
+        // keep ticking while any session is still open, so the last minutes of a session reach the database
+        if (Object.keys(book.sessions).length) { await this.ctx.storage.setAlarm(t + ALARM_EVERY_MS); this.alarmSet = true; }
+      }
+    });
   }
 
   /** For tests and the admin: how many sessions this clock holds and whether any is over. */
@@ -212,10 +268,12 @@ export class PlayClock extends DurableObject<Env> {
 
   /** Deletes all buffered play-clock state when the player's account is deleted. */
   async purge(): Promise<void> {
-    this.book = null;
-    this.alarmSet = false;
-    await this.ctx.storage.deleteAlarm().catch(() => {});
-    await this.ctx.storage.deleteAll();
+    return this.runSerial(async () => {
+      this.book = null;
+      this.alarmSet = false;
+      await this.ctx.storage.deleteAlarm().catch(() => {});
+      await this.ctx.storage.deleteAll();
+    });
   }
 
   async fetch(req: Request): Promise<Response> {

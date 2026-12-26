@@ -7392,5 +7392,15 @@
   "Ranking batches saved": "保存済みの順位バッチ",
   "Rubric scores ({n})": "項目別採点（{n}）",
   "Batch rankings ({n})": "バッチ順位（{n}）",
-  "No eligible entries to score yet.": "採点対象の作品はまだありません。"
+  "No eligible entries to score yet.": "採点対象の作品はまだありません。",
+  "How HearthCade events work": "HearthCade のイベントのしくみ",
+  "Game jams": "ゲームジャム",
+  "Build a playable browser game around a shared theme in a few days. Every entry runs directly in the browser with no download, so players can try games and vote in one click.": "共通のテーマに沿って数日間で遊べるブラウザゲームを制作します。すべての応募作はダウンロード不要でブラウザ上でそのまま遊べるため、プレイヤーはワンクリックで試遊・投票できます。",
+  "Store festivals": "ストアフェスティバル",
+  "Curated showcases highlighting indie web games by genre, mood or engine. Discover new browser games on phone or desktop and follow creators as they ship.": "ジャンルや雰囲気、エンジン別にインディーウェブゲームを紹介する特集イベントです。スマホやパソコンで新作をすぐに見つけて遊び、クリエイターをフォローできます。",
+  "Upcoming events will appear here as soon as they open. In the meantime, explore live games in the store or start building your own.": "今後のイベントは公開され次第ここに表示されます。それまでの間、ストアで公開中のゲームを遊んだり、ご自身のゲーム制作を始めてみてください。",
+  "Cancel \"{title}\"?": "「{title}」をキャンセルしますか？",
+  "This cannot be undone. Entries and voting stop, and the event cannot be restored.": "この操作は取り消せません。応募と投票は停止し、イベントを復元することはできません。",
+  "Type the event name ({title}) to confirm": "確認のためイベント名（{title}）を入力してください",
+  "Smallest cash prize": "賞金の最低額"
 }

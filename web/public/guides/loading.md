@@ -85,7 +85,7 @@ Use relative URLs (`./assets/hero.png`). The static check in `check_project` rep
 
 ## Loading content from your own host
 
-Each game has a storage limit (`get_started {topic: "storage"}`), so large or optional content (extra levels, music, high-resolution textures, big models) can live on a host the developer controls and be fetched while the game runs. The page may load from any HTTPS host that sends `Access-Control-Allow-Origin`.
+Each game has a storage limit (`get_started {topic: "storage"}`), so large or optional content (extra levels, music, high-resolution textures, big models) can live on a host the developer controls and be fetched while the game runs. Declare each public `https://` origin in `gcp.json` under `"network": { "connect": ["https://assets.example.com"] }` so the game page's Content-Security-Policy allows it (and reviewers can see it), and configure the host to send `Access-Control-Allow-Origin`.
 
 ```js
 const CDN = 'https://assets.example.com/my-game/v3/';     // versioned, immutable file names

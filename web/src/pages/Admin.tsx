@@ -10,6 +10,7 @@ import { AdminPrizes } from './AdminPrizes';
 import { AdminRisk } from './AdminRisk';
 import { VIOLATION_CATEGORIES, violationEffect } from './violations';
 import { awardStatusLabel, localizedLabel, PRIZE_KINDS, prizeKindLabel, rankRangeLabel, trackLabel } from '../jam-badges';
+import { parseAdminNumber } from '../ux-helpers';
 
 const MB = 1024 * 1024;
 const ADMIN_PAGE_SIZE = 15;
@@ -423,7 +424,11 @@ function Settings() {
     for (const [k, raw] of Object.entries(draft)) {
       const d = data!.defs[k];
       if (d.type === 'bool' || d.type === 'text' || d.type === 'select') out[k] = raw;
-      else { const n = Number(raw); if (!Number.isFinite(n)) throw new Error(`${tr(d.label)}: ${t('enter a number', '请输入数字')}`); out[k] = d.type === 'cents' ? Math.round(n * 100) : d.type === 'bytes' ? Math.round(n * MB) : d.type === 'int' ? Math.round(n) : n; }
+      else {
+        const n = parseAdminNumber(raw);
+        if (n === null) throw new Error(`${tr(d.label)}: ${t('enter a number', '请输入数字')}`);
+        out[k] = d.type === 'cents' ? Math.round(n * 100) : d.type === 'bytes' ? Math.round(n * MB) : d.type === 'int' ? Math.round(n) : n;
+      }
     }
     await api('/admin/settings', { method: 'PUT', body: out }); await reload(); await refresh();
   }, t('Settings saved.', '设置已保存。'));
@@ -1584,13 +1589,17 @@ function AdminJamSettings() {
   }, [data]);
 
   const save = () => act('jam-settings', async () => {
+    const daysNum = parseAdminNumber(days);
+    if (daysNum === null) throw new Error(`${t('Days a winner has to claim', '获奖者领奖天数')}: ${t('enter a number', '请输入数字')}`);
+    const minNum = parseAdminNumber(min);
+    if (minNum === null) throw new Error(`${t('Smallest cash prize', '单笔现金奖金下限')}: ${t('enter a number', '请输入数字')}`);
     await api('/admin/settings', {
       method: 'PUT',
       body: {
         jam_commercial_promos_enabled: promos,
         jam_cash_prizes_enabled: cash,
-        jam_prize_claim_days: Number(days),
-        jam_cash_prize_min_cents: Math.round(Number(min) * 100),
+        jam_prize_claim_days: Math.round(daysNum),
+        jam_cash_prize_min_cents: Math.round(minNum * 100),
         jam_prize_withholding: tax,
       },
     });

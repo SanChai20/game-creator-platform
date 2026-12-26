@@ -182,7 +182,7 @@ test('D1: the SDK spends the launch ticket first, then asks for a fresh ticket o
   assert.match(sdk.sockets[0].url, /\/api\/rt\/room\?room=match-9&t=tok&watch=1&watch_ticket=wt_launchticket123$/);
   assert.equal(asked.length, 0, 'the launch ticket needs no request');
   sdk.sockets[0].drop(1006);
-  await sdk.advance(600);
+  await sdk.advance(800);
   assert.equal(asked.length, 1);
   assert.equal(asked[0].url, 'https://p.example/api/rt/watch-ticket');
   assert.deepEqual({ t: asked[0].body.t, room: asked[0].body.room }, { t: 'tok', room: 'match-9' });

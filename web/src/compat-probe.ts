@@ -5,6 +5,51 @@ import { deviceKind } from './device-kind';
 import { parseUA, type Device, type Feature, type Probe, type Tri } from './compat';
 
 const SIMD = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]);
+// Minimal valid WebAssembly module with a shared memory (flags=3, min=1, max=1) and i32.atomic.load:
+// validates iff the browser engine supports Wasm threads, even when the store page itself is not cross-origin isolated.
+const WASM_THREADS = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 5, 4, 1, 3, 1, 1, 10, 11, 1, 9, 0, 65, 0, 254, 16, 2, 0, 26, 11]);
+
+/**
+ * Whether this browser supports WebAssembly threads when the game is served cross-origin isolated (COOP/COEP).
+ * Store pages themselves are not cross-origin isolated (SharedArrayBuffer is hidden until launch), so we check engine
+ * support directly via WebAssembly.validate + Atomics + Worker (and verify SharedArrayBuffer / shared Memory when
+ * already cross-origin isolated).
+ */
+export function detectWasmThreads(env: {
+  WebAssembly?: { validate?: (bytes: Uint8Array) => boolean; Memory?: new (desc: { initial: number; maximum: number; shared: boolean }) => { buffer?: unknown } };
+  Atomics?: unknown;
+  Worker?: unknown;
+  SharedArrayBuffer?: unknown;
+  crossOriginIsolated?: boolean;
+} = globalThis as unknown as {
+  WebAssembly?: { validate?: (bytes: Uint8Array) => boolean; Memory?: new (desc: { initial: number; maximum: number; shared: boolean }) => { buffer?: unknown } };
+  Atomics?: unknown;
+  Worker?: unknown;
+  SharedArrayBuffer?: unknown;
+  crossOriginIsolated?: boolean;
+}): boolean {
+  if (typeof env.WebAssembly !== 'object' || !env.WebAssembly || typeof env.Atomics !== 'object' || !env.Atomics || typeof env.Worker !== 'function') return false;
+  try {
+    if (typeof env.WebAssembly.validate === 'function' && !env.WebAssembly.validate(WASM_THREADS)) return false;
+    if (env.crossOriginIsolated) {
+      if (typeof env.SharedArrayBuffer !== 'function' || typeof env.WebAssembly.Memory !== 'function') return false;
+      const mem = new env.WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+      return typeof env.SharedArrayBuffer === 'function' && mem.buffer instanceof (env.SharedArrayBuffer as new (...args: unknown[]) => object);
+    }
+    // Non-isolated store page: check shared memory constructor if exposed, otherwise rely on Wasm threads validation + Atomics + Worker.
+    if (typeof env.SharedArrayBuffer === 'function' && typeof env.WebAssembly.Memory === 'function') {
+      try {
+        new env.WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+        return true;
+      } catch {
+        // Some browsers disallow constructing shared Memory until crossOriginIsolated is enabled; validate() already passed.
+      }
+    }
+    return typeof env.WebAssembly.validate === 'function' ? true : false;
+  } catch {
+    return false;
+  }
+}
 
 function gl(): { webgl: boolean; webgl2: boolean; renderer: string; software: boolean | null } {
   let webgl = false, webgl2 = false, renderer = '';
@@ -46,8 +91,8 @@ export function probe(opts?: { needWebGpu?: boolean }): Promise<Probe> {
     const features: Partial<Record<Feature, Tri>> = {
       'webassembly': typeof WebAssembly === 'object',
       'wasm-simd': simd,
-      // games run in their own frame without cross-origin isolation, so threads are never available to them
-      'wasm-threads': false,
+      // Games needing threads are served cross-origin isolated at launch, so check browser capability rather than store isolation.
+      'wasm-threads': detectWasmThreads(),
       'web-audio': has(window.AudioContext || (window as unknown as { webkitAudioContext?: unknown }).webkitAudioContext),
       'audio-worklet': has(window.AudioWorkletNode),
       'pointer-lock': dev === 'desktop' ? has(el.requestPointerLock) : has(el.requestPointerLock) && fine,

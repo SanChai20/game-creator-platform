@@ -238,12 +238,15 @@ export async function invite(env: Env, actor: User, actorAccess: Access, p: Proj
   const reachable = !!existing && existing.status === 'active';
   const mailOk = reachable && !(await hasMark(env, INVITE_BLOCK + email)) && await underLimit(env, 'invite_mail:' + email, INVITE_MAILS_PER_DAY, 86400);
   const what = accessText(next);
-  const sent = !mailOk ? false : await sendMail(env, {
-    to: email, subject: `${actor.name} invited you to work on ${p.title}`,
-    text: `${actor.name} invited you to work on "${p.title}" on HearthCade.\n\nYour access: ${what}.\n\nYou don't need a creator license to join. Sales income goes to the project's owner; the platform does not pay members. You can leave at any time.\n\nSign in with this email address and accept: ${link}\n\nThe invitation is open for ${LIMITS.invite_days} days.\n\nNo more invitations to this address: ${stop}`,
-    html: `<p>${esc(actor.name)} invited you to work on <b>${esc(p.title)}</b> on HearthCade.</p><p>Your access: ${esc(what)}.</p><p>You don't need a creator license to join. Sales income goes to the project's owner; the platform does not pay members. You can leave at any time.</p><p><a href="${esc(link)}">Sign in with this email address and accept</a>. The invitation is open for ${LIMITS.invite_days} days.</p><p><a href="${esc(stop)}">No more invitations to this address</a></p>`,
-  }).catch(() => false);
-  return { invite: { id, email, title, kind: next.kind, perms: next.perms, summary: what, expires_at: exp }, emailed: sent };
+  if (mailOk) {
+    await sendMail(env, {
+      to: email, subject: `${actor.name} invited you to work on ${p.title}`,
+      text: `${actor.name} invited you to work on "${p.title}" on HearthCade.\n\nYour access: ${what}.\n\nYou don't need a creator license to join. Sales income goes to the project's owner; the platform does not pay members. You can leave at any time.\n\nSign in with this email address and accept: ${link}\n\nThe invitation is open for ${LIMITS.invite_days} days.\n\nNo more invitations to this address: ${stop}`,
+      html: `<p>${esc(actor.name)} invited you to work on <b>${esc(p.title)}</b> on HearthCade.</p><p>Your access: ${esc(what)}.</p><p>You don't need a creator license to join. Sales income goes to the project's owner; the platform does not pay members. You can leave at any time.</p><p><a href="${esc(link)}">Sign in with this email address and accept</a>. The invitation is open for ${LIMITS.invite_days} days.</p><p><a href="${esc(stop)}">No more invitations to this address</a></p>`,
+    }).catch(() => false);
+  }
+  // Never return whether an email was sent: doing so reveals whether the address has an active account (A043 F-09).
+  return { invite: { id, email, title, kind: next.kind, perms: next.perms, summary: what, expires_at: exp } };
 }
 export const INVITE_MAILS_PER_DAY = 3;
 const INVITE_BLOCK = 'invite_block:';

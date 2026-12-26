@@ -260,14 +260,15 @@ test('F-09: one address gets at most 3 invitation emails a day, none when it has
   const owner = { id: 'u_owner', name: 'Free prizes at evil.example', email: 'o@x' };
   const dev = { perms: { dev: 1 } };
   // invitations are only for people who already have an account (sanchai 2026-12-13): no email to an address without one,
-  // and the answer is the same, so the form never tells who is registered
+  // and the answer never exposes `emailed` so the form never tells who is registered (A043 F-09)
   const none = await invite(w.env, owner, OWNER_ACCESS, p, 'nobody@example.com', dev, 'https://creator.hearthcade.com');
-  assert.equal(none.emailed, false);
+  assert.equal('emailed' in none, false, 'invite response must not leak account existence via emailed');
   assert.equal(mails.length, 0);
-  const sent = [];
-  for (let i = 0; i < 5; i++) sent.push((await invite(w.env, owner, OWNER_ACCESS, p, 'victim@example.com', dev, 'https://creator.hearthcade.com')).emailed);
-  assert.deepEqual(sent, [true, true, true, false, false], 'the 4th and 5th are not emailed');
-  assert.equal(mails.length, 3);
+  for (let i = 0; i < 5; i++) {
+    const r = await invite(w.env, owner, OWNER_ACCESS, p, 'victim@example.com', dev, 'https://creator.hearthcade.com');
+    assert.equal('emailed' in r, false, 'invite response omits emailed on registered account too');
+  }
+  assert.equal(mails.length, 3, 'the 4th and 5th are not emailed');
   const texts = JSON.stringify(mails);
   assert.ok(texts.includes('/api/collab/stop-invites?e=victim%40example.com'));
   assert.ok(texts.includes('need a creator license'), 'the email says no license is needed');
@@ -276,7 +277,9 @@ test('F-09: one address gets at most 3 invitation emails a day, none when it has
   const { hmacHex } = await load('src/util.ts');
   const sig = (await hmacHex('test-secret', 'invite-stop|victim2@example.com')).slice(0, 32);
   assert.equal(await stopInvites(w.env, 'victim2@example.com', sig), true);
-  assert.equal((await invite(w.env, owner, OWNER_ACCESS, p, 'victim2@example.com', dev, 'https://creator.hearthcade.com')).emailed, false);
+  const blocked = await invite(w.env, owner, OWNER_ACCESS, p, 'victim2@example.com', dev, 'https://creator.hearthcade.com');
+  assert.equal('emailed' in blocked, false);
+  assert.equal(mails.length, 3, 'suppressed address receives no email');
   // no new invitations while the owner's license is not valid
   w.q("UPDATE users SET creator = 0 WHERE id = 'u_owner'");
   await assert.rejects(invite(w.env, owner, OWNER_ACCESS, p, 'victim@example.com', dev, 'https://creator.hearthcade.com'), /license is not valid/);

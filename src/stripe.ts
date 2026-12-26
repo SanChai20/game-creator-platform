@@ -3,6 +3,7 @@
 // skills: Connect, Accounts v2 with the Express Dashboard).
 import { AppError, type Env } from './env';
 import { hmacHex, safeEqual } from './util';
+import type {} from './sandbox/stage';
 
 export const stripeReady = (env: Env) => !!env.STRIPE_SECRET_KEY;
 
@@ -44,13 +45,19 @@ export function retryAfterMs(h: string | null, at = Date.now()): number {
  * request still in flight, so it may have gone through; retry with the same idempotency key to learn which.
  */
 async function send<T>(env: Env, method: 'GET' | 'POST', path: string, url: string, body: string | undefined, headers: Record<string, string>, o: StripeOpts): Promise<T> {
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    (await import('./sandbox/guards')).assertSandboxStripe(env);
+  }
   let r!: Response;
   // A 429 (rate limit, or a lock_timeout on an object another request holds) means Stripe did not run the request and
   // cached nothing under the idempotency key, so it is sent again, with the same key, after an exponential backoff with
   // jitter: twice at most, then the caller's own retry takes over (docs.stripe.com/rate-limits, error-low-level).
   for (let attempt = 0; ; attempt++) {
     try {
-      r = await fetch(url, {
+      const sbxFault = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
+        ? await (await import('./sandbox/mocks')).maybeSandboxTier1Fault(env, 'stripe')
+        : null;
+      r = sbxFault ?? await fetch(url, {
         method,
         headers: {
           authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, 'stripe-version': STRIPE_API_VERSION, ...headers,

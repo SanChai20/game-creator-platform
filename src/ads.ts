@@ -11,6 +11,7 @@ import { isHttps, readCookie } from './auth';
 import { getSettings, type Settings } from './settings';
 import { resolveSiteOrigins } from './sites';
 import { b64u, now, sha256, unb64 } from './util';
+import type {} from './sandbox/stage';
 
 /**
  * Whether the published Cookie Policy and Privacy Policy describe ad measurement (they do since 2026-12-22). While this is
@@ -67,8 +68,13 @@ export function parseAdClick(raw: unknown, t = now()): AdClick | null {
 /** Global Privacy Control: a browser that asks not to have its data shared has already answered. */
 export const refusesSharing = (req: Request) => req.headers.get('sec-gpc') === '1';
 
-export function readAdChoice(req: Request): AdChoice | null {
-  const v = readCookie(req, isHttps(req) ? '__Secure-' + AD_COOKIE : AD_COOKIE);
+export function readAdChoice(req: Request, rootDomain?: string | null): AdChoice | null {
+  const https = isHttps(req);
+  const v = https
+    ? (rootDomain === null || (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
+      ? readCookie(req, '__Host-' + AD_COOKIE)
+      : (readCookie(req, '__Secure-' + AD_COOKIE) || readCookie(req, '__Host-' + AD_COOKIE)))
+    : readCookie(req, AD_COOKIE);
   if (!v) return null;
   if (v === 'no') return { choice: 'no' };
   if (v === 'yes') return { choice: 'yes', ad: null };
@@ -78,9 +84,12 @@ export function readAdChoice(req: Request): AdChoice | null {
 /** The Set-Cookie header that keeps the choice, shared by the play and creator sites (sign-up can be on either). */
 export function adChoiceCookie(env: Env, req: Request, c: AdChoice): string {
   const value = c.choice === 'no' ? 'no' : c.ad ? b64u(new TextEncoder().encode(JSON.stringify(c.ad))) : 'yes';
-  const url = new URL(req.url), host = url.hostname.toLowerCase(), https = isHttps(req), root = resolveSiteOrigins(env, url).rootDomain;
-  const shared = https && root && (host === root.slice(1) || host.endsWith(root));
-  return `${https ? '__Secure-' : ''}${AD_COOKIE}=${value}; ${shared ? `Domain=${root}; ` : ''}Path=/; HttpOnly; SameSite=Lax; Max-Age=${CLICK_DAYS * 86400}${https ? '; Secure' : ''}`;
+  const url = new URL(req.url), host = url.hostname.toLowerCase(), https = isHttps(req), sites = resolveSiteOrigins(env, url), root = sites.rootDomain;
+  const isSbx = typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox';
+  const shared = !isSbx && https && root && (host === root.slice(1) || host.endsWith(root));
+  const hostOnly = https && (isSbx || (sites.split && !root));
+  const prefix = https ? (hostOnly ? '__Host-' : '__Secure-') : '';
+  return `${prefix}${AD_COOKIE}=${value}; ${shared ? `Domain=${root}; ` : ''}Path=/; HttpOnly; SameSite=Lax; Max-Age=${CLICK_DAYS * 86400}${https ? '; Secure' : ''}`;
 }
 
 // ---- the account's ad click ---------------------------------------------------------------------------------------------
@@ -102,7 +111,8 @@ export const forgetAdStmts = (db: D1Database, userId: string): D1PreparedStateme
 export async function adForSignup(env: Env, req: Request): Promise<string | null> {
   try {
     if (refusesSharing(req)) return null;
-    const c = readAdChoice(req);
+    const sites = resolveSiteOrigins(env, new URL(req.url));
+    const c = readAdChoice(req, sites.split ? sites.rootDomain : undefined);
     if (c?.choice !== 'yes' || !c.ad || !adsOn(env, await getSettings(env))) return null;
     return JSON.stringify(c.ad);
   } catch (e) { console.error('ad click not read', (e as Error).message); return null; }
@@ -114,7 +124,8 @@ export async function adForSignup(env: Env, req: Request): Promise<string | null
  */
 export async function attachAdClick(env: Env, req: Request, userId: string, fromLink: string | null = null): Promise<string | null> {
   try {
-    const c = readAdChoice(req);
+    const sites = resolveSiteOrigins(env, new URL(req.url));
+    const c = readAdChoice(req, sites.split ? sites.rootDomain : undefined);
     if ((c?.choice !== 'yes' || !c.ad) && !fromLink) return null;
     if (refusesSharing(req) || c?.choice === 'no' || !adsOn(env, await getSettings(env))) return null;
     const linked = fromLink ? parseAdClick(JSON.parse(fromLink)) : null;
@@ -190,7 +201,10 @@ export async function redditEvent(r: Pick<AdEventRow, 'id' | 'kind' | 'click_id'
 }
 
 type SendResult = { ok: true } | { ok: false; status: number; retryAfterMs: number; detail: string };
-async function postReddit(keys: { pixel: string; token: string }, events: unknown[], testId?: string): Promise<SendResult> {
+async function postReddit(keys: { pixel: string; token: string }, events: unknown[], testId?: string, env?: Env): Promise<SendResult> {
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox' && env) {
+    return (await import('./sandbox/mocks')).mockSandboxPostReddit(env, keys, events, testId);
+  }
   let res: Response;
   try {
     res = await fetch(`https://ads-api.reddit.com/api/v3/pixels/${encodeURIComponent(keys.pixel)}/conversion_events`, {
@@ -255,7 +269,7 @@ export async function sendAdEvents(env: Env, keys: { pixel: string; token: strin
   let stop: string | null = null;
   while (queue.length) {
     const list = queue.shift()!;
-    const r = await postReddit(keys, await Promise.all(list.map((x) => redditEvent(x, origin))));
+    const r = await postReddit(keys, await Promise.all(list.map((x) => redditEvent(x, origin))), undefined, env);
     if (r.ok) { await finish(list.map((x) => x.id), 'sent', null); out.sent += list.length; continue; }
     const error = `${r.status || 'no answer'}: ${r.detail}`.slice(0, 300);
     if (r.status === 429) { await later([list, ...queue].flat(), Math.max(r.retryAfterMs, 60_000), error, false); break; }
@@ -290,7 +304,7 @@ export const adCleanupStmts = (db: D1Database, t = now()): D1PreparedStatement[]
 export async function sendTestEvent(env: Env, testId: string): Promise<{ ok: boolean; status: number; detail: string }> {
   const keys = redditKeys(env, await getSettings(env));
   if (!keys) return { ok: false, status: 0, detail: 'not_configured' };
-  const t = now(), r = await postReddit(keys, [await redditEvent({ id: `test:${t}`, kind: 'sign_up', click_id: '', value_cents: null, occurred_at: t, email: 'test@example.com' }, env.PUBLIC_ORIGIN || 'https://hearthcade.com')], testId);
+  const t = now(), r = await postReddit(keys, [await redditEvent({ id: `test:${t}`, kind: 'sign_up', click_id: '', value_cents: null, occurred_at: t, email: 'test@example.com' }, env.PUBLIC_ORIGIN || 'https://hearthcade.com')], testId, env);
   return r.ok ? { ok: true, status: 200, detail: '' } : { ok: false, status: r.status, detail: r.detail };
 }
 

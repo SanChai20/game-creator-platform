@@ -363,9 +363,13 @@ admin.patch('/games/:id', async (c) => {
   }
   if (b.action === 'remove') {
     // A removed game cannot be played, so its buyers are refunded (audit H6): every paid purchase that is not a gift, by
-    // the scheduled job a few at a time, each buyer emailed as with any admin refund. refund_buyers false keeps the sales
-    // (a game removed at its creator's request after a long life, say), and the admin says so in the reason.
-    const refund = b.refund_buyers !== false && p.price_cents > 0 ? 1 : 0;
+    // the scheduled job a few at a time, each buyer emailed as with any admin refund. Gate on actual paid purchase
+    // history rather than current price_cents so lowering a paid game to free before removal never skips refunds.
+    // refund_buyers false keeps the sales (a game removed at its creator's request after a long life, say).
+    const hasPaidPurchase = p.price_cents > 0 || !!(await c.env.DB.prepare(
+      "SELECT 1 FROM purchases WHERE project_id = ? AND status = 'paid' AND price_cents > 0 LIMIT 1",
+    ).bind(p.id).first());
+    const refund = b.refund_buyers !== false && hasPaidPurchase ? 1 : 0;
     await markRemoved(c.env, p.id, String(b.reason || 'Removed by the platform').slice(0, 300), refund);
     await undeployGame(c.env, p.id, 'live'); await undeployGame(c.env, p.id, 'preview');
     await logEvent(c.env, p.id, 'removed', String(b.reason || ''), null, 'admin');
@@ -1092,30 +1096,44 @@ admin.post('/jams/:id/jury-rankings', async (c) => {
   if (!Array.isArray(b.order)) throw bad('order must be an array of project IDs.');
   const order: string[] = b.order.map((x: unknown) => String(x || '').trim()).filter(Boolean);
   if (order.length < 2 || new Set(order).size !== order.length) throw bad('order must list at least 2 distinct project IDs.');
-  const validRows = (await c.env.DB.prepare(
-    `SELECT project_id FROM jam_entries WHERE jam_id = ? AND disqualified_at IS NULL AND project_id IN (${order.map(() => '?').join(',')})`,
-  ).bind(j.id, ...order).all<{ project_id: string }>()).results;
-  const validSet = new Set(validRows.map((r) => r.project_id));
+  const CHUNK = 80;
+  const validSet = new Set<string>();
+  for (let i = 0; i < order.length; i += CHUNK) {
+    const chunk = order.slice(i, i + CHUNK);
+    const rows = (await c.env.DB.prepare(
+      `SELECT project_id FROM jam_entries WHERE jam_id = ? AND disqualified_at IS NULL AND project_id IN (${chunk.map(() => '?').join(',')})`,
+    ).bind(j.id, ...chunk).all<{ project_id: string }>()).results;
+    for (const r of rows) validSet.add(r.project_id);
+  }
   const missing = order.filter((pid: string) => !validSet.has(pid));
   if (missing.length) throw bad(`Unknown or disqualified jam entries in order: ${missing.join(', ')}.`);
   // the same conflict-of-interest rule as a rubric score: a judge never ranks a game they own or work on
-  const conflicts = (await c.env.DB.prepare(
-    `SELECT e.project_id, e.user_id, e.locked_members_json, p.owner_id,
-            EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = e.project_id AND m.user_id = ?) AS member
-     FROM jam_entries e JOIN projects p ON p.id = e.project_id
-     WHERE e.jam_id = ? AND e.project_id IN (${order.map(() => '?').join(',')})`,
-  ).bind(judgeId, j.id, ...order).all<{ project_id: string; user_id: string; locked_members_json: string | null; owner_id: string; member: number }>()).results
-    .filter((r) => r.owner_id === judgeId || r.user_id === judgeId || !!r.member || [parseJson<unknown>(r.locked_members_json, [])].flat().includes(judgeId));
+  const conflicts: { project_id: string }[] = [];
+  for (let i = 0; i < order.length; i += CHUNK) {
+    const chunk = order.slice(i, i + CHUNK);
+    const rows = (await c.env.DB.prepare(
+      `SELECT e.project_id, e.user_id, e.locked_members_json, p.owner_id,
+              EXISTS (SELECT 1 FROM project_members m WHERE m.project_id = e.project_id AND m.user_id = ?) AS member
+       FROM jam_entries e JOIN projects p ON p.id = e.project_id
+       WHERE e.jam_id = ? AND e.project_id IN (${chunk.map(() => '?').join(',')})`,
+    ).bind(judgeId, j.id, ...chunk).all<{ project_id: string; user_id: string; locked_members_json: string | null; owner_id: string; member: number }>()).results;
+    for (const r of rows) {
+      if (r.owner_id === judgeId || r.user_id === judgeId || !!r.member || [parseJson<unknown>(r.locked_members_json, [])].flat().includes(judgeId)) {
+        conflicts.push(r);
+      }
+    }
+  }
   if (conflicts.length) throw new AppError(403, 'A judge cannot rank a project they own or collaborate on.', 'conflict_of_interest');
   const note = String(b.note ?? b.comment ?? '').trim().slice(0, 1000) || null;
   const t = now();
+  const rankedJson = JSON.stringify(order.map((pid: string, idx: number) => ({ pid, rank: idx + 1 })));
   await c.env.DB.batch([
     c.env.DB.prepare('DELETE FROM jam_jury_rankings WHERE jam_id = ? AND batch_id = ? AND judge_id = ?').bind(j.id, batchId, judgeId),
-    ...order.map((pid: string, idx: number) =>
-      c.env.DB.prepare(
-        'INSERT INTO jam_jury_rankings (jam_id, batch_id, judge_id, project_id, rank_pos, note, at, entered_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      ).bind(j.id, batchId, judgeId, pid, idx + 1, note, t, me.id),
-    ),
+    c.env.DB.prepare(
+      `INSERT INTO jam_jury_rankings (jam_id, batch_id, judge_id, project_id, rank_pos, note, at, entered_by)
+       SELECT ?1, ?2, ?3, CAST(json_extract(value, '$.pid') AS TEXT), CAST(json_extract(value, '$.rank') AS INTEGER), ?4, ?5, ?6
+       FROM json_each(?7)`,
+    ).bind(j.id, batchId, judgeId, note, t, me.id, rankedJson),
   ]);
   return c.json({ ok: true, batch_id: batchId, count: order.length });
 });

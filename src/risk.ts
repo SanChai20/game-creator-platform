@@ -493,12 +493,30 @@ export async function evaluateCreator(env: Env, st: RiskSettings, creatorId: str
         .bind(id, creatorId, s.code, s.family, s.strength, shadow, s.redline ? 1 : 0, episode, at, at, expires, JSON.stringify({ ...s.evidence, keys: s.keys })).run();
       events.push(['signal', { code: s.code, strength: s.strength, shadow: !!shadow, cause }]);
     }
-    for (const r of s.sales) await env.DB.prepare('INSERT OR IGNORE INTO risk_signal_sales (signal_id, item, sale_id) VALUES (?, ?, ?)').bind(id, r.item, r.id).run();
+    if (s.sales.length) await batchLinkSignalSales(env, id!, s.sales);
   }
 
   // expiry: a signal whose conditions stopped holding expires after its period; red lines and conclusive ones never do
   await env.DB.prepare("UPDATE risk_signals SET status = 'expired' WHERE creator_id = ? AND status = 'active' AND expires_at IS NOT NULL AND expires_at <= ?").bind(creatorId, at).run();
   return { ...(await updateCase(env, creatorId, facts, st, at, events)), signals: found };
+}
+
+const RISK_BATCH_CHUNK = 1000;
+
+async function batchLinkSignalSales(env: Env, signalId: string, sales: SaleRef[]): Promise<void> {
+  const seen = new Set<string>(), uniq: SaleRef[] = [];
+  for (const r of sales) {
+    const k = `${r.item}\u0000${r.id}`;
+    if (!seen.has(k)) { seen.add(k); uniq.push(r); }
+  }
+  for (let i = 0; i < uniq.length; i += RISK_BATCH_CHUNK) {
+    const payload = JSON.stringify(uniq.slice(i, i + RISK_BATCH_CHUNK));
+    await env.DB.prepare(
+      `INSERT OR IGNORE INTO risk_signal_sales (signal_id, item, sale_id)
+       SELECT ?1, CAST(json_extract(value, '$.item') AS TEXT), CAST(json_extract(value, '$.id') AS TEXT)
+       FROM json_each(?2)`,
+    ).bind(signalId, payload).run();
+  }
 }
 
 async function signalId(creator: string, code: string, episode: number): Promise<string> {
@@ -546,7 +564,19 @@ export async function updateCase(env: Env, creatorId: string, facts: Facts | nul
   const was = prev?.level ?? 0;
   if (was < 3 && level >= 3) await riskCreatorMail(env, creatorId, 'paused', { reason: pauseReason(counted.map((s) => s.code)), until: due }).catch(() => false);
   if (was >= 3 && level < 3) await riskCreatorMail(env, creatorId, 'cleared').catch(() => false);
-  for (const [type, detail] of events) await logRisk(env, creatorId, 'system', type, detail, at);
+  if (events.length === 1) {
+    await logRisk(env, creatorId, 'system', events[0][0], events[0][1], at);
+  } else if (events.length > 1) {
+    const CHUNK = 500;
+    for (let i = 0; i < events.length; i += CHUNK) {
+      const payload = JSON.stringify(events.slice(i, i + CHUNK).map(([type, detail]) => ({ type, detail: JSON.stringify(detail).slice(0, 4000) })));
+      await env.DB.prepare(
+        `INSERT INTO risk_events (creator_id, at, actor, type, detail)
+         SELECT ?1, ?2, 'system', CAST(json_extract(value, '$.type') AS TEXT), CAST(json_extract(value, '$.detail') AS TEXT)
+         FROM json_each(?3)`,
+      ).bind(creatorId, at, payload).run();
+    }
+  }
   return { level, shadowLevel };
 }
 

@@ -1,0 +1,843 @@
+// Verifies Sandbox runtime parity (Stripe Connect + USD), single-level subdomain isolation fixes,
+// anti-indexing red lines, Tier 1 Stripe Connect fail-closed live guards & 3-endpoint webhook matrix,
+// 8 Tier 2 deterministic mocks + error matrix + atomic D1 partial counters, control plane (/__sandbox/*),
+// and migrated Connect+USD paytest (/t/*) routes.
+import { test, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { register } from 'node:module';
+
+const shim = 'data:text/javascript,' + encodeURIComponent(
+  'export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } ' +
+  'export class WorkerEntrypoint { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }',
+);
+register('data:text/javascript,' + encodeURIComponent(`import { readFile } from 'node:fs/promises';
+export async function resolve(s, c, n) { return s === 'cloudflare:workers' ? { url: ${JSON.stringify(shim)}, shortCircuit: true } : n(s, c); }
+export async function load(u, c, n) { return u.startsWith('file:') && u.endsWith('.json') && !c.importAttributes?.type ? { format: 'module', source: 'export default ' + await readFile(new URL(u), 'utf8'), shortCircuit: true } : n(u, c); }`));
+register('./ts-hook.mjs', import.meta.url);
+globalThis.Cloudflare ??= { compatibilityFlags: { global_fetch_strictly_public: true } };
+
+const { resolveSiteOrigins, siteOfUrl } = await import('../src/sites.ts');
+const { sessionCookies, sessionToken, userFromRequest, rateLimit } = await import('../src/auth.ts');
+const { adChoiceCookie, readAdChoice, runAdEvents, saveAttribution } = await import('../src/ads.ts');
+const { gameUrlFor, matchGameRequest, outboundParams, pluginUiHost } = await import('../src/hosting.ts');
+const { outboundDecision } = await import('../src/runtime/outbound-worker.js');
+const { parseNetworkOrigins } = await import('../src/projects.ts');
+const { injectMeta, SANDBOX_ROBOTS_TXT } = await import('../src/seo.ts');
+const { sendMail, drainOutbox, enqueueMail } = await import('../src/mail.ts');
+const { notify, saveSubscription, subscribed } = await import('../src/push.ts');
+const { runAi } = await import('../src/ai-gateway.ts');
+const { stripe, stripeV2, verifyWebhook } = await import('../src/stripe.ts');
+const { getSettings, putSettings } = await import('../src/settings.ts');
+const { default: worker } = await import('../src/index.ts');
+const { default: assistantWorker } = await import('../assistant/src/index.ts');
+const { sha256 } = await import('../src/util.ts');
+const {
+  clearSandboxFaults,
+  clearSandboxInbox,
+  readSandboxInbox,
+  setSandboxFault,
+  runWithSandboxContext,
+  parseSandboxRequestContext,
+  resetPartialCounters,
+} = await import('../src/sandbox/faults.ts');
+const { hasSandboxControlAuth } = await import('../src/sandbox/guards.ts');
+const { sandboxProblem } = await import('../paytest/harness.ts');
+
+afterEach(() => {
+  delete globalThis.__HC_STAGE__;
+});
+
+function makeD1() {
+  const sql = new DatabaseSync(':memory:');
+  const dir = new URL('../migrations/', import.meta.url);
+  for (const f of readdirSync(dir).filter((x) => x.endsWith('.sql')).sort()) {
+    sql.exec(readFileSync(new URL(f, dir), 'utf8'));
+  }
+  const stmt = (q, args = []) => ({
+    bind: (...a) => stmt(q, a),
+    first: async () => sql.prepare(q).get(...args) ?? null,
+    all: async () => ({ results: sql.prepare(q).all(...args) }),
+    run: async () => { const r = sql.prepare(q).run(...args); return { meta: { changes: Number(r.changes) } }; },
+  });
+  const batch = async (list) => {
+    sql.exec('BEGIN');
+    try { const out = []; for (const s of list) out.push(await s.run()); sql.exec('COMMIT'); return out; }
+    catch (e) { sql.exec('ROLLBACK'); throw e; }
+  };
+  return { prepare: (q) => stmt(q), batch, sql };
+}
+
+function makeKv() {
+  const map = new Map();
+  return {
+    get: async (k) => map.get(k) ?? null,
+    put: async (k, v) => { map.set(k, String(v)); },
+    delete: async (k) => { map.delete(k); },
+    list: async ({ prefix = '', limit = 1000 } = {}) => ({
+      keys: [...map.keys()].filter((k) => k.startsWith(prefix)).slice(0, limit).map((name) => ({ name })),
+      list_complete: true,
+    }),
+    _map: map,
+  };
+}
+
+function makeR2() {
+  const objs = new Map();
+  return {
+    get: async (k) => objs.has(k) ? { text: async () => objs.get(k), arrayBuffer: async () => new TextEncoder().encode(objs.get(k)).buffer } : null,
+    put: async (k, v) => { objs.set(k, typeof v === 'string' ? v : ''); },
+    delete: async (ks) => { for (const k of Array.isArray(ks) ? ks : [ks]) objs.delete(k); },
+    list: async ({ prefix = '' } = {}) => ({ objects: [...objs.keys()].filter((k) => k.startsWith(prefix)).map((key) => ({ key })), truncated: false }),
+    _objs: objs,
+  };
+}
+
+async function signStripe(payload, secret, ts = Math.floor(Date.now() / 1000)) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = [...new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${ts}.${payload}`)))]
+    .map((b) => b.toString(16).padStart(2, '0')).join('');
+  return `t=${ts},v1=${sig}`;
+}
+
+const SBX_CONTROL_TOKEN = 'sbx-ctrl-token-0123456789abcdef';
+const SBX_PAYTEST_KEY = 'sbx-paytest-key-0123456789abcdef';
+const CTX = { waitUntil() {}, passThroughOnException() {} };
+
+function makeSandboxEnv(over = {}) {
+  const DB = makeD1();
+  const OAUTH_KV = makeKv();
+  const FILES = makeR2();
+  const html = '<!doctype html><html><head><title>HearthCade</title><meta name="description" content="desc"></head><body><div id="root"></div></body></html>';
+  return {
+    DB,
+    OAUTH_KV,
+    FILES,
+    ASSETS: { fetch: async () => new Response(html, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } }) },
+    ASSISTANT: { fetch: async () => new Response(JSON.stringify({ error: 'No account.' }), { status: 401 }) },
+    DEPLOY_DRIVER: 'shared',
+    PUBLIC_ORIGIN: 'https://sandbox.hearthcade.com',
+    CREATOR_ORIGIN: 'https://creator-sandbox.hearthcade.com',
+    ADMIN_ORIGIN: 'https://admin-sandbox.hearthcade.com',
+    GAME_HOST: 'hearthcade.app',
+    GAME_HOST_SUFFIX: '--sandbox',
+    GAME_ZONE_ID: '696f63e1c098bfd778b39bf941ae69c4',
+    GAMES_BUCKET: 'gcp-sandbox-games',
+    STRIPE_API_BASE: 'https://api.stripe.com',
+    STRIPE_SECRET_KEY: 'sk_test_sandbox_dummy_key',
+    STRIPE_WEBHOOK_SECRET: 'whsec_sandbox_platform_secret',
+    STRIPE_CONNECT_WEBHOOK_SECRET: 'whsec_sandbox_connect_secret',
+    STRIPE_ACCOUNTS_WEBHOOK_SECRET: 'whsec_sandbox_accounts_secret',
+    PAYTEST_ACCOUNTS: 'acct_SandboxPool0001,acct_SandboxPool0002',
+    NORULO_API_KEY: 'norulo_sandbox_mock_key',
+    NORULO_TOKEN_SIGNING_KEY: 'norulo_sandbox_signing_key_123456',
+    REDDIT_CONVERSIONS_TOKEN: 'sandbox_mock_reddit_token',
+    TURN_KEY_ID: 'sandbox_mock_turn_id',
+    TURN_KEY_TOKEN: 'sandbox_mock_turn_token',
+    TURNSTILE_SECRET_KEY: '1x0000000000000000000000000000000AA',
+    SESSION_SECRET: 'sandbox-session-secret-0123456789abcdef',
+    SANDBOX_CONTROL_TOKEN: SBX_CONTROL_TOKEN,
+    PAYTEST_KEY: SBX_PAYTEST_KEY,
+    AI_GATEWAY_ID: 'hearthcade-sandbox',
+    ...over,
+  };
+}
+
+// ---- 1. Single-level subdomain isolation & cookie/WebAuthn/game-host parity -----------------------------------------
+test('single-level sandbox subdomains isolate cookies, ignore parent prod __Secure-gcp_session, and scope WebAuthn rpId', async () => {
+  const env = makeSandboxEnv();
+  const sbxSites = resolveSiteOrigins(env, new URL('https://sandbox.hearthcade.com/'));
+  assert.equal(sbxSites.split, true);
+  assert.equal(sbxSites.rootDomain, null, 'sibling subdomains must have rootDomain: null');
+  assert.equal(siteOfUrl(new URL('https://creator-sandbox.hearthcade.com/'), sbxSites), 'creator');
+  assert.equal(siteOfUrl(new URL('https://admin-sandbox.hearthcade.com/'), sbxSites), 'admin');
+
+  // Prod still shares .hearthcade.com
+  const prodSites = resolveSiteOrigins(
+    { PUBLIC_ORIGIN: 'https://hearthcade.com', CREATOR_ORIGIN: 'https://creator.hearthcade.com', ADMIN_ORIGIN: 'https://admin.hearthcade.com', DEPLOY_DRIVER: 'shared' },
+    new URL('https://hearthcade.com/'),
+  );
+  assert.equal(prodSites.rootDomain, '.hearthcade.com');
+
+  // Sandbox issues host-only __Host-gcp_session (never Domain=.sandbox.hearthcade.com or .hearthcade.com)
+  const playCookies = sessionCookies(env, new Request('https://sandbox.hearthcade.com/api/auth/login'), 'sbx_tok', 3600, 'play');
+  assert.equal(playCookies.length, 1);
+  assert.match(playCookies[0], /^__Host-gcp_session=sbx_tok;/);
+  assert.doesNotMatch(playCookies[0], /Domain=/i);
+
+  const creatorCookies = sessionCookies(env, new Request('https://creator-sandbox.hearthcade.com/api/auth/login'), 'sbx_ctok', 3600, 'creator');
+  assert.match(creatorCookies[0], /^__Host-gcp_session=sbx_ctok;/);
+  assert.doesNotMatch(creatorCookies[0], /Domain=/i);
+
+  // CRITICAL: Prod's .hearthcade.com __Secure-gcp_session NEVER shadows Sandbox's __Host-gcp_session!
+  const shadowedReq = new Request('https://sandbox.hearthcade.com/api/me', {
+    headers: { Cookie: '__Secure-gcp_session=prod_leaked_tok; __Host-gcp_session=sbx_real_tok' },
+  });
+  assert.equal(sessionToken(shadowedReq, 'play', null), 'sbx_real_tok');
+
+  const prodOnlyReq = new Request('https://sandbox.hearthcade.com/api/me', {
+    headers: { Cookie: '__Secure-gcp_session=prod_leaked_tok' },
+  });
+  assert.equal(sessionToken(prodOnlyReq, 'play', null), null);
+
+  // Also verified through userFromRequest(env, req, 'play')
+  const t = Date.now();
+  env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_sbx', 'sbx@example.com', 'Sbx', '', 'user', 'active', ?)").run(t);
+  env.DB.sql.prepare("INSERT INTO sessions (id, user_id, created_at, expires_at, site) VALUES (?, 'u_sbx', ?, ?, 'app')").run(await sha256('sbx_real_tok'), t, t + 60_000);
+  env.DB.sql.prepare("INSERT INTO sessions (id, user_id, created_at, expires_at, site) VALUES (?, 'u_sbx', ?, ?, 'app')").run(await sha256('prod_leaked_tok'), t, t + 60_000);
+  assert.equal((await userFromRequest(env, prodOnlyReq, 'play')), null);
+  assert.equal((await userFromRequest(env, shadowedReq, 'play'))?.id, 'u_sbx');
+
+  // Ads cookie is host-only __Host-gcp_ads on sandbox and ignores prod __Secure-gcp_ads
+  const adCookie = adChoiceCookie(env, new Request('https://sandbox.hearthcade.com/api/ads/choice'), { choice: 'yes', ad: null });
+  assert.match(adCookie, /^__Host-gcp_ads=yes;/);
+  assert.doesNotMatch(adCookie, /Domain=/i);
+  assert.equal(readAdChoice(new Request('https://sandbox.hearthcade.com/', { headers: { Cookie: '__Secure-gcp_ads=no' } }), null), null);
+  assert.deepEqual(readAdChoice(new Request('https://sandbox.hearthcade.com/', { headers: { Cookie: '__Secure-gcp_ads=no; __Host-gcp_ads=yes' } }), null), { choice: 'yes', ad: null });
+
+  // WebAuthn passkey rpId is host-scoped on sandbox sibling origins
+  for (const host of ['sandbox.hearthcade.com', 'creator-sandbox.hearthcade.com', 'admin-sandbox.hearthcade.com']) {
+    const res = await worker.fetch(new Request(`https://${host}/api/auth/passkey/options`, {
+      method: 'POST',
+      headers: { origin: `https://${host}`, 'content-type': 'application/json' },
+      body: '{}',
+    }), env, CTX);
+    assert.equal(res.status, 200, host);
+    const body = await res.json();
+    assert.equal(body.rpId, host, `rpId should match ${host}`);
+  }
+
+  // Theme cookie JS never sets domain=.hearthcade.com on sandbox hosts
+  const indexSrc = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
+  const m = indexSrc.match(/var domain=(\/[^;]+\/)\.test/);
+  assert.ok(m, 'CONSENT_THEME_JS domain regex exists');
+  const re = new RegExp(m[1].slice(1, -1).replace(/\\\\/g, '\\'));
+  assert.equal(re.test('hearthcade.com'), true);
+  assert.equal(re.test('creator.hearthcade.com'), true);
+  assert.equal(re.test('sandbox.hearthcade.com'), false);
+  assert.equal(re.test('creator-sandbox.hearthcade.com'), false);
+  assert.equal(re.test('admin-sandbox.hearthcade.com'), false);
+  assert.equal(re.test('hearthcadexcom'), false);
+});
+
+test('GAME_HOST_SUFFIX="--sandbox" scopes game URLs, request matching, plugin-ui host, and SSRF platform blocking', () => {
+  const env = makeSandboxEnv();
+  assert.equal(
+    gameUrlFor(env, { kind: 'shared', routeHost: 'hearthcade.app' }, 'gcp-abc123-live', { origin: env.PUBLIC_ORIGIN }),
+    'https://gcp-abc123-live--sandbox.hearthcade.app/',
+  );
+  assert.equal(pluginUiHost(env), 'plugin-ui--sandbox.hearthcade.app');
+
+  // Accepts suffixed sandbox game host
+  assert.deepEqual(
+    matchGameRequest(env, new URL('https://gcp-abc123-live--sandbox.hearthcade.app/index.html')),
+    { script: 'gcp-abc123-live', pid: 'abc123', env: 'live', base: '', via: 'host' },
+  );
+  // Rejects unsuffixed prod game host
+  assert.deepEqual(
+    matchGameRequest(env, new URL('https://gcp-abc123-live.hearthcade.app/index.html')),
+    { script: null },
+  );
+
+  // Outbound SSRF policy blocks ALL prod + sandbox platform & game hosts
+  const params = outboundParams(
+    { pid: 'abc123', env: 'live', script: 'gcp-abc123-live' },
+    'https://sandbox.hearthcade.com',
+    '',
+    { creator: 'https://creator-sandbox.hearthcade.com', admin: 'https://admin-sandbox.hearthcade.com', gameHost: 'hearthcade.app' },
+  );
+  for (const blocked of [
+    'https://creator-sandbox.hearthcade.com/api/me',
+    'https://admin-sandbox.hearthcade.com/api/admin/settings',
+    'https://hearthcade.com/api/me',
+    'https://creator.hearthcade.com/api/me',
+    'https://admin.hearthcade.com/api/admin/settings',
+    'https://gcp-other1-live--sandbox.hearthcade.app/',
+    'https://gcp-other1-live.hearthcade.app/',
+    'https://sandbox.hearthcade.com/__sandbox/health',
+    'https://sandbox.hearthcade.com/t/env',
+  ]) {
+    assert.equal(outboundDecision(blocked, params).allow, false, `should block ${blocked}`);
+  }
+  assert.deepEqual(outboundDecision('https://sandbox.hearthcade.com/api/rt/server-store', params), { allow: true, platform: true });
+
+  // Manifest network.connect rejects both sandbox and prod platform hosts
+  const parsed = parseNetworkOrigins(
+    { network: { connect: ['https://sandbox.hearthcade.com', 'https://creator-sandbox.hearthcade.com', 'https://hearthcade.com', 'https://gcp-x12345-live--sandbox.hearthcade.app', 'https://cdn.example.org'] } },
+    'https://sandbox.hearthcade.com',
+  );
+  assert.deepEqual(parsed.connect, ['https://cdn.example.org']);
+  assert.equal(parsed.issues.length, 4);
+});
+
+// ---- 2. Anti-indexing red lines across all 4 hosts ------------------------------------------------------------------
+test('IS_SANDBOX enforces anti-indexing red lines across all 4 hosts', async () => {
+  globalThis.__HC_STAGE__ = 'sandbox';
+  const env = makeSandboxEnv();
+
+  for (const host of ['sandbox.hearthcade.com', 'creator-sandbox.hearthcade.com', 'admin-sandbox.hearthcade.com', 'plugin-ui--sandbox.hearthcade.app', 'gcp-abc123-live--sandbox.hearthcade.app']) {
+    const robots = await worker.fetch(new Request(`https://${host}/robots.txt`), env, CTX);
+    assert.equal(robots.status, 200, `${host}/robots.txt`);
+    assert.equal(await robots.text(), SANDBOX_ROBOTS_TXT, `${host}/robots.txt body`);
+    assert.equal(robots.headers.get('x-robots-tag'), 'noindex, nofollow', `${host}/robots.txt header`);
+
+    const sitemap = await worker.fetch(new Request(`https://${host}/sitemap.xml`), env, CTX);
+    assert.equal(sitemap.status, 404, `${host}/sitemap.xml`);
+    assert.equal(sitemap.headers.get('x-robots-tag'), 'noindex, nofollow');
+
+    const gsc = await worker.fetch(new Request(`https://${host}/google0123456789abcdef.html`), env, CTX);
+    assert.equal(gsc.status, 404, `${host}/google*.html`);
+    assert.equal(gsc.headers.get('x-robots-tag'), 'noindex, nofollow');
+  }
+
+  // HTML page always gets X-Robots-Tag + <meta name="robots" content="noindex, nofollow"> and no GSC meta
+  const home = await worker.fetch(new Request('https://sandbox.hearthcade.com/'), { ...env, GOOGLE_SITE_VERIFICATION: 'abcdef0123456789abcdef' }, CTX);
+  assert.equal(home.headers.get('x-robots-tag'), 'noindex, nofollow');
+  const html = await home.text();
+  assert.match(html, /<meta name="robots" content="noindex, nofollow">/);
+  assert.doesNotMatch(html, /google-site-verification/);
+
+  const injected = injectMeta('<!doctype html><html><head><title>x</title><meta name="description" content="d"></head><body></body></html>', 'https://sandbox.hearthcade.com', { title: 'Hi', description: 'Desc', path: '/', verificationTokens: ['tok1234567890abcdef'] });
+  assert.match(injected, /<meta name="robots" content="noindex, nofollow">/);
+  assert.doesNotMatch(injected, /google-site-verification/);
+});
+
+// ---- 3. Sandbox Control Plane & Migrated Connect+USD Paytest (/t/*) -------------------------------------------------
+test('Control plane (/__sandbox/*) auth, frozen Connect+USD health, faults, inbox, state cleanup, and paytest /t/*', async () => {
+  globalThis.__HC_STAGE__ = 'sandbox';
+  const env = makeSandboxEnv();
+  const auth = { authorization: `Bearer ${SBX_CONTROL_TOKEN}` };
+
+  // Unauthenticated control endpoints return 401
+  assert.equal((await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/health'), env, CTX)).status, 401);
+  assert.equal((await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/faults'), env, CTX)).status, 401);
+
+  // Public mock Norulo SDK is served on sandbox with X-Robots-Tag
+  const sdkRes = await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/norulo-bench.js'), env, CTX);
+  assert.equal(sdkRes.status, 200);
+  assert.equal(sdkRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+  assert.match(await sdkRes.text(), /window\.Norulo/);
+
+  // Health reports frozen Stripe Connect + USD contract with ZERO legacy Wise/Didit/TaxBandits keys
+  const healthRes = await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/health', { headers: auth }), env, CTX);
+  assert.equal(healthRes.status, 200);
+  const health = await healthRes.json();
+  assert.equal(health.stage, 'sandbox');
+  assert.equal(health.currency, 'usd');
+  assert.equal(health.payment_model, 'stripe_connect_direct');
+  assert.deepEqual(health.workers, { platform: true, assistant: true });
+  assert.equal(health.tiers.stripe, 'test');
+  assert.deepEqual(health.tiers.stripe_webhooks, { platform: true, connect: true, accounts: true });
+  assert.equal(health.tiers.wise, undefined);
+  assert.equal(health.tiers.didit, undefined);
+  assert.equal(health.tiers.taxbandits, undefined);
+  assert.equal(health.send_email_bound, false);
+  assert.equal(health.cf_api_token_set, false);
+  assert.deepEqual(health.problems, []);
+
+  // Fault CRUD
+  const setF = await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/faults', {
+    method: 'POST', headers: { ...auth, 'content-type': 'application/json' },
+    body: JSON.stringify({ vendor: 'desktop', scenario: '503', remaining: 1 }),
+  }), env, CTX);
+  assert.equal(setF.status, 200);
+  const listF = await (await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/faults', { headers: auth }), env, CTX)).json();
+  assert.equal(listF.faults.length, 1);
+  assert.equal(listF.faults[0].vendor, 'desktop');
+
+  // Fault triggers once on /download/desktop/info.json -> { available: false }, then auto-clears!
+  const dFail = await (await worker.fetch(new Request('https://sandbox.hearthcade.com/download/desktop/info.json'), env, CTX)).json();
+  assert.equal(dFail.available, false);
+  const dOk = await (await worker.fetch(new Request('https://sandbox.hearthcade.com/download/desktop/info.json'), env, CTX)).json();
+  assert.equal(dOk.available, true);
+  assert.equal(dOk.version, '9.9.9-sandbox');
+
+  // DELETE /__sandbox/faults clears all
+  await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/faults', { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ vendor: 'turn', scenario: '500' }) }), env, CTX);
+  await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/faults', { method: 'DELETE', headers: auth }), env, CTX);
+  assert.equal((await (await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/faults', { headers: auth }), env, CTX)).json()).faults.length, 0);
+
+  // State seed + GET/DELETE /__sandbox/state?prefix=... leaves zero residue
+  const runPrefix = 'sbx_e2e_run42';
+  const nowMs = Date.now();
+  env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_e2e_1', ?, 'E2E User', '', 'user', 'active', ?)").run(`${runPrefix}_u1@sandbox-e2e.invalid`, nowMs);
+  env.DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('p_e2e_1', 'u_e2e_1', ?, 'E2E Game', 'draft', 0, ?, ?)").run(`${runPrefix}-game`, nowMs, nowMs);
+  await env.FILES.put('projects/p_e2e_1/index.html', '<h1>hi</h1>');
+  const tState = Date.now();
+  env.DB.sql.prepare(
+    "INSERT INTO copyright_notices (id, kind, project_id, owner_id, user_id, name, address, phone, email, work, material, signature, created_at) VALUES ('cn_e2e_1', 'notice', 'p_e2e_1', 'u_e2e_1', 'u_e2e_1', 'Owner', '1 Main St', '+15550100', ?, ?, 'https://sandbox.hearthcade.com/g/p_e2e_1', 'Owner', ?)",
+  ).run(`${runPrefix}_dmca@sandbox-e2e.invalid`, `${runPrefix} work`, tState);
+  env.DB.sql.prepare(
+    "INSERT INTO copyright_log (notice_id, project_id, action, detail, actor, created_at) VALUES ('cn_e2e_1', 'p_e2e_1', 'received', '', 'sender', ?)",
+  ).run(tState);
+  env.DB.sql.prepare(
+    "INSERT INTO assistant_sessions (id, user_id, title, created_at, updated_at) VALUES ('as_0123456789abcdef01234567', 'u_e2e_1', 'Test chat', ?, ?)",
+  ).run(tState, tState);
+
+  const preState = await (await worker.fetch(new Request(`https://sandbox.hearthcade.com/__sandbox/state?prefix=${runPrefix}`, { headers: auth }), env, CTX)).json();
+  assert.equal(preState.users, 1);
+  assert.equal(preState.projects, 1);
+
+  const delState = await (await worker.fetch(new Request(`https://sandbox.hearthcade.com/__sandbox/state?prefix=${runPrefix}`, { method: 'DELETE', headers: auth }), env, CTX)).json();
+  assert.equal(delState.ok, true);
+  assert.equal(delState.deleted_users, 1);
+  assert.equal(delState.deleted_projects, 1);
+  assert.equal(env.FILES._objs.size, 0);
+  assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM copyright_notices').get().n, 0, 'copyright_notices cleaned up');
+  assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM copyright_log').get().n, 0, 'copyright_log cleaned up');
+  assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM assistant_sessions').get().n, 0, 'assistant_sessions cleaned up');
+
+  const postState = await (await worker.fetch(new Request(`https://sandbox.hearthcade.com/__sandbox/state?prefix=${runPrefix}`, { headers: auth }), env, CTX)).json();
+  assert.equal(postState.users, 0);
+  assert.equal(postState.projects, 0);
+
+  // GDPR soft-delete tombstones (`status='deleted'`, `email='deleted-<id>@deleted.invalid'`) are purged by both
+  // user_ids-scoped DELETE /__sandbox/state?prefix=... AND default DELETE /__sandbox/state (sandbox:reset)
+  env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_gdpr_1', 'deleted-u_gdpr_1@deleted.invalid', 'Deleted account', '', 'user', 'deleted', ?)").run(tState);
+  env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_gdpr_2', 'deleted-u_gdpr_2@deleted.invalid', 'Deleted account', '', 'user', 'deleted', ?)").run(tState);
+  const delById = await (await worker.fetch(new Request(`https://sandbox.hearthcade.com/__sandbox/state?prefix=${runPrefix}`, {
+    method: 'DELETE',
+    headers: { ...auth, 'content-type': 'application/json' },
+    body: JSON.stringify({ prefix: runPrefix, user_ids: ['u_gdpr_1'] }),
+  }), env, CTX)).json();
+  assert.equal(delById.deleted_users, 1);
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM users WHERE id = 'u_gdpr_1'").get().n, 0);
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM users WHERE id = 'u_gdpr_2'").get().n, 1);
+  const delDefault = await (await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/state', { method: 'DELETE', headers: auth }), env, CTX)).json();
+  assert.equal(delDefault.deleted_users, 1);
+  assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM users').get().n, 0, 'all GDPR tombstones purged to 0 rows');
+
+  // Dual Authorization: Bearer <oauth> + X-Sandbox-Token: <control> still authenticates sandbox control & faults
+  const dualReq = new Request('https://sandbox.hearthcade.com/mcp', {
+    headers: {
+      authorization: 'Bearer oauth_access_token_not_control',
+      'x-sandbox-token': SBX_CONTROL_TOKEN,
+      'x-sandbox-fault': 'email:429',
+    },
+  });
+  assert.equal(hasSandboxControlAuth(dualReq, env), true, 'X-Sandbox-Token succeeds alongside non-matching OAuth Bearer');
+  const dualCtx = parseSandboxRequestContext(dualReq, env);
+  assert.equal(dualCtx?.faults.get('email'), '429');
+  assert.equal(dualCtx?.bypassRateLimit, true);
+  const badDualReq = new Request('https://sandbox.hearthcade.com/mcp', {
+    headers: { authorization: 'Bearer wrong', 'x-sandbox-token': 'also-wrong' },
+  });
+  assert.equal(hasSandboxControlAuth(badDualReq, env), false);
+
+  // Migrated Connect+USD /t/* paytest guard & constant-time auth check
+  assert.equal(sandboxProblem(env), null, 'sandboxProblem must allow sandbox.hearthcade.com');
+  assert.match(sandboxProblem({ ...env, PUBLIC_ORIGIN: 'https://hearthcade.com' }) || '', /production hosts/);
+  assert.match(sandboxProblem({ ...env, STRIPE_SECRET_KEY: 'sk_live_xxx' }) || '', /not a Stripe test key/);
+  assert.match(sandboxProblem({ ...env, STRIPE_CONNECT_WEBHOOK_SECRET: '' }) || '', /STRIPE_CONNECT_WEBHOOK_SECRET/);
+  assert.equal((await worker.fetch(new Request('https://sandbox.hearthcade.com/t/env'), env, CTX)).status, 401);
+  assert.equal((await worker.fetch(new Request('https://sandbox.hearthcade.com/t/env', { headers: { 'x-paytest-key': SBX_PAYTEST_KEY.slice(0, -1) + '0' } }), env, CTX)).status, 401);
+  assert.equal((await worker.fetch(new Request('https://sandbox.hearthcade.com/t/state', { headers: { 'x-paytest-key': SBX_PAYTEST_KEY } }), env, CTX)).status, 200);
+
+  // Authenticated GET /t/env returns Connect + USD contract (stub Stripe balance/account/v2 fetches)
+  const origFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async (url, init) => {
+      const sUrl = String(url);
+      if (sUrl.startsWith('https://api.stripe.com/v1/balance')) {
+        return new Response(JSON.stringify({ livemode: false, available: [{ amount: 0, currency: 'usd' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (sUrl.startsWith('https://api.stripe.com/v1/account')) {
+        return new Response(JSON.stringify({ id: 'acct_PlatformSandbox', default_currency: 'usd' }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (sUrl.startsWith('https://api.stripe.com/v2/core/accounts/')) {
+        return new Response(JSON.stringify({ identity: { country: 'US' }, defaults: { currency: 'usd', responsibilities: { fees_collector: 'stripe', losses_collector: 'stripe' } }, configuration: { merchant: { capabilities: { card_payments: { status: 'active' } } } }, dashboard: 'express' }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return origFetch(url, init);
+    };
+    const envRes = await worker.fetch(new Request('https://sandbox.hearthcade.com/t/env', { headers: { 'x-paytest-key': SBX_PAYTEST_KEY } }), env, CTX);
+    assert.equal(envRes.status, 200);
+    const envJson = await envRes.json();
+    assert.equal(envJson.currency, 'usd');
+    assert.equal(envJson.payment_model, 'stripe_connect_direct');
+    assert.deepEqual(envJson.webhooks, { platform: true, connect: true, accounts: true });
+    assert.deepEqual(envJson.sellers.map((s) => s.id), ['acct_SandboxPool0001', 'acct_SandboxPool0002']);
+    assert.equal(envJson.stripe.livemode, false);
+    assert.equal(envJson.wise, undefined);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // Unauthenticated /t/env returns 401 even when STRIPE_SECRET_KEY is unset; authenticated POST /t/ai works with ai:ok_mock without Stripe keys
+  const noPayEnv = makeSandboxEnv({ STRIPE_SECRET_KEY: '', STRIPE_WEBHOOK_SECRET: '', STRIPE_CONNECT_WEBHOOK_SECRET: '', STRIPE_ACCOUNTS_WEBHOOK_SECRET: '' });
+  assert.equal((await worker.fetch(new Request('https://sandbox.hearthcade.com/t/env'), noPayEnv, CTX)).status, 401, 'unauthenticated /t/env returns 401 even without STRIPE_SECRET_KEY');
+  assert.equal((await worker.fetch(new Request('https://sandbox.hearthcade.com/t/env', { headers: { 'x-paytest-key': SBX_PAYTEST_KEY } }), noPayEnv, CTX)).status, 503, 'authenticated /t/env still enforces sandboxProblem when Stripe is unset');
+  const aiProbeRes = await worker.fetch(new Request('https://sandbox.hearthcade.com/t/ai', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-paytest-key': SBX_PAYTEST_KEY,
+      'x-sandbox-token': SBX_CONTROL_TOKEN,
+      'x-sandbox-fault': 'ai:ok_mock',
+    },
+    body: JSON.stringify({ text: 'Hello gateway' }),
+  }), noPayEnv, CTX);
+  assert.equal(aiProbeRes.status, 200, 'authenticated POST /t/ai succeeds without STRIPE_SECRET_KEY');
+  const aiProbeJson = await aiProbeRes.json();
+  assert.equal(aiProbeJson.gateway, 'hearthcade-sandbox');
+  // Fail-closed safety still blocks live Stripe keys on /t/ai
+  const livePayEnv = makeSandboxEnv({ STRIPE_SECRET_KEY: 'sk_live_forbidden' });
+  assert.equal((await worker.fetch(new Request('https://sandbox.hearthcade.com/t/ai', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-paytest-key': SBX_PAYTEST_KEY },
+    body: JSON.stringify({ text: 'Should be blocked' }),
+  }), livePayEnv, CTX)).status, 503, 'POST /t/ai refuses live Stripe key fail-closed');
+
+  // Strongly consistent D1 _sbx_fault:* / _sbx_inbox:* storage (works with OAUTH_KV omitted & invisible to getSettings)
+  const d1OnlyEnv = makeSandboxEnv({ OAUTH_KV: undefined });
+  const setFaultRes = await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/faults', {
+    method: 'POST',
+    headers: { ...auth, 'content-type': 'application/json' },
+    body: JSON.stringify({ vendor: 'email', scenario: '429', remaining: 2 }),
+  }), d1OnlyEnv, CTX);
+  assert.equal(setFaultRes.status, 200);
+  const gotFaults = await (await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/faults', { headers: auth }), d1OnlyEnv, CTX)).json();
+  assert.equal(gotFaults.faults.length, 1, 'D1 fault immediately visible after POST without KV');
+  assert.equal(gotFaults.faults[0].vendor, 'email');
+  assert.equal(d1OnlyEnv.DB.sql.prepare("SELECT COUNT(*) AS n FROM settings WHERE key = '_sbx_fault:email'").get().n, 1);
+
+  await clearSandboxFaults(d1OnlyEnv);
+  await sendMail(d1OnlyEnv, { to: 'd1_inbox@sandbox-e2e.invalid', subject: 'D1 Inbox Check', text: 'Body', html: '<p>Body</p>' }, { priority: 'auth' });
+  const gotInbox = await (await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/inbox/email', { headers: auth }), d1OnlyEnv, CTX)).json();
+  assert.equal(gotInbox.items.length, 1, 'D1 inbox immediately visible after write without KV');
+  assert.equal(gotInbox.items[0].to, 'd1_inbox@sandbox-e2e.invalid');
+  assert.equal(d1OnlyEnv.DB.sql.prepare("SELECT COUNT(*) AS n FROM settings WHERE key LIKE '_sbx_inbox:email:%'").get().n, 1);
+
+  // Verify getSettings(env, true) completely ignores _sbx_* rows in settings table
+  await setSandboxFault(d1OnlyEnv, { vendor: 'norulo', scenario: '503' });
+  const loadedSettings = await getSettings(d1OnlyEnv, true);
+  assert.equal(Object.keys(loadedSettings).some((k) => k.startsWith('_sbx_')), false, 'getSettings must ignore _sbx_* internal keys');
+
+  // Verify DELETE /__sandbox/state immediately clears both D1 faults & D1 inboxes with zero residue
+  const delD1State = await (await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/state?prefix=sbx_d1_clean', { method: 'DELETE', headers: auth }), d1OnlyEnv, CTX)).json();
+  assert.equal(delD1State.ok, true);
+  assert.ok(delD1State.cleared_faults >= 1);
+  assert.ok(delD1State.cleared_inboxes >= 1);
+  const checkD1State = await (await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/state?prefix=sbx_d1_clean', { headers: auth }), d1OnlyEnv, CTX)).json();
+  assert.equal(checkD1State.faults, 0);
+  assert.deepEqual(checkD1State.inboxes, { email: 0, ads: 0, push: 0, norulo: 0 });
+  assert.equal(d1OnlyEnv.DB.sql.prepare("SELECT COUNT(*) AS n FROM settings WHERE key LIKE '_sbx_%'").get().n, 0);
+});
+
+// ---- 4. Tier 1 Fail-Closed Live Guards (Stripe Connect 3-Endpoint Matrix + Legacy 404s) -----------------------------
+test('Tier 1 fail-closed Stripe Connect guards (v1+v2 live refusal, 3-endpoint webhook matrix, legacy webhook 404s)', async () => {
+  globalThis.__HC_STAGE__ = 'sandbox';
+  const env = makeSandboxEnv();
+
+  // v1 stripe() & v2 stripeV2() both refuse live secret keys
+  await assert.rejects(() => stripe({ ...env, STRIPE_SECRET_KEY: 'sk_live_forbidden' }, 'GET', '/balance'), /Sandbox refuses live Stripe/);
+  await assert.rejects(() => stripe({ ...env, STRIPE_SECRET_KEY: 'rk_live_forbidden' }, 'GET', '/balance'), /Sandbox refuses live Stripe/);
+  await assert.rejects(() => stripeV2({ ...env, STRIPE_SECRET_KEY: 'sk_live_forbidden' }, 'GET', '/v2/core/accounts'), /Sandbox refuses live Stripe/);
+  await assert.rejects(() => stripeV2({ ...env, STRIPE_SECRET_KEY: 'rk_live_forbidden' }, 'GET', '/v2/core/accounts'), /Sandbox refuses live Stripe/);
+
+  const sendHook = async (payloadObj, secret, path = '/webhooks/stripe', host = 'sandbox.hearthcade.com') => {
+    const raw = JSON.stringify(payloadObj);
+    const header = await signStripe(raw, secret);
+    const res = await worker.fetch(new Request(`https://${host}${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'stripe-signature': header },
+      body: raw,
+    }), env, CTX);
+    return { status: res.status, body: await res.json().catch(() => null), raw, header };
+  };
+
+  // 1) livemode=true ignored with 200 { received: true, ignored: 'mode' } across ALL 3 Connect webhook secrets (0 DB writes)
+  for (const [label, secret, payload] of [
+    ['platform', env.STRIPE_WEBHOOK_SECRET, { id: 'evt_live_platform', livemode: true, type: 'checkout.session.completed' }],
+    ['connect', env.STRIPE_CONNECT_WEBHOOK_SECRET, { id: 'evt_live_connect', livemode: true, account: 'acct_SandboxPool0001', type: 'checkout.session.completed' }],
+    ['accounts', env.STRIPE_ACCOUNTS_WEBHOOK_SECRET, { id: 'evt_live_accounts', livemode: true, type: 'v2.core.account.updated', related_object: { id: 'acct_SandboxPool0001', type: 'v2.core.account' } }],
+  ]) {
+    const res = await sendHook(payload, secret);
+    assert.equal(res.status, 200, `${label} livemode=true status`);
+    assert.deepEqual(res.body, { received: true, ignored: 'mode' }, `${label} livemode=true ignored:mode`);
+    const v = await verifyWebhook(env, res.raw, res.header);
+    assert.equal(v.source, label, `verifyWebhook identifies ${label} source`);
+  }
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM stripe_events WHERE id LIKE 'evt_live_%'").get().n, 0, 'livemode=true writes zero rows');
+
+  // 2) Cross-endpoint mixups -> 200 { received: true, ignored: 'endpoint' }
+  assert.deepEqual(
+    (await sendHook({ id: 'evt_mix_1', livemode: false, type: 'checkout.session.completed' }, env.STRIPE_CONNECT_WEBHOOK_SECRET)).body,
+    { received: true, ignored: 'endpoint' },
+    'platform event on connect secret ignored:endpoint',
+  );
+  assert.deepEqual(
+    (await sendHook({ id: 'evt_mix_2', livemode: false, account: 'acct_SandboxPool0001', type: 'checkout.session.completed' }, env.STRIPE_WEBHOOK_SECRET)).body,
+    { received: true, ignored: 'endpoint' },
+    'connected-account event on platform secret ignored:endpoint',
+  );
+  assert.deepEqual(
+    (await sendHook({ id: 'evt_mix_3', livemode: false, type: 'v2.core.account.updated', related_object: { id: 'acct_SandboxPool0001', type: 'v2.core.account' } }, env.STRIPE_WEBHOOK_SECRET)).body,
+    { received: true, ignored: 'endpoint' },
+    'v2 account event on platform secret ignored:endpoint',
+  );
+
+  // 3) Unknown connected account -> 200 { received: true, ignored: 'account' }
+  assert.deepEqual(
+    (await sendHook({ id: 'evt_unk_connect', livemode: false, account: 'acct_UnknownSandbox01', type: 'checkout.session.completed' }, env.STRIPE_CONNECT_WEBHOOK_SECRET)).body,
+    { received: true, ignored: 'account' },
+  );
+  assert.deepEqual(
+    (await sendHook({ id: 'evt_unk_accounts', livemode: false, type: 'v2.core.account.updated', related_object: { id: 'acct_UnknownSandbox01', type: 'v2.core.account' } }, env.STRIPE_ACCOUNTS_WEBHOOK_SECRET)).body,
+    { received: true, ignored: 'account' },
+  );
+
+  // 4) Legacy removed webhook paths & Admin host Stripe webhook ALL return 404
+  for (const legacyPath of [
+    '/webhooks/wise',
+    '/webhooks/didit',
+    '/webhooks/taxbandits',
+    '/api/wise/webhook',
+    '/api/didit/webhook',
+    '/api/taxbandits/webhook',
+  ]) {
+    const r = await worker.fetch(new Request(`https://sandbox.hearthcade.com${legacyPath}`, { method: 'POST', body: '{}' }), env, CTX);
+    assert.equal(r.status, 404, `${legacyPath} must return 404 on Connect branch`);
+  }
+  const adminHook = await worker.fetch(new Request('https://admin-sandbox.hearthcade.com/api/stripe/webhook', { method: 'POST', body: '{}' }), env, CTX);
+  assert.equal(adminHook.status, 404, 'Admin host must refuse /api/stripe/webhook with 404');
+});
+
+// ---- 5. Tier 2 Deterministic Mocks (8 Adapters — NO Sanctions) + Full Error Matrix ----------------------------------
+test('Tier 2 Email, Norulo, Ads, Turnstile (+ rate-limit bypass), TURN, Push, Desktop, and AI mocks + error matrix', async () => {
+  globalThis.__HC_STAGE__ = 'sandbox';
+  const env = makeSandboxEnv();
+  await clearSandboxInbox(env);
+  await clearSandboxFaults(env);
+
+  // #1 Email: allows *.invalid in sandbox, records to D1 inbox, and exercises suppressed/partial faults across isolates
+  const okMail = await sendMail(env, { to: 'sbx_e2e_1@sandbox-e2e.invalid', subject: 'Sign in code 123456', text: 'Code: 123456', html: '<p>123456</p>' }, { priority: 'auth' });
+  assert.equal(okMail, true);
+  const mailItems = await readSandboxInbox(env, 'email', { to: 'sbx_e2e_1@sandbox-e2e.invalid' });
+  assert.equal(mailItems.length, 1);
+  assert.equal(mailItems[0].subject, 'Sign in code 123456');
+
+  await setSandboxFault(env, { vendor: 'email', scenario: 'suppressed', remaining: 1 });
+  const supMail = await sendMail(env, { to: 'bounce@sandbox-e2e.invalid', subject: 'Test', text: 'Hi', html: '<p>Hi</p>' });
+  assert.equal(supMail, false);
+
+  await setSandboxFault(env, { vendor: 'email', scenario: 'partial' });
+  await enqueueMail(env, { kind: 'test', to: 'p1@sandbox-e2e.invalid', subject: 'P1', text: '1', html: '<p>1</p>' });
+  await enqueueMail(env, { kind: 'test', to: 'p2@sandbox-e2e.invalid', subject: 'P2', text: '2', html: '<p>2</p>' });
+  const drained = await drainOutbox(env, 10);
+  assert.equal(drained.sent, 1);
+  assert.equal(drained.retried, 1);
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM settings WHERE key = '_sbx_partial:email:partial'").get().n, 1, 'partial counter persisted in D1');
+  await clearSandboxFaults(env);
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM settings WHERE key LIKE '_sbx_partial:%'").get().n, 0, 'clearSandboxFaults clears D1 _sbx_partial rows');
+
+  // Verify email:partial alternates across simulated separate isolates (in-memory counters wiped between calls)
+  await setSandboxFault(env, { vendor: 'email', scenario: 'partial' });
+  assert.equal(await sendMail(env, { to: 'iso1@sandbox-e2e.invalid', subject: 'Iso 1', text: '1', html: '<p>1</p>' }, { priority: 'auth' }), true, 'isolate A call #1 succeeds');
+  resetPartialCounters();
+  assert.equal(await sendMail(env, { to: 'iso2@sandbox-e2e.invalid', subject: 'Iso 2', text: '2', html: '<p>2</p>' }, { priority: 'auth' }), false, 'isolate B call #2 fails using D1 counter');
+  await clearSandboxFaults(env, 'email');
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM settings WHERE key LIKE '_sbx_partial:email%'").get().n, 0, 'clearSandboxFaults(env, "email") removes email partial counter');
+
+  // #2 Norulo: happy session creation returns mock SDK + captures to norulo inbox; fault returns 502
+  const t = Date.now();
+  env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_norulo', 'norulo@example.com', 'Norulo', '', 'user', 'active', ?)").run(t);
+  env.DB.sql.prepare("INSERT INTO sessions (id, user_id, created_at, expires_at, confirmed_at, site) VALUES (?, 'u_norulo', ?, ?, ?, 'app')").run(await sha256('norulo_tok'), t, t + 60_000, t);
+  const noruloOk = await worker.fetch(new Request('https://creator-sandbox.hearthcade.com/api/norulo/session', {
+    method: 'POST',
+    headers: { origin: 'https://creator-sandbox.hearthcade.com', cookie: '__Host-gcp_session=norulo_tok', 'content-type': 'application/json' },
+    body: '{}',
+  }), env, CTX);
+  assert.equal(noruloOk.status, 200);
+  const noruloJson = await noruloOk.json();
+  assert.equal(noruloJson.sdk, '/__sandbox/norulo-bench.js');
+  assert.equal(noruloJson.publishable_key, 'pk_test_sandbox');
+  assert.equal((await readSandboxInbox(env, 'norulo')).length, 1);
+
+  const noruloErr = await worker.fetch(new Request('https://creator-sandbox.hearthcade.com/api/norulo/session', {
+    method: 'POST',
+    headers: {
+      origin: 'https://creator-sandbox.hearthcade.com',
+      cookie: '__Host-gcp_session=norulo_tok',
+      'content-type': 'application/json',
+      'x-sandbox-token': SBX_CONTROL_TOKEN,
+      'x-sandbox-fault': 'norulo:503',
+    },
+    body: '{}',
+  }), env, CTX);
+  assert.ok(noruloErr.status >= 500, `norulo:503 fails cleanly (${noruloErr.status})`);
+
+  // #3 Reddit Ads: happy capture + 400_bad_event batch bisection recovery
+  await putSettings(env, { reddit_pixel_id: 'a2_sandbox_mock' });
+  env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_ad1', 'ad1@example.com', 'Ad1', '', 'user', 'active', ?), ('u_ad2', 'ad2@example.com', 'Ad2', '', 'user', 'active', ?)").run(t - 1000, t - 1000);
+  await saveAttribution(env, 'u_ad1', { click: 'good_click_1234', landed: t - 5000, consent: t - 5000, age: 21 });
+  await saveAttribution(env, 'u_ad2', { click: 'bad_click_9999', landed: t - 5000, consent: t - 5000, age: 21 });
+  await setSandboxFault(env, { vendor: 'ads', scenario: '400_bad_event' });
+  const adRun = await runAdEvents(env, t);
+  assert.equal(adRun.sent, 1, 'good event succeeds after bisection');
+  assert.equal(adRun.dead, 1, 'bad event isolated and dead-lettered');
+  assert.equal((await readSandboxInbox(env, 'ads')).length, 1);
+  await clearSandboxFaults(env);
+
+  // #4 Turnstile: 7+ scenarios pass without hitting 5/hr copyright rate limit when X-Sandbox-Token is sent
+  const noticeBody = (tok) => JSON.stringify({
+    claimant_name: 'Test Owner',
+    claimant_email: 'owner@sandbox-e2e.invalid',
+    work_description: 'Original pixel art assets',
+    target_url: 'https://sandbox.hearthcade.com/g/missing-slug',
+    good_faith: true,
+    accuracy: true,
+    signature: 'Test Owner',
+    ...(tok !== undefined ? { turnstile_token: tok } : {}),
+  });
+  const callNotice = (tok, fault) => worker.fetch(new Request('https://sandbox.hearthcade.com/api/copyright/notices', {
+    method: 'POST',
+    headers: {
+      origin: 'https://sandbox.hearthcade.com',
+      'content-type': 'application/json',
+      'cf-connecting-ip': '198.51.100.77',
+      'x-sandbox-token': SBX_CONTROL_TOKEN,
+      ...(fault ? { 'x-sandbox-fault': `turnstile:${fault}` } : {}),
+    },
+    body: noticeBody(tok),
+  }), env, CTX);
+  assert.equal((await callNotice(undefined)).status, 400, 'missing token returns real 400');
+  for (const fault of ['fail', 'replay', '401', '429', '500', 'timeout', 'malformed']) {
+    const r = await callNotice('DUMMY.TOK', fault);
+    assert.equal(r.status, 403, `turnstile:${fault} must fail-closed with 403 (not 429 rate limit!)`);
+  }
+  // Without X-Sandbox-Token, rateLimit() still enforces limits normally
+  await runWithSandboxContext(null, async () => {
+    for (let i = 0; i < 2; i++) await rateLimit(env, 'sbx_rl_probe', 2, 60);
+    await assert.rejects(() => rateLimit(env, 'sbx_rl_probe', 2, 60), /Too many attempts/);
+  });
+
+  // #5 TURN: ok + graceful STUN-only fallback on 503/timeout/empty
+  await putSettings(env, { social_enabled: true, parties_enabled: true, party_voice_enabled: true });
+  env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_turn', 'turn@example.com', 'Turn', '', 'user', 'active', ?)").run(t);
+  env.DB.sql.prepare("INSERT INTO sessions (id, user_id, created_at, expires_at, site) VALUES (?, 'u_turn', ?, ?, 'app')").run(await sha256('turn_tok'), t, t + 60_000);
+  const iceReq = (fault) => worker.fetch(new Request('https://sandbox.hearthcade.com/api/social/party/ice', {
+    headers: { cookie: '__Host-gcp_session=turn_tok', 'x-sandbox-token': SBX_CONTROL_TOKEN, ...(fault ? { 'x-sandbox-fault': `turn:${fault}` } : {}) },
+  }), env, CTX);
+  const iceOk = await (await iceReq()).json();
+  assert.ok(iceOk.iceServers.length >= 2, 'ok returns STUN + mock TURN');
+  for (const fault of ['empty', '401', '429', '503', 'timeout', 'malformed']) {
+    const r = await iceReq(fault);
+    assert.equal(r.status, 200, `turn:${fault} must degrade gracefully`);
+    const j = await r.json();
+    assert.equal(j.iceServers.length, 1, `turn:${fault} falls back to STUN only`);
+  }
+
+  // #6 Web Push: happy 201 capture + 410 auto-prune + partial across simulated isolates sharing D1
+  const kp = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const rawPub = Buffer.from(await crypto.subtle.exportKey('raw', kp.publicKey)).toString('base64url');
+  const authSecret = Buffer.from(crypto.getRandomValues(new Uint8Array(16))).toString('base64url');
+  const ep = 'https://fcm.googleapis.com/fcm/send/sbx-device-1';
+  await saveSubscription(env, 'u_turn', await sha256('turn_tok'), { endpoint: ep, p256dh: rawPub, auth: authSecret }, 'en', 'test');
+  assert.equal(await subscribed(env, 'u_turn', ep), true);
+  const sentPush = await notify(env, 'u_turn', { kind: 'request', from: { id: 'u2', name: 'Alex' } });
+  assert.equal(sentPush, 1);
+  assert.equal((await readSandboxInbox(env, 'push')).length, 1);
+
+  await setSandboxFault(env, { vendor: 'push', scenario: '410', remaining: 1 });
+  const gonePush = await notify(env, 'u_turn', { kind: 'request', from: { id: 'u2', name: 'Alex' } });
+  assert.equal(gonePush, 0);
+  assert.equal(await subscribed(env, 'u_turn', ep), false, '410 must immediately delete push subscription');
+
+  const ep1 = 'https://fcm.googleapis.com/fcm/send/sbx-partial-1';
+  const ep2 = 'https://fcm.googleapis.com/fcm/send/sbx-partial-2';
+  await saveSubscription(env, 'u_turn', await sha256('turn_tok'), { endpoint: ep1, p256dh: rawPub, auth: authSecret }, 'en', 'test');
+  await setSandboxFault(env, { vendor: 'push', scenario: 'partial' });
+  assert.equal(await notify(env, 'u_turn', { kind: 'request', from: { id: 'u2', name: 'Alex' } }), 1, 'push:partial isolate A call #1 succeeds');
+  resetPartialCounters();
+  await saveSubscription(env, 'u_turn', await sha256('turn_tok'), { endpoint: ep2, p256dh: rawPub, auth: authSecret }, 'en', 'test');
+  await env.DB.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').bind(ep1).run();
+  assert.equal(await notify(env, 'u_turn', { kind: 'request', from: { id: 'u2', name: 'Alex' } }), 0, 'push:partial isolate B call #2 fails with 410 via D1 counter');
+  assert.equal(await subscribed(env, 'u_turn', ep2), false, 'push:partial call #2 410 prunes second subscription');
+  await clearSandboxFaults(env);
+  assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM settings WHERE key LIKE '_sbx_partial:%'").get().n, 0, 'push partial counter cleaned up');
+
+  // #7 Desktop: verified above via /download/desktop/info.json (happy 9.9.9-sandbox + 503 fault)
+
+  // #8 Workers AI: default hits real env.AI, ai:ok_mock bypasses without neurons, ai:3040 throws rate limit
+  let aiCalled = 0;
+  const aiEnv = { ...env, AI: { run: async () => { aiCalled++; return { response: 'real-ai' }; } } };
+  assert.deepEqual(await runAi(aiEnv, '@cf/meta/llama-3', { messages: [] }), { response: 'real-ai' });
+  assert.equal(aiCalled, 1);
+
+  await setSandboxFault(aiEnv, { vendor: 'ai', scenario: 'ok_mock', remaining: 1 });
+  const mockedAi = await runAi(aiEnv, '@cf/meta/llama-3', { messages: [] });
+  assert.equal(aiCalled, 1, 'ai:ok_mock must not call real env.AI');
+  assert.ok(mockedAi.response);
+
+  await setSandboxFault(aiEnv, { vendor: 'ai', scenario: '3040', remaining: 1 });
+  await assert.rejects(() => runAi(aiEnv, '@cf/meta/llama-3', { messages: [] }), /3040/);
+
+  // #8b End-to-end ASSISTANT service binding: forwards x-hc-sbx-ai-fault & runs ai:ok_mock / ai:3040 fast (<5s) with SSE event:done
+  await putSettings(env, { player_assistant_enabled: true, player_assistant_daily_messages: 10 });
+  let assistantRealAiCalls = 0;
+  const assistantPending = [];
+  const assistantCtx = { waitUntil: (p) => assistantPending.push(p), passThroughOnException() {} };
+  const assistantEnv = {
+    DB: env.DB,
+    FILES: env.FILES,
+    PLAY_ORIGIN: 'https://sandbox.hearthcade.com',
+    CREATOR_ORIGIN: 'https://creator-sandbox.hearthcade.com',
+    ASSISTANT_THINKING: 'off',
+    AI_GATEWAY_ID: 'hearthcade-sandbox',
+    PLATFORM: { fetch: (r) => worker.fetch(r, env, CTX) },
+    AI: { run: async () => { assistantRealAiCalls++; throw new Error('real AI must not be invoked when sandbox ai fault is active'); } },
+  };
+  const wiredEnv = {
+    ...env,
+    ASSISTANT: { fetch: (r) => assistantWorker.fetch(r, assistantEnv, assistantCtx) },
+  };
+  const createSess = await worker.fetch(new Request('https://sandbox.hearthcade.com/api/assistant/sessions', {
+    method: 'POST',
+    headers: { origin: 'https://sandbox.hearthcade.com', cookie: '__Host-gcp_session=turn_tok', 'x-sandbox-token': SBX_CONTROL_TOKEN },
+  }), wiredEnv, CTX);
+  assert.equal(createSess.status, 200);
+  const { session: aSess } = await createSess.json();
+  assert.ok(aSess?.id);
+
+  // ok_mock via X-Sandbox-Fault -> SSE delta + done, 0 real AI calls
+  const okRes = await worker.fetch(new Request(`https://sandbox.hearthcade.com/api/assistant/sessions/${aSess.id}/messages`, {
+    method: 'POST',
+    headers: {
+      origin: 'https://sandbox.hearthcade.com',
+      'content-type': 'application/json',
+      cookie: '__Host-gcp_session=turn_tok',
+      'x-sandbox-token': SBX_CONTROL_TOKEN,
+      'x-sandbox-fault': 'ai:ok_mock',
+    },
+    body: JSON.stringify({ text: 'Hello sandbox assistant' }),
+  }), wiredEnv, CTX);
+  assert.equal(okRes.status, 200);
+  const okSse = await okRes.text();
+  await Promise.allSettled(assistantPending.splice(0));
+  assert.match(okSse, /event: delta/, 'ai:ok_mock streams assistant delta');
+  assert.match(okSse, /event: done/, 'ai:ok_mock finishes with SSE done');
+  assert.equal(assistantRealAiCalls, 0, 'ai:ok_mock invokes 0 real Workers AI calls');
+
+  // 3040 via X-Sandbox-Fault -> fast fallback (<5s), SSE error + done, 0 real AI calls
+  const t3040 = Date.now();
+  const busyRes = await worker.fetch(new Request(`https://sandbox.hearthcade.com/api/assistant/sessions/${aSess.id}/messages`, {
+    method: 'POST',
+    headers: {
+      origin: 'https://sandbox.hearthcade.com',
+      'content-type': 'application/json',
+      cookie: '__Host-gcp_session=turn_tok',
+      'x-sandbox-token': SBX_CONTROL_TOKEN,
+      'x-sandbox-fault': 'ai:3040',
+    },
+    body: JSON.stringify({ text: 'Trigger 3040 capacity' }),
+  }), wiredEnv, CTX);
+  assert.equal(busyRes.status, 200);
+  const busySse = await busyRes.text();
+  await Promise.allSettled(assistantPending.splice(0));
+  const elapsed3040 = Date.now() - t3040;
+  assert.ok(elapsed3040 < 5000, `ai:3040 must finish fast (<5s), took ${elapsed3040}ms`);
+  assert.match(busySse, /event: error/, 'ai:3040 emits SSE error');
+  assert.match(busySse, /event: done/, 'ai:3040 still emits SSE done');
+  assert.equal(assistantRealAiCalls, 0, 'ai:3040 invokes 0 real Workers AI calls');
+});

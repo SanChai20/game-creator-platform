@@ -102,7 +102,7 @@ export function OrdersCard({ stamp, pending, bare, project, actions }: { stamp: 
         <Help label={t('About orders', '关于订单')} text={t('Every sale of your games, gifts and build skills. The platform fee is our commission on the price before tax. To you is what is left, before the card fee our payment provider takes from your selling account. That account shows each payment with its fee, and your payouts.', '你的游戏、礼物和构建技能的每一笔销售。平台抽成按不含税售价计算；“归你所得”是剩下的部分，未扣除支付服务商从你的收款商户账户中收取的支付手续费。该账户里可以看到每笔付款及其手续费，以及你的打款记录。')} />
         {actions && <><span className="hc-spacer" />{actions}</>}
       </header>
-      {error && !data ? <Fail error={error} retry={reload} />
+      {error && (!data || stale) ? <Fail error={error} retry={reload} />
         : pending || (loading && !data) || stale ? (bare ? tableSk : <Skeleton>{tableSk}</Skeleton>)
         : data?.orders?.length ? (
           <>
@@ -141,7 +141,7 @@ function ByGameCard({ stamp, pending, bare }: { stamp: number; pending?: boolean
   return (
     <section className="ap-sec ap-earnings-sales">
       <header><h2>{t('Game sales by game', '按游戏统计游戏销售')}</h2></header>
-      {error && !data ? <Fail error={error} retry={reload} />
+      {error && (!data || stale) ? <Fail error={error} retry={reload} />
         : pending || (loading && !data) || stale ? (bare ? tableSk : <Skeleton>{tableSk}</Skeleton>)
         : data?.by_game?.length ? (
           <>
@@ -169,7 +169,7 @@ function BySkillCard({ stamp, pending, bare }: { stamp: number; pending?: boolea
         <span className="hc-spacer" />
         <Link className="hc-link hc-small" to="/creator-store">{t('Creator Store', '创作者商店')} →</Link>
       </header>
-      {error && !data ? <Fail error={error} retry={reload} />
+      {error && (!data || stale) ? <Fail error={error} retry={reload} />
         : pending || (loading && !data) || stale ? (bare ? tableSk : <Skeleton>{tableSk}</Skeleton>)
         : data?.by_skill?.length ? (
           <>
@@ -649,7 +649,7 @@ function PromosCard({ data, onChanged }: { data: any; onChanged: () => void }) {
 
 export function Earnings() {
   const { toast, refresh } = useApp(), { act } = useAct();
-  const { data, error, loading, reload } = useData<EarningsData>('/console/earnings?summary=1');
+  const { data, error, loading, stale, reload } = useData<EarningsData>('/console/earnings?summary=1');
   const [stamp, setStamp] = useState(0), [state, setState] = useState<SellerState | null>(null);
   const changed = () => { void refresh(); void reload(); setStamp((n) => n + 1); };
 
@@ -681,7 +681,7 @@ export function Earnings() {
     return () => { stop = true; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (error && !data) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
+  if (error && (!data || stale)) return <div className="ap-page"><Fail error={error} retry={reload} /></div>;
   if (loading && !data) return <EarningsSkeleton />;
   const d = data!;
   const g = d.game_sales || { n: 0, gross: 0, fees: 0, net: 0 }, k = d.skill_sales || { n: 0, gross: 0, fees: 0, net: 0 };
