@@ -107,10 +107,23 @@ All endpoints except `/__sandbox/norulo-bench.js` require `Authorization: Bearer
 
 ## 6. `sandbox` GitHub Branch Workflow & Operations Runbook
 
-### Branch & Promotion Workflow
-1. Feature PRs merge into `main` after passing `.github/workflows/test.yml` (which enforces `build`, `typecheck`, `sandbox:verify-dce`, 4-config `wrangler deploy --dry-run`, `unit`, and `browser`).
-2. Maintain a long-lived `sandbox` branch fast-forwarded from `main` (or feature preview commits) and deploy to Sandbox via `npm run sandbox:deploy`.
-3. Run `npm run sandbox:seed` -> `npm run sandbox:smoke` -> `npm run sandbox:e2e` -> `bash paytest/run.sh` against Sandbox before promoting risky payment, hosting, or auth changes.
+### Branch-Decoupled Promotion Workflow (`sandbox` -> `main`)
+Sandbox and Production are strictly decoupled by Git branch in Cloudflare Workers Builds (see [docs/ci-workers-builds.md](ci-workers-builds.md)):
+
+- **`sandbox` branch -> Sandbox Workers ONLY** (`game-creator-platform-sandbox` + `hearthcade-assistant-sandbox`)
+- **`main` branch -> Production Workers ONLY** (`game-creator-platform` + `hearthcade-assistant`)
+
+Standard release flow for every change:
+1. **Develop & test on `sandbox`** (or a feature branch merged into `sandbox`): GitHub Actions `.github/workflows/test.yml` enforces `build`, `typecheck`, `sandbox:verify-dce`, 4-config `wrangler deploy --dry-run`, `unit`, and `browser`.
+2. **Apply Sandbox D1 migrations BEFORE pushing `origin/sandbox`** whenever `migrations/` changed (Workers Builds only deploys Worker code and fails closed via `scripts/check-migrations.mjs` if a migration is pending):
+   ```sh
+   npm run db:sandbox:remote   # applies ONLY to gcp-sandbox-db (-c wrangler.sandbox.jsonc)
+   npm run db:sandbox:check
+   ```
+   Never run `npm run db:remote` for Sandbox work (`db:remote` targets production `gcp-db`).
+3. **Push `origin/sandbox`**: Cloudflare Workers Builds automatically builds and deploys `game-creator-platform-sandbox` (and `hearthcade-assistant-sandbox` when `assistant/**` changes). For manual local deploys, `npm run sandbox:deploy` remains available.
+4. **Verify live on Sandbox**: Run `npm run sandbox:seed` (when settings changed) -> `npm run smoke:sandbox` -> `npm run e2e:sandbox` -> `bash paytest/run.sh` (for payment changes) and confirm zero residual test data.
+5. **Promote to Production (`main`)**: Open a Pull Request to `main`. If `migrations/` changed, apply production D1 migrations (`npm run db:remote`) first, then merge the PR into `main` so Production Workers Builds automatically deploys `game-creator-platform` (and `hearthcade-assistant`).
 
 ### First-Time Provisioning & Secret Setup
 1. Provision disjoint Cloudflare resources once:
