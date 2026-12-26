@@ -26,6 +26,8 @@ import {
   createControlClient,
   createHttpClient,
   createRunIdentity,
+  fetchTextWithTransportRetry,
+  isTransientTransportError,
   makePkce,
   makePushSubscription,
   parseSseEvents,
@@ -821,4 +823,80 @@ test('runLiveE2e executes mandatory finally cleanup & zero-residue read-back eve
   } finally {
     await new Promise((resolve) => srv.close(resolve));
   }
+});
+
+test('transport retry recovers from UND_ERR_SOCKET / ECONNRESET drops without ever retrying HTTP errors or aborts', async () => {
+  const sockErr = Object.assign(new TypeError('fetch failed'), {
+    cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }),
+  });
+  const resetErr = Object.assign(new TypeError('fetch failed'), {
+    cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }),
+  });
+  const abortErr = Object.assign(new Error('aborted'), { name: 'AbortError' });
+  const timeoutErr = Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+  const refusedErr = Object.assign(new TypeError('fetch failed'), {
+    cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+  });
+
+  assert.equal(isTransientTransportError(sockErr), true);
+  assert.equal(isTransientTransportError(resetErr), true);
+  assert.equal(isTransientTransportError(abortErr), false);
+  assert.equal(isTransientTransportError(timeoutErr), false);
+  assert.equal(isTransientTransportError(refusedErr), false);
+  assert.equal(isTransientTransportError(new ProdGuardError('blocked')), false);
+
+  let attempts = 0;
+  const okAfterDrop = await fetchTextWithTransportRetry(
+    'https://sandbox.hearthcade.com/api/health',
+    { method: 'POST', body: '{}' },
+    {
+      backoffMs: 0,
+      maxRetries: 2,
+      fetchImpl: async () => {
+        attempts++;
+        if (attempts === 1) throw sockErr;
+        return new Response('{"ok":true}', { status: 200 });
+      },
+    },
+  );
+  assert.equal(attempts, 2);
+  assert.equal(okAfterDrop.res.status, 200);
+  assert.equal(okAfterDrop.text, '{"ok":true}');
+
+  // HTTP 500 must NOT be retried (only transport socket errors)
+  let http500Attempts = 0;
+  const fiveHundred = await fetchTextWithTransportRetry(
+    'https://sandbox.hearthcade.com/api/health',
+    { method: 'GET' },
+    {
+      backoffMs: 0,
+      maxRetries: 2,
+      fetchImpl: async () => {
+        http500Attempts++;
+        return new Response('boom', { status: 500 });
+      },
+    },
+  );
+  assert.equal(http500Attempts, 1);
+  assert.equal(fiveHundred.res.status, 500);
+
+  // noRetry=true disables transport retry
+  let noRetryAttempts = 0;
+  await assert.rejects(
+    () =>
+      fetchTextWithTransportRetry(
+        'https://sandbox.hearthcade.com/api/health',
+        { method: 'GET' },
+        {
+          backoffMs: 0,
+          noRetry: true,
+          fetchImpl: async () => {
+            noRetryAttempts++;
+            throw sockErr;
+          },
+        },
+      ),
+    /fetch failed/,
+  );
+  assert.equal(noRetryAttempts, 1);
 });

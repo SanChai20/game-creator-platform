@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import {
   createHttpClient,
   createSuiteContext,
+  fetchTextWithTransportRetry,
   makePkce,
   openWebSocket,
   parseSseEvents,
@@ -175,7 +176,11 @@ export function assertGameHostCookies(setCookies, pageUrl, label = 'game host') 
 
 async function fetchAndVerifyGameDocument(launchUrl, label) {
   const parsedLaunch = new URL(launchUrl);
-  const first = await fetch(launchUrl, { redirect: 'manual', signal: AbortSignal.timeout(45_000) });
+  const { res: first, text: firstText } = await fetchTextWithTransportRetry(
+    launchUrl,
+    { redirect: 'manual' },
+    { timeoutMs: 45_000 },
+  );
   assert.match(
     first.headers.get('x-robots-tag') || '',
     /noindex.*nofollow/i,
@@ -186,6 +191,7 @@ async function fetchAndVerifyGameDocument(launchUrl, label) {
 
   let docRes = first;
   let docUrl = launchUrl;
+  let html = firstText;
   if (first.status === 302) {
     const loc = first.headers.get('location') || '';
     assert.ok(loc, `${label} 302 launch response missing Location header`);
@@ -197,7 +203,9 @@ async function fetchAndVerifyGameDocument(launchUrl, label) {
     );
     assert.ok(resolved.pathname.includes('/~t/'), `${label} 302 Location expected /~t/ path, got: ${loc}`);
     docUrl = resolved.href;
-    docRes = await fetch(docUrl, { redirect: 'manual', signal: AbortSignal.timeout(45_000) });
+    const second = await fetchTextWithTransportRetry(docUrl, { redirect: 'manual' }, { timeoutMs: 45_000 });
+    docRes = second.res;
+    html = second.text;
   }
 
   assert.equal(docRes.status, 200, `${label} document returned HTTP ${docRes.status} (${docUrl})`);
@@ -208,7 +216,6 @@ async function fetchAndVerifyGameDocument(launchUrl, label) {
   );
   const docCookies = typeof docRes.headers.getSetCookie === 'function' ? docRes.headers.getSetCookie() : [];
   assertGameHostCookies(docCookies, docUrl, `${label} document`);
-  const html = await docRes.text();
   assert.ok(html.includes('/sdk/gcp.js'), `${label} HTML missing injected /sdk/gcp.js`);
   return { docRes, docUrl, html };
 }
@@ -230,24 +237,27 @@ export async function runCreatorGameHostSuite(shared) {
   let rpcId = 0;
 
   async function mcpCall(name, args = {}) {
-    const res = await fetch(`${config.play}/mcp`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        accept: 'application/json, text/event-stream',
-        authorization: `Bearer ${accessToken}`,
-        ...control.sandboxTokenHeaders(),
+    const { res, text: rawBody } = await fetchTextWithTransportRetry(
+      `${config.play}/mcp`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          authorization: `Bearer ${accessToken}`,
+          ...control.sandboxTokenHeaders(),
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: ++rpcId,
+          method: 'tools/call',
+          params: { name, arguments: args },
+        }),
       },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: ++rpcId,
-        method: 'tools/call',
-        params: { name, arguments: args },
-      }),
-      signal: AbortSignal.timeout(90_000),
-    });
+      { timeoutMs: 90_000 },
+    );
     assert.equal(res.status, 200, `MCP ${name} HTTP ${res.status}`);
-    const body = await res.json();
+    const body = JSON.parse(rawBody);
     if (body.error) return { rpcError: body.error, text: body.error.message };
     const text = body.result?.content?.[0]?.text || '';
     let data = text;
@@ -323,7 +333,7 @@ export async function runCreatorGameHostSuite(shared) {
     assert.equal(badRegGameHost.status, 400, `DCR with game-host redirect URI must return 400, got ${badRegGameHost.status}`);
 
     // Unauthenticated /mcp must return 401
-    const unauthMcp = await fetch(`${config.play}/mcp`, {
+    const { res: unauthMcp } = await fetchTextWithTransportRetry(`${config.play}/mcp`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: '{}',
@@ -492,8 +502,9 @@ export async function runCreatorGameHostSuite(shared) {
     await fetchAndVerifyGameDocument(previewUrl, 'preview game');
 
     // Server code must never be served as a static file
-    const leak = await fetch(`${previewBase}server/index.js?gcp_t=${encodeURIComponent(playToken)}`);
-    const leakBody = await leak.text();
+    const { res: leak, text: leakBody } = await fetchTextWithTransportRetry(
+      `${previewBase}server/index.js?gcp_t=${encodeURIComponent(playToken)}`,
+    );
     assert.ok([400, 401, 404].includes(leak.status), `server/index.js must not be served statically (got ${leak.status})`);
     assert.ok(!leakBody.includes('/api/ssrf'), 'server/index.js contents leaked');
 
@@ -514,7 +525,7 @@ export async function runCreatorGameHostSuite(shared) {
 
     // Plugin UI sandbox host check
     if (!config.allowLocalhost) {
-      const pui = await fetch(`${config.pluginUiOrigin}/plugin-ui/frame`, { redirect: 'manual' });
+      const { res: pui } = await fetchTextWithTransportRetry(`${config.pluginUiOrigin}/plugin-ui/frame`, { redirect: 'manual' });
       assert.equal(pui.status, 200, `plugin-ui sandbox frame returned ${pui.status}`);
       assert.match(pui.headers.get('x-robots-tag') || '', /noindex.*nofollow/i, 'plugin-ui missing X-Robots-Tag');
       const puiCookies = typeof pui.headers.getSetCookie === 'function' ? pui.headers.getSetCookie() : [];
@@ -530,11 +541,11 @@ export async function runCreatorGameHostSuite(shared) {
     }
 
     // Happy Dynamic Worker call
-    const ping = await fetch(`${previewBase}api/ping`, {
+    const { res: ping, text: pingBody } = await fetchTextWithTransportRetry(`${previewBase}api/ping`, {
       headers: { 'x-gcp-token': playToken },
     });
-    assert.equal(ping.status, 200, `Dynamic Worker /api/ping failed (${ping.status}): ${await ping.clone().text()}`);
-    const pingJson = await ping.json();
+    assert.equal(ping.status, 200, `Dynamic Worker /api/ping failed (${ping.status}): ${pingBody}`);
+    const pingJson = JSON.parse(pingBody);
     assert.equal(pingJson.ok, true);
     assert.equal(pingJson.run, run.id);
     assert.equal(pingJson.player, creator.userId);
@@ -548,10 +559,10 @@ export async function runCreatorGameHostSuite(shared) {
       { label: 'sandbox admin origin', url: `${config.admin}/api/admin/overview` },
     ];
     for (const target of ssrfTargets) {
-      const r = await fetch(`${previewBase}api/ssrf?target=${encodeURIComponent(target.url)}`, {
-        headers: { 'x-gcp-token': playToken },
-      });
-      const body = await r.text();
+      const { res: r, text: body } = await fetchTextWithTransportRetry(
+        `${previewBase}api/ssrf?target=${encodeURIComponent(target.url)}`,
+        { headers: { 'x-gcp-token': playToken } },
+      );
       assert.notEqual(r.status, 200, `SSRF to ${target.label} (${target.url}) unexpectedly returned 200: ${body.slice(0, 300)}`);
       assert.ok(r.status >= 400, `SSRF to ${target.label} must be blocked with 4xx/5xx, got ${r.status}: ${body.slice(0, 200)}`);
       let parsed = null;

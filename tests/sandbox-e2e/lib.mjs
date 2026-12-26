@@ -81,6 +81,64 @@ export class CleanupVerificationError extends Error {
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const TRANSIENT_TRANSPORT_CODES = Object.freeze(new Set([
+  'UND_ERR_SOCKET',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'ECONNRESET',
+  'EPIPE',
+  'ECONNABORTED',
+  'ETIMEDOUT',
+  'EAI_AGAIN',
+]));
+
+/**
+ * Returns true ONLY for low-level transport/proxy socket drops (e.g. idle keep-alive
+ * `UND_ERR_SOCKET: other side closed` through local HTTP proxies). Never matches
+ * HTTP status errors, caller aborts/timeouts, or ProdGuardError.
+ */
+export function isTransientTransportError(err) {
+  if (!err || err instanceof ProdGuardError) return false;
+  if (err.name === 'AbortError' || err.name === 'TimeoutError') return false;
+  let cur = err;
+  for (let depth = 0; cur && depth < 5; depth++) {
+    const code = typeof cur.code === 'string' ? cur.code : '';
+    if (code && TRANSIENT_TRANSPORT_CODES.has(code)) return true;
+    const msg = typeof cur.message === 'string' ? cur.message : '';
+    if (/other side closed|socket hang up|UND_ERR_SOCKET|ECONNRESET|EPIPE/i.test(msg)) return true;
+    cur = cur.cause;
+  }
+  return false;
+}
+
+/**
+ * Executes fetch() + res.text() with bounded retry strictly on transient socket/proxy
+ * transport drops. HTTP 4xx/5xx responses are NEVER retried.
+ */
+export async function fetchTextWithTransportRetry(url, init = {}, opts = {}) {
+  const fetchImpl = opts.fetchImpl || globalThis.fetch;
+  const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : 45_000;
+  const maxRetries = opts.noRetry ? 0 : Math.max(0, Math.min(4, Number.isFinite(opts.maxRetries) ? opts.maxRetries : 2));
+  const backoffMs = Number.isFinite(opts.backoffMs) && opts.backoffMs >= 0 ? opts.backoffMs : 250;
+  const callerSignal = opts.signal;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const signal = callerSignal ? AbortSignal.any([callerSignal, timeoutSignal]) : timeoutSignal;
+    try {
+      const res = await fetchImpl(url, { ...init, signal });
+      const text = await res.text();
+      return { res, text };
+    } catch (err) {
+      if (callerSignal?.aborted || !isTransientTransportError(err) || attempt >= maxRetries) {
+        throw err;
+      }
+      if (backoffMs > 0) await sleep(backoffMs * 2 ** attempt);
+    }
+  }
+  throw new Error(`fetchTextWithTransportRetry exhausted for ${url}`);
+}
+
 const normHost = (host) => String(host || '').trim().toLowerCase().replace(/\.+$/, '');
 const isLoopbackHost = (host) => host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
 
@@ -395,17 +453,26 @@ export function createHttpClient(defaultOrigin, opts = {}) {
           ? body
           : JSON.stringify(body);
 
-    const res = await fetch(targetUrl, {
-      method,
-      redirect: extra.redirect || 'manual',
-      headers,
-      body: fetchBody,
-      signal: extra.signal || AbortSignal.timeout(extra.timeoutMs || 45_000),
-    });
+    const { res, text } = await fetchTextWithTransportRetry(
+      targetUrl,
+      {
+        method,
+        redirect: extra.redirect || 'manual',
+        headers,
+        body: fetchBody,
+      },
+      {
+        timeoutMs: extra.timeoutMs || 45_000,
+        signal: extra.signal,
+        noRetry: extra.noRetry === true,
+        maxRetries: extra.maxRetries,
+        backoffMs: extra.backoffMs,
+        fetchImpl: extra.fetchImpl,
+      },
+    );
 
     const setCookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
     const parsedCookies = extra.ignoreSetCookie ? setCookies.map(parseSetCookie).filter(Boolean) : storeSetCookies(host, setCookies);
-    const text = await res.text();
     let json = null;
     try { json = JSON.parse(text); } catch { /* non-JSON */ }
     return {
@@ -455,13 +522,22 @@ export function createControlClient(config, run) {
       ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
       ...(extra.headers || {}),
     });
-    const res = await fetch(url, {
-      method,
-      headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(extra.timeoutMs || 60_000),
-    });
-    const text = await res.text();
+    const { res, text } = await fetchTextWithTransportRetry(
+      url,
+      {
+        method,
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      },
+      {
+        timeoutMs: extra.timeoutMs || 60_000,
+        signal: extra.signal,
+        noRetry: extra.noRetry === true,
+        maxRetries: extra.maxRetries,
+        backoffMs: extra.backoffMs,
+        fetchImpl: extra.fetchImpl,
+      },
+    );
     let json = null;
     try { json = JSON.parse(text); } catch { /* non-JSON */ }
     return { status: res.status, ok: res.ok, json, text, headers: res.headers };

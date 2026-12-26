@@ -6,6 +6,7 @@ import {
   CRON_LANES,
   createHttpClient,
   createSuiteContext,
+  fetchTextWithTransportRetry,
   makePushSubscription,
   parseSseEvents,
   signNoruloAssertion,
@@ -139,11 +140,10 @@ export async function runThirdPartiesSuite(shared) {
     assert.equal(sess.json?.sdk || sess.json?.sdk_url, '/__sandbox/norulo-bench.js');
 
     // Mock bench SDK script served on sandbox only with noindex
-    const benchJs = await fetch(`${config.play}/__sandbox/norulo-bench.js`);
+    const { res: benchJs, text: jsText } = await fetchTextWithTransportRetry(`${config.play}/__sandbox/norulo-bench.js`);
     assert.equal(benchJs.status, 200, `GET /__sandbox/norulo-bench.js returned ${benchJs.status}`);
     assert.match(benchJs.headers.get('content-type') || '', /javascript/i);
     assert.match(benchJs.headers.get('x-robots-tag') || '', /noindex/i);
-    const jsText = await benchJs.text();
     assert.ok(jsText.length > 20, 'mock norulo-bench.js body unexpectedly empty');
 
     // /oauth/norulo negative checks (always run)
