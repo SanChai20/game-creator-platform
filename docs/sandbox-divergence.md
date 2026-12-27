@@ -148,7 +148,7 @@ As of the owner's 2026-12-22 decision, `sandbox` (aligned with `feature/stripe-c
 
 Every production file below contains only strictly guarded `if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')` blocks (100% stripped from production bundles by esbuild and verified by `npm run sandbox:verify-dce`):
 
-- **Platform Worker (`src/`):** `src/index.ts`, `src/auth.ts`, `src/mfa.ts`, `src/routes/admin.ts`, `src/routes/api/auth.ts`, `src/routes/api/social.ts`, `src/routes/api/webhooks.ts`, `src/routes/social.ts`, `src/ads.ts`, `src/ai.ts`, `src/ai-gateway.ts`, `src/assistant.ts`, `src/deploy.ts`, `src/desktop.ts`, `src/mail.ts`, `src/norulo.ts`, `src/push.ts`, `src/seo.ts`, `src/stripe.ts`, `src/verify.ts`
+- **Platform Worker (`src/`):** `src/index.ts`, `src/auth.ts`, `src/mfa.ts`, `src/routes/admin.ts`, `src/routes/api/auth.ts`, `src/routes/api/social.ts`, `src/routes/api/webhooks.ts`, `src/routes/social.ts`, `src/ads.ts`, `src/ai.ts`, `src/ai-gateway.ts`, `src/assistant.ts`, `src/deploy.ts`, `src/desktop.ts`, `src/mail.ts`, `src/norulo.ts`, `src/originality-check.ts`, `src/push.ts`, `src/seo.ts`, `src/stripe.ts`, `src/verify.ts`
 - **Assistant Worker (`assistant/src/`):** `assistant/src/index.ts`, `assistant/src/agent.ts`
 
 #### C. Live-Only Production Configs (NEVER modify for Sandbox work)

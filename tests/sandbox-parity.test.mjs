@@ -36,6 +36,8 @@ const { default: worker, GameOutbound, dispatchScheduledCron } = await import('.
 const { default: assistantWorker } = await import('../assistant/src/index.ts');
 const { CRON_AI, CRON_MINUTE } = await import('../src/rankings.ts');
 const { runInSandboxCronContext, utcDayStartMs } = await import('../src/sandbox/ai.ts');
+const { guardCover, guardListing, originalityCheck, printVersion } = await import('../src/originality-check.ts');
+const { verKey } = await import('../src/projects.ts');
 const { sha256 } = await import('../src/util.ts');
 const {
   clearSandboxFaults,
@@ -1699,4 +1701,97 @@ test('Cost-controlled Sandbox AI: default $0.00 mock, opt-in strict gateway rout
   assert.equal(primRow.provider, 'workers-ai', 'primitive real env.AI.run rejection must log provider=workers-ai');
   assert.equal(primRow.ok, 0);
   assert.match(primRow.error, /primitive gateway failure/);
+});
+
+// ---- 9. Regression: Sandbox env.AI bound + content_ai_daily=0 / dup_ai_daily=0 uses rule-based moderation -----------
+test('Sandbox originalityCheck, guardListing, and guardCover run rule-based moderation when content_ai_daily=0 / dup_ai_daily=0 (no fail-closed review_unavailable) and engage AI when > 0', async () => {
+  globalThis.__HC_STAGE__ = 'sandbox';
+  let realAiCalls = 0;
+  const env = makeSandboxEnv({
+    AI: { run: async () => { realAiCalls++; throw new Error('unexpected real env.AI.run in default sandbox mode'); } },
+    AI_GATEWAY_ID: 'hearthcade-sandbox',
+  });
+  const t = Date.now();
+  await putSettings(env, {
+    content_check: true,
+    content_block: true,
+    content_ai_daily: 0,
+    dup_check: true,
+    dup_block: true,
+    dup_ai: true,
+    dup_ai_daily: 0,
+  });
+
+  env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, creator, creator_plan, created_at) VALUES ('u_orig_1', 'orig1@example.com', 'Orig1', '', 'user', 'active', 1, 'lifetime', ?), ('u_orig_2', 'orig2@example.com', 'Orig2', '', 'user', 'active', 1, 'lifetime', ?)").run(t - 86400_000, t - 10_000);
+  env.DB.sql.prepare("INSERT INTO projects (id, owner_id, slug, title, tagline, description, controls, tags, status, live_version, price_cents, created_at, updated_at, published_at) VALUES ('p_orig_1', 'u_orig_1', 'orig-one', 'Orig One', 'Arcade dodge', 'A clean arcade space game.', 'WASD', '[\"arcade\"]', 'live', 1, 0, ?, ?, ?), ('p_orig_2', 'u_orig_2', 'orig-two', 'Orig Two', 'Different tagline', 'Another clean arcade space game.', 'Arrows', '[\"arcade\"]', 'draft', NULL, 0, ?, ?, NULL)").run(t - 86400_000, t, t - 86400_000, t - 5000, t);
+
+  const shared = Array.from({ length: 45 }, (_, i) => `function step${i}(a, b) { if (a > ${i}) { return a + b * ${i + 2}; } return b - ${i}; }`).join('\n');
+  const extra1 = Array.from({ length: 45 }, (_, i) => `function first${i}(x) { if (x < ${i + 100}) { return x * 3 + ${i}; } return x + 7; }`).join('\n');
+  const extra2 = Array.from({ length: 45 }, (_, i) => `function second${i}(y) { if (y > ${i + 200}) { return y * 5 - ${i}; } return y + 9; }`).join('\n');
+  const html = '<html><body><canvas></canvas><script src="src/main.js"></script></body></html>';
+  const code1 = `${shared}\n${extra1}`;
+  const code2 = `${shared}\n${extra2}`;
+  await env.FILES.put(verKey('p_orig_1', 1, 'index.html'), html);
+  await env.FILES.put(verKey('p_orig_1', 1, 'src/main.js'), code1);
+  await env.FILES.put(verKey('p_orig_2', 1, 'index.html'), html);
+  await env.FILES.put(verKey('p_orig_2', 1, 'src/main.js'), code2);
+
+  const files1 = JSON.stringify([{ path: 'index.html', size: html.length, sha: await sha256(html) }, { path: 'src/main.js', size: code1.length, sha: await sha256(code1) }]);
+  const files2 = JSON.stringify([{ path: 'index.html', size: html.length, sha: await sha256(html) }, { path: 'src/main.js', size: code2.length, sha: await sha256(code2) }]);
+  env.DB.sql.prepare("INSERT INTO versions (project_id, n, note, manifest, file_count, bytes, files, status, stage, human_ok, created_at, actor) VALUES ('p_orig_1', 1, 'v1', '{}', 2, 1000, ?, 'live', 'live', 1, ?, 'u_orig_1'), ('p_orig_2', 1, 'v1', '{}', 2, 1000, ?, 'checking', 'check', 1, ?, 'u_orig_2')").run(files1, t - 86400_000, files2, t);
+
+  const p1 = env.DB.sql.prepare("SELECT * FROM projects WHERE id = 'p_orig_1'").get();
+  const v1 = env.DB.sql.prepare("SELECT * FROM versions WHERE project_id = 'p_orig_1' AND n = 1").get();
+  await printVersion(env, p1, v1);
+
+  const p2 = env.DB.sql.prepare("SELECT * FROM projects WHERE id = 'p_orig_2'").get();
+  const v2 = env.DB.sql.prepare("SELECT * FROM versions WHERE project_id = 'p_orig_2' AND n = 1").get();
+
+  // 1) With content_ai_daily=0 and dup_ai_daily=0 in Sandbox (default seeded config), originalityCheck + guardListing + guardCover pass via rule checks (no review_unavailable / no copy_judge_hold)
+  const reportZero = { ok: true, checks: [] };
+  await originalityCheck(env, p2, v2, reportZero);
+  assert.equal(reportZero.ok, true, `originalityCheck failed with content_ai_daily=0: ${JSON.stringify(reportZero.checks)}`);
+  assert.equal(reportZero.content?.by, 'rules');
+  assert.notEqual(reportZero.content?.category, 'review_unavailable');
+  assert.equal(reportZero.originality?.copy_judge_hold, undefined, 'dup_ai_daily=0 in sandbox must not trigger copy_judge_hold');
+
+  await assert.doesNotReject(() => guardListing(env, p1, { description: 'Updated clean arcade game description.' }));
+  await assert.doesNotReject(() => guardCover(env, p1, new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13])));
+  assert.equal(realAiCalls, 0);
+
+  // 2) Raising content_ai_daily > 0 in Sandbox engages AI content review (uses $0.00 sandbox-mock in default mode, and fails closed when AI faults)
+  await putSettings(env, { content_ai_daily: 10 });
+  const reportAi = { ok: true, checks: [] };
+  await originalityCheck(env, p2, v2, reportAi);
+  assert.equal(reportAi.ok, true, `originalityCheck with content_ai_daily=10 should pass via sandbox-mock: ${JSON.stringify(reportAi.checks)}`);
+  assert.equal(reportAi.content?.by, 'ai');
+  assert.equal(realAiCalls, 0);
+
+  // When AI is faulted while content_ai_daily > 0, both originalityCheck and guardListing fail closed with review_unavailable
+  await setSandboxFault(env, { vendor: 'ai', scenario: '500' });
+  try {
+    const reportFault = { ok: true, checks: [] };
+    await originalityCheck(env, p2, v2, reportFault);
+    assert.equal(reportFault.ok, false, 'faulted AI with content_ai_daily > 0 must fail closed');
+    assert.equal(reportFault.content?.category, 'review_unavailable');
+    await assert.rejects(
+      () => guardListing(env, p1, { description: 'Another clean description while AI faults.' }),
+      (e) => e.status === 503 && e.code === 'listing_review_unavailable',
+    );
+  } finally {
+    await clearSandboxFaults(env);
+  }
+
+  // 3) Production mode (__HC_STAGE__='production') STILL fails closed when env.AI is bound and content_ai_daily=0
+  globalThis.__HC_STAGE__ = 'production';
+  await putSettings(env, { content_ai_daily: 0 });
+  const reportProdZero = { ok: true, checks: [] };
+  await originalityCheck(env, p2, v2, reportProdZero);
+  assert.equal(reportProdZero.ok, false, 'production must keep failing closed when content_ai_daily=0');
+  assert.equal(reportProdZero.content?.category, 'review_unavailable');
+  await assert.rejects(
+    () => guardListing(env, p1, { description: 'Prod edit with exhausted content_ai_daily=0.' }),
+    (e) => e.status === 503 && e.code === 'listing_review_unavailable',
+  );
+  assert.equal(realAiCalls, 0);
 });
