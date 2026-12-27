@@ -7421,5 +7421,7 @@
   "Cancel \"{title}\"?": "取消活動「{title}」嗎？",
   "This cannot be undone. Entries and voting stop, and the event cannot be restored.": "此操作無法復原。參賽作品和投票都將停止，且活動無法恢復。",
   "Type the event name ({title}) to confirm": "輸入活動名稱（{title}）以確認",
-  "Smallest cash prize": "單筆現金獎金下限"
+  "Smallest cash prize": "單筆現金獎金下限",
+  "View currently supported countries & regions for selling accounts ({n})": "查看目前支援開通收款商戶帳戶的國家/地區（共 {n} 個）",
+  "Creators living elsewhere can still create and publish free games without a creator license.": "居住在其他國家或地區的創作者仍可創作和發布免費遊戲，無需創作者許可。"
 }

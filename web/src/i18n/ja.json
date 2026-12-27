@@ -7402,5 +7402,7 @@
   "Cancel \"{title}\"?": "「{title}」をキャンセルしますか？",
   "This cannot be undone. Entries and voting stop, and the event cannot be restored.": "この操作は取り消せません。応募と投票は停止し、イベントを復元することはできません。",
   "Type the event name ({title}) to confirm": "確認のためイベント名（{title}）を入力してください",
-  "Smallest cash prize": "賞金の最低額"
+  "Smallest cash prize": "賞金の最低額",
+  "View currently supported countries & regions for selling accounts ({n})": "販売アカウントを開設できる現在の対象国・地域を表示（全 {n} 件）",
+  "Creators living elsewhere can still create and publish free games without a creator license.": "その他の国・地域にお住まいのクリエイターも、クリエイターライセンスなしで無料ゲームを作成・公開できます。"
 }

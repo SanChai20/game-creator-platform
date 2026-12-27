@@ -2,7 +2,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { api, countryName, countryOptions, date, Link, navigate, query, t, usd, useApp, type License as Lic } from '../lib';
 import { Badge, Button, Field, Icon, Notice, Select, Ticks, type IconKind } from '../ui';
-import { ISO_COUNTRIES, sellerCountryOpen } from '../../../src/contracts/commerce.ts';
+import { ISO_COUNTRIES, sellerCountries, sellerCountryOpen } from '../../../src/contracts/commerce.ts';
 import { Skeleton, Sk, SkBtn, SkT, SkText } from '../ui/skeleton';
 import { gameCommission } from '../license-terms';
 import '../license.css';
@@ -44,6 +44,8 @@ const declared = (d: Decl, s: Record<string, unknown>) => d.individual && !!d.co
 function Declaration({ value: d, onChange, settings: s }: { value: Decl; onChange: (d: Decl) => void; settings: Record<string, unknown> }) {
   const set = <K extends keyof Decl>(k: K, v: Decl[K]) => onChange({ ...d, [k]: v });
   const list = countryOptions(ISO_COUNTRIES);
+  const supported = sellerCountries(s.seller_countries);
+  const supportedNames = countryOptions(supported).map(([, name]) => name).join(t(', ', '、'));
   const open = d.country ? sellingOpen(s, d.country) : null;
   const check = (k: 'individual' | 'unsupported_ack' | 'truthful', text: ReactNode) => (
     <label className="hc-check-row hc-small">
@@ -63,6 +65,18 @@ function Declaration({ value: d, onChange, settings: s }: { value: Decl; onChang
           {list.map(([c, n]) => <option key={c} value={c}>{n}</option>)}
         </Select>
       </Field>
+      <details className="surface-sub lic-countries">
+        <summary>
+          <span>{t('View currently supported countries & regions for selling accounts ({n})', '查看当前支持开通收款商户账户的国家/地区（共 {n} 个）', { n: supported.length })}</span>
+        </summary>
+        <div className="lic-countries-body">
+          {supportedNames && <p className="lic-countries-list">{supportedNames}</p>}
+          <p className="hc-small">
+            {t('Creators living elsewhere can still create and publish free games without a creator license.', '居住在其他国家或地区的创作者仍可创作和发布免费游戏，无需创作者许可。')}{' '}
+            <Link className="hc-link" to="/legal/payouts">{t('Selling and payouts', '销售与打款')}</Link>
+          </p>
+        </div>
+      </details>
       {open === true && <Notice tone="good">{t('You can open a selling account in {country}.', '你可以在{country}开通收款商户账户。', { country: countryName(d.country) })}</Notice>}
       {open === false && <Notice tone="warn">{t('Selling accounts are not available in {country} yet, so you could not sell games or build skills. We do not recommend buying a creator license. The list of countries is in the selling and payout policy.', '{country}暂不支持开通收款商户账户，你将无法销售游戏或构建技能。我们不建议你购买创作者许可。支持的国家和地区见《销售与打款政策》。', { country: countryName(d.country) })} <Link className="hc-link" to="/legal/payouts">{t('Selling and payouts', '销售与打款')}</Link></Notice>}
       {open === false && check('unsupported_ack', t('I understand that I could not sell anything, and I still want to buy.', '我了解我将无法进行任何销售，但仍然要购买。'))}

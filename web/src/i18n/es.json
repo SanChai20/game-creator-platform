@@ -7401,5 +7401,7 @@
   "Cancel \"{title}\"?": "¿Cancelar \"{title}\"?",
   "This cannot be undone. Entries and voting stop, and the event cannot be restored.": "Esta acción no se puede deshacer. Las participaciones y votaciones se detendrán y el evento no podrá restaurarse.",
   "Type the event name ({title}) to confirm": "Escribe el nombre del evento ({title}) para confirmar",
-  "Smallest cash prize": "Premio en efectivo mínimo"
+  "Smallest cash prize": "Premio en efectivo mínimo",
+  "View currently supported countries & regions for selling accounts ({n})": "Ver países y regiones admitidos actualmente para cuentas de vendedor ({n})",
+  "Creators living elsewhere can still create and publish free games without a creator license.": "Los creadores que vivan en otros países o regiones pueden seguir creando y publicando juegos gratis sin una licencia de creador."
 }
