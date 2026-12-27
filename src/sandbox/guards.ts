@@ -51,14 +51,20 @@ export function sandboxConfigProblems(env: Partial<Env>): string[] {
   if (env.EMAIL) {
     problems.push('send_email (EMAIL) binding must not be bound in sandbox');
   }
-  if (env.AI) {
-    problems.push('Workers AI (AI) binding must not be bound in sandbox');
+  const gwId = String(env.AI_GATEWAY_ID || '').trim();
+  const validSandboxGw =
+    gwId.length > '-sandbox'.length &&
+    gwId.endsWith('-sandbox') &&
+    gwId.toLowerCase() !== 'hearthcade' &&
+    /^[a-z0-9][a-z0-9_-]*-sandbox$/i.test(gwId);
+  if (env.AI && !validSandboxGw) {
+    problems.push('Workers AI (AI) binding in sandbox requires AI_GATEWAY_ID ending with "-sandbox"');
+  }
+  if (gwId && !validSandboxGw) {
+    problems.push(`AI_GATEWAY_ID "${gwId}" in sandbox must end with "-sandbox"`);
   }
   if (env.BROWSER) {
     problems.push('Browser Rendering (BROWSER) binding must not be bound in sandbox');
-  }
-  if (env.AI_GATEWAY_ID) {
-    problems.push('AI_GATEWAY_ID must not be set in sandbox');
   }
   if ((env as { VERIFIER_URL?: string }).VERIFIER_URL) {
     problems.push('VERIFIER_URL must not be set in sandbox');

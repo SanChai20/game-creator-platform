@@ -32,8 +32,10 @@ const { write: aiWrite, decide: aiDecideTask } = await import('../src/ai.ts');
 const { browserVerify } = await import('../src/verify.ts');
 const { stripe, stripeV2, verifyWebhook } = await import('../src/stripe.ts');
 const { getSettings, putSettings } = await import('../src/settings.ts');
-const { default: worker, GameOutbound } = await import('../src/index.ts');
+const { default: worker, GameOutbound, dispatchScheduledCron } = await import('../src/index.ts');
 const { default: assistantWorker } = await import('../assistant/src/index.ts');
+const { CRON_AI, CRON_MINUTE } = await import('../src/rankings.ts');
+const { runInSandboxCronContext, utcDayStartMs } = await import('../src/sandbox/ai.ts');
 const { sha256 } = await import('../src/util.ts');
 const {
   clearSandboxFaults,
@@ -119,6 +121,8 @@ function makeSandboxEnv(over = {}) {
     FILES,
     ASSETS: { fetch: async () => new Response(html, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } }) },
     ASSISTANT: { fetch: async () => new Response(JSON.stringify({ error: 'No account.' }), { status: 401 }) },
+    AI: { run: async () => { throw new Error('unexpected real env.AI.run in default sandbox mode'); } },
+    AI_GATEWAY_ID: 'hearthcade-sandbox',
     DEPLOY_DRIVER: 'shared',
     PUBLIC_ORIGIN: 'https://sandbox.hearthcade.com',
     CREATOR_ORIGIN: 'https://creator-sandbox.hearthcade.com',
@@ -341,7 +345,11 @@ test('Control plane (/__sandbox/*) auth, frozen Connect+USD health, faults, inbo
   assert.equal(health.tiers.didit, undefined);
   assert.equal(health.tiers.taxbandits, undefined);
   assert.equal(health.send_email_bound, false);
-  assert.equal(health.ai_bound, false);
+  assert.equal(health.ai_bound, true);
+  assert.equal(health.ai_gateway_id, 'hearthcade-sandbox');
+  assert.equal(health.sandbox_real_ai_enabled, false);
+  assert.equal(health.sandbox_real_ai_daily_limit, 25);
+  assert.equal(health.sandbox_real_ai_used_today, 0);
   assert.equal(health.browser_bound, false);
   assert.equal(health.cf_api_token_set, false);
   assert.deepEqual(health.problems, []);
@@ -847,9 +855,11 @@ test('Tier 2 Email, Norulo, Ads, Turnstile (+ rate-limit bypass), TURN, Push, De
   assert.equal(verifyOut.report.ok, true);
   assert.equal(verifyOut.report.browser, 'sandbox-mock');
   assert.ok(verifyOut.shot && verifyOut.shot.byteLength > 20, 'sandbox mock verifier emits valid PNG bytes');
-  assert.ok(sandboxConfigProblems({ ...env, AI: {} }).some((p) => /Workers AI/i.test(p)));
+  assert.deepEqual(sandboxConfigProblems({ ...env, AI: {}, AI_GATEWAY_ID: 'hearthcade-sandbox' }), [], 'AI paired with hearthcade-sandbox is valid');
+  assert.ok(sandboxConfigProblems({ ...env, AI: {}, AI_GATEWAY_ID: '' }).some((p) => /Workers AI/i.test(p)), 'AI without AI_GATEWAY_ID must fail');
+  assert.ok(sandboxConfigProblems({ ...env, AI: {}, AI_GATEWAY_ID: 'hearthcade' }).some((p) => /Workers AI/i.test(p)), 'AI with prod AI_GATEWAY_ID must fail');
+  assert.ok(sandboxConfigProblems({ ...env, AI: undefined, AI_GATEWAY_ID: 'hearthcade' }).some((p) => /AI_GATEWAY_ID/i.test(p)), 'prod AI_GATEWAY_ID alone must fail');
   assert.ok(sandboxConfigProblems({ ...env, BROWSER: {} }).some((p) => /Browser Rendering/i.test(p)));
-  assert.ok(sandboxConfigProblems({ ...env, AI_GATEWAY_ID: 'hearthcade-sandbox' }).some((p) => /AI_GATEWAY_ID/i.test(p)));
   assert.ok(sandboxConfigProblems({ ...env, VERIFIER_URL: 'http://127.0.0.1:9999' }).some((p) => /VERIFIER_URL/i.test(p)));
 
   // #8c GameOutbound blocks arbitrary external public internet fetches in sandbox
@@ -1332,4 +1342,361 @@ test('Sandbox Cloudflare Access SSO auto-logins verified human admin email acros
     globalThis.fetch = origFetch;
     crypto.subtle.verify = origVerify;
   }
+});
+
+// ---- 8. Cost-Controlled Opt-In Real Workers AI via `hearthcade-sandbox` AI Gateway ----------------------------------
+test('Cost-controlled Sandbox AI: default $0.00 mock, opt-in strict gateway routing (0 direct fallback), daily cap, cron hard-block, fault precedence, and toggles', async () => {
+  globalThis.__HC_STAGE__ = 'sandbox';
+  const auth = { authorization: `Bearer ${SBX_CONTROL_TOKEN}` };
+  const realCalls = [];
+  let aiBehavior = async (model, input, opts) => {
+    realCalls.push({ model, input, opts });
+    return {
+      choices: [{ message: { role: 'assistant', content: 'Real gateway hello.' } }],
+      usage: { prompt_tokens: 100, completion_tokens: 20 },
+    };
+  };
+  const env = makeSandboxEnv({
+    AI: { run: (model, input, opts) => aiBehavior(model, input, opts) },
+    AI_GATEWAY_ID: 'hearthcade-sandbox',
+  });
+
+  // 1) Default (sandbox_real_ai_enabled absent or 'false') NEVER invokes env.AI.run
+  const defOut = await aiWrite(env, 'implementation_summary', 'Be brief.', 'Hello');
+  assert.ok(defOut?.text);
+  assert.equal(realCalls.length, 0, 'default mode must invoke 0 real env.AI.run calls');
+  const defRow = env.DB.sql.prepare('SELECT provider, cost_micro FROM ai_calls ORDER BY id DESC LIMIT 1').get();
+  assert.equal(defRow.provider, 'sandbox-mock');
+  assert.equal(defRow.cost_micro, 0);
+
+  // POST /t/ai in default mode uses sandbox-mock and reports gateway=null
+  const tAiDefault = await (await worker.fetch(new Request('https://sandbox.hearthcade.com/t/ai', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-paytest-key': SBX_PAYTEST_KEY },
+    body: JSON.stringify({ text: 'Default probe' }),
+  }), env, CTX)).json();
+  assert.equal(tAiDefault.gateway, null);
+  assert.equal(tAiDefault.mode, 'sandbox-mock');
+  assert.equal(realCalls.length, 0);
+
+  // 2) Control plane toggle: POST /__sandbox/real-ai validates inputs and flips opt-in ON cleanly
+  const badToggle1 = await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/real-ai', {
+    method: 'POST',
+    headers: { ...auth, 'content-type': 'application/json' },
+    body: JSON.stringify({ daily_limit: 201 }),
+  }), env, CTX);
+  assert.equal(badToggle1.status, 400, 'daily_limit > 200 rejected');
+
+  const badToggle2 = await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/real-ai', {
+    method: 'POST',
+    headers: { ...auth, 'content-type': 'application/json' },
+    body: JSON.stringify({ enabled: 'maybe' }),
+  }), env, CTX);
+  assert.equal(badToggle2.status, 400, 'non-boolean enabled rejected');
+
+  const enableRes = await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/real-ai', {
+    method: 'POST',
+    headers: { ...auth, 'content-type': 'application/json' },
+    body: JSON.stringify({ enabled: true, daily_limit: 3 }),
+  }), env, CTX);
+  assert.equal(enableRes.status, 200);
+  const enableJson = await enableRes.json();
+  assert.equal(enableJson.sandbox_real_ai_enabled, true);
+  assert.equal(enableJson.sandbox_real_ai_daily_limit, 3);
+  assert.equal(enableJson.sandbox_real_ai_used_today, 0);
+
+  // 3) Precedence 1: Explicit ai:* fault STILL intercepts first even when sandbox_real_ai_enabled === true!
+  const faultedOut = await runWithSandboxContext(
+    parseSandboxRequestContext(new Request('https://sandbox.hearthcade.com/', {
+      headers: { 'x-sandbox-token': SBX_CONTROL_TOKEN, 'x-sandbox-fault': 'ai:ok_mock' },
+    }), env),
+    () => runAi(env, '@cf/google/gemma-4-26b-a4b-it', { messages: [{ role: 'user', content: 'hi' }] }),
+  );
+  assert.equal(faultedOut.sandbox_mock, true);
+  assert.equal(realCalls.length, 0, 'explicit ai:ok_mock fault must intercept before real AI');
+
+  // 4) Precedence 2: Background crons STILL skip real AI EVEN WHEN sandbox_real_ai_enabled === true!
+  const nowMs = Date.now();
+  env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_cron_1', 'cron@example.com', 'Cron', '', 'user', 'active', ?)").run(nowMs);
+  env.DB.sql.prepare("INSERT INTO support_tickets (id, user_id, site, source, topic, subject, status, lang, last_from, created_at, updated_at) VALUES ('st_cron_1', 'u_cron_1', 'play', 'form', 'other', 'Need help', 'open', 'en', 'user', ?, ?)").run(nowMs, nowMs);
+  env.DB.sql.prepare("INSERT INTO support_messages (id, ticket_id, author, user_id, body, created_at) VALUES ('sm_cron_1', 'st_cron_1', 'user', 'u_cron_1', 'Please assist me with my account.', ?)").run(nowMs);
+  await dispatchScheduledCron(CRON_MINUTE, env);
+  await dispatchScheduledCron(CRON_AI, env);
+  // Direct runAi() inside cron context also stays mocked with 0 calls to env.AI.run
+  const cronDirectOut = await runInSandboxCronContext(() => runAi(env, '@cf/google/gemma-4-26b-a4b-it', { messages: [{ role: 'user', content: 'cron' }] }));
+  assert.equal(cronDirectOut.sandbox_mock, true, 'cron context hard-blocks real AI');
+  // Assistant scheduled cron also makes 0 real AI calls
+  const assistantScheduledWaits = [];
+  await assistantWorker.scheduled({ cron: '23 * * * *', scheduledTime: nowMs }, {
+    DB: env.DB,
+    FILES: env.FILES,
+    PLAY_ORIGIN: 'https://sandbox.hearthcade.com',
+    CREATOR_ORIGIN: 'https://creator-sandbox.hearthcade.com',
+    AI: env.AI,
+    AI_GATEWAY_ID: 'hearthcade-sandbox',
+    PLATFORM: { fetch: async () => new Response('{}') },
+  }, { waitUntil: (p) => assistantScheduledWaits.push(p), passThroughOnException() {} });
+  await Promise.allSettled(assistantScheduledWaits);
+  assert.equal(realCalls.length, 0, 'background crons must NEVER invoke real env.AI.run even when sandbox_real_ai_enabled=true');
+
+  // 5) Precedence 4a: Missing env.AI or non--sandbox AI_GATEWAY_ID fails closed with 0 env.AI.run calls
+  await assert.rejects(
+    () => runAi({ ...env, AI_GATEWAY_ID: 'hearthcade' }, '@cf/google/gemma-4-26b-a4b-it', { messages: [] }),
+    (e) => e.code === 'sandbox_real_ai_misconfigured',
+  );
+  await assert.rejects(
+    () => runAi({ ...env, AI_GATEWAY_ID: '' }, '@cf/google/gemma-4-26b-a4b-it', { messages: [] }),
+    (e) => e.code === 'sandbox_real_ai_misconfigured',
+  );
+  assert.equal(realCalls.length, 0);
+
+  // 6) Precedence 4c: Opt-in real AI routes strictly with { gateway: { id: 'hearthcade-sandbox' } } and logs provider='workers-ai' + real cost_micro
+  const tAiReal = await (await worker.fetch(new Request('https://sandbox.hearthcade.com/t/ai', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-paytest-key': SBX_PAYTEST_KEY },
+    body: JSON.stringify({ text: 'Real probe 1', models: ['@cf/google/gemma-4-26b-a4b-it'] }),
+  }), env, CTX)).json();
+  assert.equal(tAiReal.gateway, 'hearthcade-sandbox');
+  assert.equal(tAiReal.mode, 'workers-ai');
+  assert.equal(tAiReal.result.text, 'Real gateway hello.');
+  assert.equal(realCalls.length, 1);
+  assert.equal(realCalls[0].opts?.gateway?.id, 'hearthcade-sandbox');
+  assert.equal(realCalls[0].opts?.gateway?.skipCache, undefined, 'sandbox lets hearthcade-sandbox 300s cache deduplicate probes');
+  const realRow = env.DB.sql.prepare("SELECT provider, cost_micro FROM ai_calls WHERE provider = 'workers-ai' ORDER BY id DESC LIMIT 1").get();
+  assert.equal(realRow.provider, 'workers-ai');
+  assert.ok(realRow.cost_micro > 0, `real AI call must log real cost_micro > 0, got ${realRow.cost_micro}`);
+
+  // 7) ZERO direct un-gatewayed fallback in Sandbox on gateway error (even 2001 / "Please configure AI Gateway" or 429)!
+  aiBehavior = async (model, input, opts) => {
+    realCalls.push({ model, input, opts });
+    throw new Error('AiError 2001: Please configure AI Gateway in the Cloudflare dashboard');
+  };
+  await assert.rejects(
+    () => runAi(env, '@cf/google/gemma-4-26b-a4b-it', { messages: [] }),
+    /Please configure AI Gateway/,
+  );
+  assert.equal(realCalls.length, 2, 'gateway error in sandbox must NEVER fall back to a second un-gatewayed env.AI.run call');
+  assert.equal(realCalls[1].opts?.gateway?.id, 'hearthcade-sandbox');
+
+  // 8) Assistant Worker opt-in real AI (call #3 of 3): routes strictly via hearthcade-sandbox & logs provider='workers-ai'
+  aiBehavior = async (model, input, opts) => {
+    realCalls.push({ model, input, opts });
+    return {
+      choices: [{ message: { role: 'assistant', content: 'Assistant real gateway answer.' } }],
+      usage: { prompt_tokens: 150, completion_tokens: 30 },
+    };
+  };
+  await putSettings(env, { player_assistant_enabled: true, player_assistant_daily_messages: 10 });
+  const aTok = 'sbx_real_ai_assistant_tok';
+  env.DB.sql.prepare("INSERT INTO sessions (id, user_id, created_at, expires_at, confirmed_at, site) VALUES (?, 'u_cron_1', ?, ?, ?, 'app')").run(await sha256(aTok), nowMs, nowMs + 60_000, nowMs);
+  const assistantPending = [];
+  const assistantCtx = { waitUntil: (p) => assistantPending.push(p), passThroughOnException() {} };
+  const assistantEnv = {
+    DB: env.DB,
+    FILES: env.FILES,
+    PLAY_ORIGIN: 'https://sandbox.hearthcade.com',
+    CREATOR_ORIGIN: 'https://creator-sandbox.hearthcade.com',
+    ASSISTANT_THINKING: 'off',
+    ASSISTANT_MODEL: '@cf/google/gemma-4-26b-a4b-it',
+    AI: env.AI,
+    AI_GATEWAY_ID: 'hearthcade-sandbox',
+    PLATFORM: { fetch: (r) => worker.fetch(r, env, CTX) },
+  };
+  const wiredEnv = { ...env, ASSISTANT: { fetch: (r) => assistantWorker.fetch(r, assistantEnv, assistantCtx) } };
+  const sessRes = await worker.fetch(new Request('https://sandbox.hearthcade.com/api/assistant/sessions', {
+    method: 'POST',
+    headers: { origin: 'https://sandbox.hearthcade.com', cookie: `__Host-gcp_session=${aTok}`, 'x-sandbox-token': SBX_CONTROL_TOKEN },
+  }), wiredEnv, CTX);
+  const { session: aSess } = await sessRes.json();
+  const msgRes = await worker.fetch(new Request(`https://sandbox.hearthcade.com/api/assistant/sessions/${aSess.id}/messages`, {
+    method: 'POST',
+    headers: { origin: 'https://sandbox.hearthcade.com', 'content-type': 'application/json', cookie: `__Host-gcp_session=${aTok}`, 'x-sandbox-token': SBX_CONTROL_TOKEN },
+    body: JSON.stringify({ text: 'Hello real assistant' }),
+  }), wiredEnv, CTX);
+  assert.equal(msgRes.status, 200);
+  const msgSse = await msgRes.text();
+  await Promise.allSettled(assistantPending.splice(0));
+  assert.match(msgSse, /Assistant real gateway answer/);
+  assert.equal(realCalls.length, 3);
+  assert.equal(realCalls[2].opts?.gateway?.id, 'hearthcade-sandbox');
+  const assistRow = env.DB.sql.prepare("SELECT provider, cost_micro FROM ai_calls WHERE task = 'creator_assistant' ORDER BY id DESC LIMIT 1").get();
+  assert.equal(assistRow.provider, 'workers-ai');
+  assert.ok(assistRow.cost_micro > 0);
+
+  // 9) Hard daily cap reached (3/3): call #4 is REFUSED with sandbox_real_ai_cap_reached WITHOUT calling env.AI.run!
+  await assert.rejects(
+    () => runAi(env, '@cf/google/gemma-4-26b-a4b-it', { messages: [] }),
+    (e) => e.code === 'sandbox_real_ai_cap_reached',
+  );
+  assert.equal(realCalls.length, 3, 'call past daily cap must invoke 0 additional env.AI.run calls');
+
+  // Assistant Worker also stops cleanly at daily cap with 0 additional env.AI.run calls
+  const capMsgRes = await worker.fetch(new Request(`https://sandbox.hearthcade.com/api/assistant/sessions/${aSess.id}/messages`, {
+    method: 'POST',
+    headers: { origin: 'https://sandbox.hearthcade.com', 'content-type': 'application/json', cookie: `__Host-gcp_session=${aTok}`, 'x-sandbox-token': SBX_CONTROL_TOKEN },
+    body: JSON.stringify({ text: 'Over daily cap' }),
+  }), wiredEnv, CTX);
+  const capMsgSse = await capMsgRes.text();
+  await Promise.allSettled(assistantPending.splice(0));
+  assert.match(capMsgSse, /event: error/);
+  assert.equal(realCalls.length, 3, 'assistant past daily cap must invoke 0 additional env.AI.run calls');
+
+  // Health endpoint reflects exact usage & settings
+  const healthAfter = await (await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/health', { headers: auth }), env, CTX)).json();
+  assert.equal(healthAfter.ai_bound, true);
+  assert.equal(healthAfter.ai_gateway_id, 'hearthcade-sandbox');
+  assert.equal(healthAfter.sandbox_real_ai_enabled, true);
+  assert.equal(healthAfter.sandbox_real_ai_daily_limit, 3);
+  assert.equal(healthAfter.sandbox_real_ai_used_today, 3);
+
+  // 10) Pre-existing ai_calls rows from today count against daily cap, while yesterday's rows do not
+  const freshEnv = makeSandboxEnv({
+    AI: { run: async () => { throw new Error('must not be called when ai_calls already at limit'); } },
+    AI_GATEWAY_ID: 'hearthcade-sandbox',
+  });
+  const dayStart = utcDayStartMs();
+  freshEnv.DB.sql.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('sandbox_real_ai_enabled', 'true', ?), ('sandbox_real_ai_daily_limit', '2', ?)").run(nowMs, nowMs);
+  // 2 rows from yesterday do NOT block; 2 rows from today DO block
+  freshEnv.DB.sql.prepare("INSERT INTO ai_calls (at, task, model, provider, attempt, ok, ms, tokens_in, tokens_out, cost_micro) VALUES (?, 't', '@cf/x', 'workers-ai', 0, 1, 10, 10, 10, 1), (?, 't', '@cf/x', 'workers-ai', 0, 1, 10, 10, 10, 1)").run(dayStart - 60_000, dayStart - 30_000);
+  let freshCount = 0;
+  const freshOkEnv = { ...freshEnv, AI: { run: async (_m, _i, opts) => { freshCount++; assert.equal(opts?.gateway?.id, 'hearthcade-sandbox'); return { choices: [{ message: { content: 'ok' } }] }; } } };
+  await runAi(freshOkEnv, '@cf/google/gemma-4-26b-a4b-it', { messages: [] });
+  assert.equal(freshCount, 1, 'yesterday rows do not count against today cap');
+  freshEnv.DB.sql.prepare("INSERT INTO ai_calls (at, task, model, provider, attempt, ok, ms, tokens_in, tokens_out, cost_micro) VALUES (?, 't', '@cf/x', 'workers-ai', 0, 1, 10, 10, 10, 1), (?, 't', '@cf/x', 'workers-ai', 0, 1, 10, 10, 10, 1)").run(dayStart + 1000, dayStart + 2000);
+  await assert.rejects(() => runAi(freshEnv, '@cf/google/gemma-4-26b-a4b-it', { messages: [] }), (e) => e.code === 'sandbox_real_ai_cap_reached');
+
+  // 11) Admin settings endpoint (`GET/PUT /api/admin/settings`) toggles sandbox_real_ai_enabled back OFF cleanly
+  const adminTok = 'sbx_admin_settings_toggle_tok';
+  env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, totp_enabled_at, created_at) VALUES ('u_adm_ai', 'admai@example.com', 'AdminAI', '', 'admin', 'active', ?, ?)").run(nowMs, nowMs);
+  env.DB.sql.prepare("INSERT INTO sessions (id, user_id, created_at, expires_at, mfa_at, site) VALUES (?, 'u_adm_ai', ?, ?, ?, 'admin')").run(await sha256(adminTok), nowMs, nowMs + 600_000, nowMs);
+  const getAdminSettings = await worker.fetch(new Request('https://admin-sandbox.hearthcade.com/api/admin/settings', {
+    headers: { cookie: `__Host-gcp_admin=${adminTok}` },
+  }), env, CTX);
+  assert.equal(getAdminSettings.status, 200);
+  const adminSettingsJson = await getAdminSettings.json();
+  assert.equal(adminSettingsJson.values.sandbox_real_ai_enabled, true);
+  assert.equal(adminSettingsJson.values.sandbox_real_ai_daily_limit, 3);
+  assert.ok(adminSettingsJson.defs.sandbox_real_ai_enabled);
+
+  const putAdminOff = await worker.fetch(new Request('https://admin-sandbox.hearthcade.com/api/admin/settings', {
+    method: 'PUT',
+    headers: {
+      origin: 'https://admin-sandbox.hearthcade.com',
+      'sec-fetch-site': 'same-origin',
+      'content-type': 'application/json',
+      cookie: `__Host-gcp_admin=${adminTok}`,
+    },
+    body: JSON.stringify({ sandbox_real_ai_enabled: false, sandbox_real_ai_daily_limit: 25 }),
+  }), env, CTX);
+  assert.equal(putAdminOff.status, 200);
+  const putOffJson = await putAdminOff.json();
+  assert.equal(putOffJson.values.sandbox_real_ai_enabled, false);
+  assert.equal(putOffJson.values.sandbox_real_ai_daily_limit, 25);
+
+  // Immediately back to $0.00 mock after turning off!
+  const backMock = await runAi(env, '@cf/google/gemma-4-26b-a4b-it', { messages: [] });
+  assert.equal(backMock.sandbox_mock, true);
+  assert.equal(realCalls.length, 3);
+
+  // 12) Regression (verifier findings):
+  //     (a) Single-shot stateful `ai:500` fault on assistant with sandbox_real_ai_enabled='true' does NOT retry `{ stream: false }` or invoke real env.AI.run.
+  //     (b) Frozen Error & primitive rejections from real `env.AI.run` preserve `sandboxRealAi = true` (no second stream:false call, logged as provider='workers-ai').
+  //     (c) Mixed PUT /api/admin/settings with an invalid setting key does NOT partially persist sandbox_real_ai_enabled.
+  const regEnv = makeSandboxEnv({
+    AI_GATEWAY_ID: 'hearthcade-sandbox',
+    AI: { run: async () => { regRealCalls++; throw Object.freeze(Object.assign(new Error('frozen gateway 500'), { status: 500 })); } },
+  });
+  let regRealCalls = 0;
+  const regNow = Date.now();
+  regEnv.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, totp_enabled_at, created_at) VALUES ('u_reg_ai', 'regai@example.com', 'RegAI', '', 'admin', 'active', ?, ?)").run(regNow, regNow);
+  const regAdminTok = 'sbx_reg_admin_tok';
+  regEnv.DB.sql.prepare("INSERT INTO sessions (id, user_id, created_at, expires_at, mfa_at, site) VALUES (?, 'u_reg_ai', ?, ?, ?, 'admin')").run(await sha256(regAdminTok), regNow, regNow + 600_000, regNow);
+  await putSettings(regEnv, { player_assistant_enabled: true, player_assistant_daily_messages: 10 });
+  // (c) Mixed invalid PUT /api/admin/settings must NOT partially write sandbox_real_ai_enabled=true
+  const badMixPut = await worker.fetch(new Request('https://admin-sandbox.hearthcade.com/api/admin/settings', {
+    method: 'PUT',
+    headers: {
+      origin: 'https://admin-sandbox.hearthcade.com',
+      'sec-fetch-site': 'same-origin',
+      'content-type': 'application/json',
+      cookie: `__Host-gcp_admin=${regAdminTok}`,
+    },
+    body: JSON.stringify({ sandbox_real_ai_enabled: true, nonexistent_setting_key: 1 }),
+  }), regEnv, CTX);
+  assert.equal(badMixPut.status, 400);
+  const regHealthAfterBadMix = await (await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/health', { headers: auth }), regEnv, CTX)).json();
+  assert.equal(regHealthAfterBadMix.sandbox_real_ai_enabled, false, 'failed mixed PUT /api/admin/settings must not partially persist sandbox_real_ai_enabled');
+
+  // Enable real AI (limit 5) and pin assistant to single model for clean deterministic assertions
+  regEnv.DB.sql.prepare("INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('sandbox_real_ai_enabled', 'true', ?), ('sandbox_real_ai_daily_limit', '5', ?), ('ai_models', ?, ?)").run(regNow, regNow, JSON.stringify('assistant=@cf/google/gemma-4-26b-a4b-it'), regNow);
+
+  const regPending = [];
+  const regAssistantCtx = { waitUntil: (p) => regPending.push(p), passThroughOnException() {} };
+  const makeRegAssistantEnv = (aiRunFn) => ({
+    DB: regEnv.DB,
+    FILES: regEnv.FILES,
+    PLAY_ORIGIN: 'https://sandbox.hearthcade.com',
+    CREATOR_ORIGIN: 'https://creator-sandbox.hearthcade.com',
+    ASSISTANT_THINKING: 'off',
+    AI: { run: aiRunFn },
+    AI_GATEWAY_ID: 'hearthcade-sandbox',
+    PLATFORM: { fetch: (r) => worker.fetch(r, regEnv, CTX) },
+  });
+  const mkAsstReq = (sid, text) => new Request(`https://assistant.internal/sessions/${sid}/messages`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-hc-user': 'u_reg_ai',
+      'x-hc-role': 'player',
+      'x-hc-daily-limit': '10',
+      'x-hc-play': 'https://sandbox.hearthcade.com',
+      'x-hc-creator': 'https://creator-sandbox.hearthcade.com',
+      'x-hc-host': 'https://sandbox.hearthcade.com',
+    },
+    body: JSON.stringify({ text }),
+  });
+
+  const regSessCreate = await assistantWorker.fetch(new Request('https://assistant.internal/sessions', {
+    method: 'POST',
+    headers: { 'x-hc-user': 'u_reg_ai', 'x-hc-role': 'player' },
+  }), makeRegAssistantEnv(regEnv.AI.run), regAssistantCtx);
+  const { session: regSess1 } = await regSessCreate.json();
+
+  // (a) Single-shot stateful ai:500 fault on assistant with sandbox_real_ai_enabled='true' MUST NOT retry { stream: false } or call real env.AI.run
+  await setSandboxFault(regEnv, { vendor: 'ai', scenario: '500', remaining: 1 });
+  const faultOneShotRes = await assistantWorker.fetch(mkAsstReq(regSess1.id, 'Single-shot fault'), makeRegAssistantEnv(regEnv.AI.run), regAssistantCtx);
+  const faultOneShotSse = await faultOneShotRes.text();
+  await Promise.allSettled(regPending.splice(0));
+  assert.match(faultOneShotSse, /event: error/, 'single-shot ai:500 fault emits SSE error instead of retrying stream:false');
+  assert.equal(regRealCalls, 0, 'single-shot ai:500 fault must NOT fall through to real env.AI.run on stream:false retry');
+  const faultOneShotRow = regEnv.DB.sql.prepare("SELECT provider, ok FROM ai_calls WHERE task = 'creator_assistant' ORDER BY id DESC LIMIT 1").get();
+  assert.equal(faultOneShotRow.provider, 'sandbox-mock');
+  assert.equal(faultOneShotRow.ok, 0);
+
+  // (b1) Frozen Error thrown by real env.AI.run keeps sandboxRealAi=true (1 call only, no stream:false retry, logged as provider='workers-ai')
+  const frozenRes = await assistantWorker.fetch(mkAsstReq(regSess1.id, 'Frozen real error'), makeRegAssistantEnv(regEnv.AI.run), regAssistantCtx);
+  const frozenSse = await frozenRes.text();
+  await Promise.allSettled(regPending.splice(0));
+  assert.match(frozenSse, /event: error/);
+  assert.equal(regRealCalls, 1, 'frozen Error from real env.AI.run must NOT trigger a second { stream: false } real call');
+  const frozenRow = regEnv.DB.sql.prepare("SELECT provider, ok, error FROM ai_calls WHERE task = 'creator_assistant' ORDER BY id DESC LIMIT 1").get();
+  assert.equal(frozenRow.provider, 'workers-ai', 'frozen real env.AI.run error must log provider=workers-ai');
+  assert.equal(frozenRow.ok, 0);
+  assert.match(frozenRow.error, /frozen gateway 500/);
+
+  // (b2) Primitive string rejection thrown by real env.AI.run also keeps sandboxRealAi=true (1 call only, logged as provider='workers-ai')
+  let primCalls = 0;
+  const primRes = await assistantWorker.fetch(
+    mkAsstReq(regSess1.id, 'Primitive real error'),
+    makeRegAssistantEnv(async () => { primCalls++; throw 'primitive gateway failure'; }),
+    regAssistantCtx,
+  );
+  const primSse = await primRes.text();
+  await Promise.allSettled(regPending.splice(0));
+  assert.match(primSse, /event: error/);
+  assert.equal(primCalls, 1, 'primitive rejection from real env.AI.run must NOT trigger a second { stream: false } real call');
+  const primRow = regEnv.DB.sql.prepare("SELECT provider, ok, error FROM ai_calls WHERE task = 'creator_assistant' ORDER BY id DESC LIMIT 1").get();
+  assert.equal(primRow.provider, 'workers-ai', 'primitive real env.AI.run rejection must log provider=workers-ai');
+  assert.equal(primRow.ok, 0);
+  assert.match(primRow.error, /primitive gateway failure/);
 });

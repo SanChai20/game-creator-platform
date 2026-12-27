@@ -64,7 +64,11 @@ export async function runPlatformBindings({ config, http, control, quiet = false
     assert.equal(h.workers?.platform, true, `expected workers.platform === true, got ${JSON.stringify(h.workers)}`);
     assert.equal(h.workers?.assistant, true, `expected workers.assistant === true, got ${JSON.stringify(h.workers)}`);
     assert.equal(h.send_email_bound, false, 'HARD SAFETY LINE: send_email_bound must be false in Sandbox');
-    assert.equal(h.ai_bound, false, 'HARD ZERO-BILLING LINE: ai_bound must be false in Sandbox');
+    assert.equal(h.ai_bound, true, 'sandbox must bind Workers AI behind dedicated hearthcade-sandbox AI Gateway');
+    assert.equal(h.ai_gateway_id, 'hearthcade-sandbox', `expected ai_gateway_id === "hearthcade-sandbox", got ${JSON.stringify(h.ai_gateway_id)}`);
+    assert.equal(h.sandbox_real_ai_enabled, false, 'HARD COST-CONTROL LINE: sandbox_real_ai_enabled must default to false ($0.00 mock)');
+    assert.equal(typeof h.sandbox_real_ai_daily_limit, 'number', `expected numeric sandbox_real_ai_daily_limit, got ${JSON.stringify(h.sandbox_real_ai_daily_limit)}`);
+    assert.equal(typeof h.sandbox_real_ai_used_today, 'number', `expected numeric sandbox_real_ai_used_today, got ${JSON.stringify(h.sandbox_real_ai_used_today)}`);
     assert.equal(h.browser_bound, false, 'HARD ZERO-BILLING LINE: browser_bound must be false in Sandbox');
     assert.equal(h.cf_api_token_set, false, 'HARD SAFETY LINE: cf_api_token_set must be false in Sandbox');
     assert.ok(h.tiers && typeof h.tiers === 'object', 'tiers summary missing from /__sandbox/health');

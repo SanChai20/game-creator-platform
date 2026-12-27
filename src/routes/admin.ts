@@ -255,20 +255,39 @@ admin.get('/flags', async (c) => {
 });
 
 // ai_tasks: every AI use with its default chain, so Settings can show what the ai_models setting changes (src/ai-models.ts)
-admin.get('/settings', async (c) => c.json({
-  defs: SETTING_DEFS, values: await getSettings(c.env, true),
-  ai_tasks: Object.entries(AI_TASKS).map(([id, t]) => ({ id, kind: t.kind, about: t.about, about_zh: t.about_zh, why: t.why, why_zh: t.why_zh, default_models: t.models })),
-  ai_prices: PRICES, ai_max_chain: MAX_CHAIN,
-}));
+admin.get('/settings', async (c) => {
+  const values = await getSettings(c.env, true);
+  let defs: Record<string, unknown> = SETTING_DEFS;
+  let outValues: Record<string, unknown> = values;
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    const aug = await (await import('../sandbox/ai')).augmentAdminSettingsView(c.env, defs, outValues);
+    defs = aug.defs;
+    outValues = aug.values;
+  }
+  return c.json({
+    defs, values: outValues,
+    ai_tasks: Object.entries(AI_TASKS).map(([id, t]) => ({ id, kind: t.kind, about: t.about, about_zh: t.about_zh, why: t.why, why_zh: t.why_zh, default_models: t.models })),
+    ai_prices: PRICES, ai_max_chain: MAX_CHAIN,
+  });
+});
 admin.put('/settings', async (c) => {
-  const patch = await c.req.json<Record<string, unknown>>(), before = await getSettings(c.env, true);
-  const values = await putSettings(c.env, patch);
+  const rawPatch = await c.req.json<Record<string, unknown>>(), before = await getSettings(c.env, true);
+  const patch = { ...rawPatch };
+  let sbxPlan: { enabled?: boolean; dailyLimit?: number } | null = null;
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    sbxPlan = (await import('../sandbox/ai')).prepareAdminSettingsPatch(patch);
+  }
+  const values = Object.keys(patch).length ? await putSettings(c.env, patch) : await getSettings(c.env, true);
+  let sbxValues: Record<string, unknown> | null = null;
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    sbxValues = await (await import('../sandbox/ai')).commitAdminSettingsPatch(c.env, sbxPlan);
+  }
   // a newly scheduled commission change is announced to creators by email (and shown in their console)
   if (values.commission_change_on && values.commission_change_on !== before.commission_change_on) {
     const sent = commissionChangeMail(c.env, c.get('sites')?.creator).catch((e) => { console.error('commission notice failed', e); return 0; });
     try { c.executionCtx.waitUntil(sent); } catch { await sent; }
   }
-  return c.json({ values });
+  return c.json({ values: sbxValues ? { ...values, ...sbxValues } : values });
 });
 
 // The Admin UI requests a shorter page. Keep the existing default for API callers.

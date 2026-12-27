@@ -1,10 +1,16 @@
 // Sandbox Control Plane (`/__sandbox/*`) + Migrated Paytest Harness (`/t/*`) for Stripe Connect + USD.
 // Mounted ONLY inside `if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')` in `src/index.ts`.
 // Zero top-level side effects so esbuild dead-code-eliminates this entire module and paytest/harness from production.
-import type { Env } from '../env';
+import { AppError, type Env } from '../env';
 import { keyMode } from '../stripe-sandbox';
 import { CRON_AI, CRON_ANALYTICS, CRON_DAILY, CRON_MINUTE, CRON_MONEY } from '../rankings';
 import { hasSandboxControlAuth, sandboxConfigProblems, sandboxMockSentinel } from './guards';
+import {
+  getSandboxRealAiUsedToday,
+  readSandboxRealAiConfig,
+  SANDBOX_REAL_AI_MAX_DAILY_LIMIT,
+  setSandboxRealAiSettings,
+} from './ai';
 import {
   clearSandboxFaults,
   clearSandboxInbox,
@@ -260,6 +266,10 @@ export async function handleSandboxRoute(
       const probe = await env.ASSISTANT.fetch(new Request('https://assistant.internal/sessions')).catch(() => null);
       assistantOk = !!probe && probe.status < 500;
     }
+    const [realAiCfg, realAiUsed] = await Promise.all([
+      readSandboxRealAiConfig(env),
+      getSandboxRealAiUsedToday(env),
+    ]);
     return json({
       stage: 'sandbox',
       sentinel: sandboxMockSentinel(),
@@ -276,10 +286,57 @@ export async function handleSandboxRoute(
       },
       send_email_bound: !!env.EMAIL,
       ai_bound: !!env.AI,
+      ai_gateway_id: String(env.AI_GATEWAY_ID || '').trim() || null,
+      sandbox_real_ai_enabled: realAiCfg.enabled,
+      sandbox_real_ai_daily_limit: realAiCfg.dailyLimit,
+      sandbox_real_ai_used_today: realAiUsed,
       browser_bound: !!env.BROWSER,
       cf_api_token_set: !!env.CF_API_TOKEN,
       problems: sandboxConfigProblems(env),
     });
+  }
+
+  // GET / POST / PUT /__sandbox/real-ai — clean control-plane toggle for opt-in real Workers AI in Sandbox
+  if (sub === 'real-ai') {
+    if (req.method === 'GET') {
+      const [cfg, used] = await Promise.all([
+        readSandboxRealAiConfig(env),
+        getSandboxRealAiUsedToday(env),
+      ]);
+      return json({
+        ai_bound: !!env.AI,
+        ai_gateway_id: String(env.AI_GATEWAY_ID || '').trim() || null,
+        sandbox_real_ai_enabled: cfg.enabled,
+        sandbox_real_ai_daily_limit: cfg.dailyLimit,
+        sandbox_real_ai_used_today: used,
+        max_daily_limit: SANDBOX_REAL_AI_MAX_DAILY_LIMIT,
+      });
+    }
+    if (req.method === 'POST' || req.method === 'PUT') {
+      const b = await req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+      const enabled = b.enabled !== undefined ? b.enabled : b.sandbox_real_ai_enabled;
+      const dailyLimit = b.daily_limit !== undefined ? b.daily_limit : b.sandbox_real_ai_daily_limit;
+      if (enabled === undefined && dailyLimit === undefined) {
+        return json({ error: 'Provide enabled (true/false) and/or daily_limit (0-200).' }, 400);
+      }
+      try {
+        const cfg = await setSandboxRealAiSettings(env, { enabled, daily_limit: dailyLimit });
+        const used = await getSandboxRealAiUsedToday(env);
+        return json({
+          ok: true,
+          ai_bound: !!env.AI,
+          ai_gateway_id: String(env.AI_GATEWAY_ID || '').trim() || null,
+          sandbox_real_ai_enabled: cfg.enabled,
+          sandbox_real_ai_daily_limit: cfg.dailyLimit,
+          sandbox_real_ai_used_today: used,
+          max_daily_limit: SANDBOX_REAL_AI_MAX_DAILY_LIMIT,
+        });
+      } catch (e) {
+        const status = e instanceof AppError ? e.status : 400;
+        return json({ error: String((e as Error)?.message || e), code: e instanceof AppError ? e.code : 'bad_request' }, status);
+      }
+    }
+    return json({ error: 'Method not allowed.' }, 405);
   }
 
   // GET / DELETE /__sandbox/inbox/:channel

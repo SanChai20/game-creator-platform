@@ -55,8 +55,10 @@
     { "name": "GAME_ANON_RL", "namespace_id": "6204", "simple": { "limit": 30, "period": 60 } },
     { "name": "GAME_NET_RL", "namespace_id": "6205", "simple": { "limit": 1000, "period": 60 } }
   ],
-  // Zero-real-billing invariant: `browser`, `ai`, `send_email`, and `AI_GATEWAY_ID` are intentionally omitted
-  // so Sandbox Workers can NEVER incur Cloudflare Workers AI, AI Gateway, Browser Rendering, or Email charges.
+  // Cost-controlled Sandbox AI: `ai` is bound strictly behind dedicated rate-limited AI Gateway `hearthcade-sandbox`
+  // and gated OFF by default (`sandbox_real_ai_enabled = false`, `$0.00` sandbox-mock, daily cap 25, background crons OFF).
+  // `browser` and `send_email` remain physically omitted (zero Browser Rendering or outbound Email charges).
+  "ai": { "binding": "AI" },
   "services": [{ "binding": "ASSISTANT", "service": "hearthcade-assistant-sandbox" }],
   "triggers": { "crons": ["* * * * *", "*/10 * * * *", "4,14,24,34,44,54 * * * *", "7,17,27,37,47,57 * * * *", "17 3 * * *"] },
   "rules": [{ "type": "Text", "globs": ["**/*.txt"], "fallthrough": true }],
@@ -71,6 +73,7 @@
     "GAME_ZONE_ID": "696f63e1c098bfd778b39bf941ae69c4",
     "GAMES_BUCKET": "gcp-sandbox-games",
     "STRIPE_API_BASE": "https://api.stripe.com",
+    "AI_GATEWAY_ID": "hearthcade-sandbox",
     "CF_ACCESS_TEAM_DOMAIN": "proud-meadow-e01c.cloudflareaccess.com",
     "CF_ACCESS_AUD": "5678f662f54b8836c33bb3276afa2bb511a3318bddd07f3c6a20168e8d770f47",
     "SANDBOX_ADMIN_EMAILS": "sanchai20@163.com,danuberiverferryman@gmail.com",
@@ -83,5 +86,5 @@
   //   STRIPE_ACCOUNTS_WEBHOOK_SECRET, NORULO_API_KEY, NORULO_TOKEN_SIGNING_KEY, REDDIT_CONVERSIONS_TOKEN,
   //   TURN_KEY_ID, TURN_KEY_TOKEN, TURNSTILE_SECRET_KEY.
   // Optional Cloudflare Access defense-in-depth vars/secrets: CF_ACCESS_TEAM_DOMAIN, CF_ACCESS_AUD, ADMIN_EMAILS.
-  // INTENTIONALLY OMITTED: CF_API_TOKEN, CF_ACCOUNT_ID, GOOGLE_SITE_VERIFICATION, AI_GATEWAY_ID, VERIFIER_URL.
+  // INTENTIONALLY OMITTED: CF_API_TOKEN, CF_ACCOUNT_ID, GOOGLE_SITE_VERIFICATION, VERIFIER_URL.
 }

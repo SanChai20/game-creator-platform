@@ -27,7 +27,7 @@ export async function modelsFor(env: Env, task: TaskId): Promise<string[]> {
 }
 
 // ----- providers ----------------------------------------------------------------------------------------------------
-export interface CallResult { out: any; tokensIn: number; tokensOut: number }
+export interface CallResult { out: any; tokensIn: number; tokensOut: number; provider?: string }
 export interface Provider {
   id: string;
   matches: (model: string) => boolean;
@@ -70,14 +70,16 @@ const workersAi: Provider = {
   async decide(env, model, input, task) {
     // the decision models take their short name in the body ("clef", "clef-flash", "clef-omni")
     const out = await runAi(env, model, { model: model.split('/').pop(), ...fitInput(model, input) }, { app: 'platform', task: task || '' });
-    return { out, ...usageOf(out) };
+    const provider = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox' && out?.sandbox_mock) ? 'sandbox-mock' : 'workers-ai';
+    return { out, provider, ...usageOf(out) };
   },
   async text(env, model, messages, maxTokens, task) {
     const req: Record<string, unknown> = { messages, max_tokens: maxTokens };
     if (/gpt-oss/.test(model)) req.reasoning = { effort: 'low' };
     else req.chat_template_kwargs = { enable_thinking: false };
     const out = await runAi(env, model, req, { app: 'platform', task: task || '' });
-    return { out, text: textOf(out), ...usageOf(out) };
+    const provider = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox' && out?.sandbox_mock) ? 'sandbox-mock' : 'workers-ai';
+    return { out, text: textOf(out), provider, ...usageOf(out) };
   },
 };
 /** Every provider the layer can route to, by model id prefix. Add one here to use another provider's models. */
@@ -87,9 +89,12 @@ export const providerOf = (model: string) => PROVIDERS.find((p) => p.matches(mod
 // ----- logging and the unified atomic daily cap --------------------------------------------------------------------
 const day = (at = Date.now()) => new Date(at).toISOString().slice(0, 10);
 async function logCall(env: Env, r: { task: string; model: string; provider: string; attempt: number; ok: boolean; ms: number; tokensIn: number; tokensOut: number; error?: string }) {
-  const isSandbox = typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox';
-  const provider = isSandbox ? 'sandbox-mock' : r.provider;
-  const cost = isSandbox ? 0 : costMicro(r.model, r.tokensIn, r.tokensOut);
+  const provider = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
+    ? (r.provider === 'workers-ai' ? 'workers-ai' : 'sandbox-mock')
+    : r.provider;
+  const cost = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox' && provider === 'sandbox-mock')
+    ? 0
+    : costMicro(r.model, r.tokensIn, r.tokensOut);
   await env.DB.prepare('INSERT INTO ai_calls (at, task, model, provider, attempt, ok, ms, tokens_in, tokens_out, cost_micro, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .bind(Date.now(), r.task, r.model, provider, r.attempt, r.ok ? 1 : 0, Math.round(r.ms), r.tokensIn, r.tokensOut, cost, r.error ? r.error.slice(0, 300) : null).run().catch(() => {});
 }
@@ -231,7 +236,7 @@ const race = <T>(p: Promise<T>, ms: number) => Promise.race([p, new Promise<neve
 export interface RunTaskOpts { precharged?: boolean }
 
 /** Runs one task through its models in order; null when AI is off, the cap is reached or no model gave a usable answer. */
-async function runTask<T>(env: Env, task: TaskId, attempt: (p: Provider, model: string) => Promise<{ value: T | null; tokensIn: number; tokensOut: number }>, models?: string[], opts: RunTaskOpts = {}): Promise<{ value: T; model: string } | null> {
+async function runTask<T>(env: Env, task: TaskId, attempt: (p: Provider, model: string) => Promise<{ value: T | null; tokensIn: number; tokensOut: number; provider?: string }>, models?: string[], opts: RunTaskOpts = {}): Promise<{ value: T; model: string } | null> {
   if (!env.DB || !AI_TASKS[task]) return null;
   const list = models || await modelsFor(env, task);
   if (!list.some((m) => providerOf(m)?.available(env))) return null;
@@ -247,11 +252,17 @@ async function runTask<T>(env: Env, task: TaskId, attempt: (p: Provider, model: 
     try {
       const r = await race(attempt(p, model), AI_TASKS[task].timeoutMs);
       anySettled = true;
-      await logCall(env, { task, model, provider: p.id, attempt: i, ok: r.value !== null, ms: Date.now() - t0, tokensIn: r.tokensIn, tokensOut: r.tokensOut, error: r.value === null ? 'unusable answer' : undefined });
+      await logCall(env, { task, model, provider: r.provider || p.id, attempt: i, ok: r.value !== null, ms: Date.now() - t0, tokensIn: r.tokensIn, tokensOut: r.tokensOut, error: r.value === null ? 'unusable answer' : undefined });
       if (r.value !== null) return { value: r.value, model };
     } catch (e) {
       const msg = String((e as Error)?.message || e);
-      await logCall(env, { task, model, provider: p.id, attempt: i, ok: false, ms: Date.now() - t0, tokensIn: 0, tokensOut: 0, error: msg });
+      const errProvider = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
+        ? ((e as { sandboxRealAi?: boolean })?.sandboxRealAi ? p.id : 'sandbox-mock')
+        : p.id;
+      await logCall(env, { task, model, provider: errProvider, attempt: i, ok: false, ms: Date.now() - t0, tokensIn: 0, tokensOut: 0, error: msg });
+      if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+        if ((await import('./sandbox/ai')).isSandboxAiTerminalError(e)) break;
+      }
       if (isRateLimitError(msg) && i + 1 < list.length) {
         const wait = Math.min(3000, parseRetryAfterMs(e));
         if (wait > 0) await sleepMs(wait);
@@ -299,7 +310,7 @@ export async function decide(env: Env, task: TaskId, state: unknown, questions: 
   if (!questions || !Object.keys(questions).length) return null;
   const r = await runTask(env, task, async (p, model) => {
     const c = await p.decide(env, model, { state, questions, ...extra }, task);
-    return { value: validAnswers(questions, c.out?.answers), tokensIn: c.tokensIn, tokensOut: c.tokensOut };
+    return { value: validAnswers(questions, c.out?.answers), tokensIn: c.tokensIn, tokensOut: c.tokensOut, provider: c.provider };
   }, models, opts);
   return r ? { answers: r.value, model: r.model } : null;
 }
@@ -324,7 +335,7 @@ export async function write(env: Env, task: TaskId, system: string, data: string
   const messages = [{ role: 'system' as const, content: system }, { role: 'user' as const, content: data }];
   const r = await runTask(env, task, async (p, model) => {
     const c = await p.text(env, model, messages, maxTokens || (AI_TASKS[task] as AiTask).maxTokens || 700, task);
-    return { value: c.text, tokensIn: c.tokensIn, tokensOut: c.tokensOut };
+    return { value: c.text, tokensIn: c.tokensIn, tokensOut: c.tokensOut, provider: c.provider };
   }, models, opts);
   return r ? { text: r.value, model: r.model } : null;
 }
@@ -335,7 +346,7 @@ export async function writeChecked<T>(env: Env, task: TaskId, system: string, da
   const messages = [{ role: 'system' as const, content: system }, { role: 'user' as const, content: data }];
   return runTask(env, task, async (p, model) => {
     const c = await p.text(env, model, messages, (AI_TASKS[task] as AiTask).maxTokens || 700, task);
-    return { value: check(c.text ?? ''), tokensIn: c.tokensIn, tokensOut: c.tokensOut };
+    return { value: check(c.text ?? ''), tokensIn: c.tokensIn, tokensOut: c.tokensOut, provider: c.provider };
   }, undefined, opts);
 }
 

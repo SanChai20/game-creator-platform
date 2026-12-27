@@ -275,20 +275,21 @@ export async function mockSandboxDesktopFetch(env: Env, url: string): Promise<Re
 }
 
 // ---- #8 Workers AI + AI Gateway zero-billing deterministic mock (`ai`) ----------------------------------------------
-// Always intercepts in Sandbox (never falls through to real billable `env.AI.run`).
+// Handles explicit `ai:*` faults and default `$0.00` deterministic mock output in Sandbox.
 export async function mockSandboxAiIntercept(
   env: Partial<Pick<Env, 'DB' | 'OAUTH_KV'>>,
   model: string,
   input: unknown,
+  faultOverride?: string | null,
 ): Promise<{ intercepted: true; result: unknown }> {
-  const fault = await takeSandboxFault(env, 'ai');
+  const fault = faultOverride !== undefined ? faultOverride : await takeSandboxFault(env, 'ai');
   if (fault === '3040' || fault === '429') {
-    throw Object.assign(new Error(`Workers AI ${fault}: capacity exceeded (Retry-After: 1)`), { status: 429, retryAfter: 1 });
+    throw Object.assign(new Error(`Workers AI ${fault}: capacity exceeded (Retry-After: 1)`), { status: 429, retryAfter: 1, sandboxMock: true });
   }
-  if (fault === '401' || fault === '403') throw new Error(`HTTP ${fault}: unauthorized AI gateway (sandbox mock)`);
-  if (fault === '500' || fault === '503') throw new Error(`HTTP ${fault}: Workers AI upstream error (sandbox mock)`);
-  if (fault === 'timeout') throw new DOMException('timed out', 'TimeoutError');
-  if (fault === 'budget_exceeded') throw new Error('AI daily budget exceeded (sandbox mock)');
+  if (fault === '401' || fault === '403') throw Object.assign(new Error(`HTTP ${fault}: unauthorized AI gateway (sandbox mock)`), { sandboxMock: true });
+  if (fault === '500' || fault === '503') throw Object.assign(new Error(`HTTP ${fault}: Workers AI upstream error (sandbox mock)`), { sandboxMock: true });
+  if (fault === 'timeout') throw Object.assign(new DOMException('timed out', 'TimeoutError'), { sandboxMock: true });
+  if (fault === 'budget_exceeded') throw Object.assign(new Error('AI daily budget exceeded (sandbox mock)'), { sandboxMock: true });
   if (fault === 'malformed_json') {
     return {
       intercepted: true,

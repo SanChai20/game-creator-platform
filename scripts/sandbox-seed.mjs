@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { assertSandboxConfig, assertSandboxUrl, guardOrExit, readJsoncFile } from './sandbox-guard.mjs';
 
 // Safe Stripe Connect + USD sandbox defaults — every key MUST exist in src/settings.ts SETTING_DEFS
-// (validated by tests/sandbox-config.test.mjs).
+// or src/sandbox/ai.ts SANDBOX_SETTING_DEFS (validated by tests/sandbox-config.test.mjs).
 export const SANDBOX_SEED_SETTINGS = {
   content_ai_daily: '0',
   dup_ai_daily: '0',
@@ -26,6 +26,8 @@ export const SANDBOX_SEED_SETTINGS = {
   usd_prices_confirmed: 'true',
   min_paid_price_cents: '99',
   paid_games_enabled: 'true',
+  sandbox_real_ai_enabled: 'false',
+  sandbox_real_ai_daily_limit: '25',
 };
 
 const isMain = process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));

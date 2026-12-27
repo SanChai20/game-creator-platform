@@ -33,6 +33,17 @@ export const FORBIDDEN_RL_NAMESPACES = new Set([
   '4201', '4202', '4203', '4204', '4205',
   '5201', '5202', '5203', '5204', '5205',
 ]);
+export const FORBIDDEN_AI_GATEWAY_IDS = new Set(['hearthcade']);
+
+export function isValidSandboxAiGatewayId(id) {
+  const s = String(id || '').trim();
+  return (
+    s.length > '-sandbox'.length &&
+    s.endsWith('-sandbox') &&
+    !FORBIDDEN_AI_GATEWAY_IDS.has(s.toLowerCase()) &&
+    /^[a-z0-9][a-z0-9_-]*-sandbox$/i.test(s)
+  );
+}
 
 export const PLACEHOLDER_D1_ID = '00000000-0000-0000-0000-000000000001';
 export const PLACEHOLDER_KV_ID = '00000000000000000000000000000001';
@@ -120,7 +131,19 @@ export function assertSandboxConfig(cfg, configLabel = 'wrangler.sandbox.jsonc',
   if (!String(cfg.name || '').endsWith('-sandbox')) issues.push(`worker name "${cfg.name}" must end with "-sandbox"`);
   if (cfg.define?.__HC_STAGE__ !== '"sandbox"') issues.push(`define.__HC_STAGE__ must be '"sandbox"', got ${JSON.stringify(cfg.define?.__HC_STAGE__)}`);
   if (cfg.send_email && cfg.send_email.length) issues.push('send_email binding must be omitted in sandbox');
-  if (cfg.ai && (typeof cfg.ai !== 'object' || Object.keys(cfg.ai).length > 0)) issues.push('ai binding must be omitted in sandbox (zero real billing)');
+  const vars = cfg.vars || {};
+  const hasAiBinding = Boolean(cfg.ai && (typeof cfg.ai !== 'object' || Object.keys(cfg.ai).length > 0));
+  const hasGatewayVar = Object.prototype.hasOwnProperty.call(vars, 'AI_GATEWAY_ID');
+  const gwId = hasGatewayVar ? String(vars.AI_GATEWAY_ID ?? '').trim() : '';
+  if (hasAiBinding && (!hasGatewayVar || !isValidSandboxAiGatewayId(gwId))) {
+    issues.push('ai binding in sandbox requires vars.AI_GATEWAY_ID ending with "-sandbox" (and differing from prod "hearthcade")');
+  }
+  if (hasGatewayVar && !isValidSandboxAiGatewayId(gwId)) {
+    issues.push(`vars.AI_GATEWAY_ID "${gwId}" must end with "-sandbox" and must not be prod "hearthcade"`);
+  }
+  if ((String(cfg.name || '').includes('assistant') || String(configLabel || '').includes('assistant')) && Array.isArray(cfg.triggers?.crons) && cfg.triggers.crons.length > 0) {
+    issues.push(`assistant sandbox config must keep triggers.crons empty (got ${JSON.stringify(cfg.triggers.crons)})`);
+  }
   if (cfg.browser && (typeof cfg.browser !== 'object' || Object.keys(cfg.browser).length > 0)) issues.push('browser binding must be omitted in sandbox (zero real billing)');
   if (Array.isArray(cfg.vectorize) && cfg.vectorize.length > 0) issues.push('vectorize binding must be omitted in sandbox (zero real billing)');
   if (cfg.queues && ((Array.isArray(cfg.queues.producers) && cfg.queues.producers.length > 0) || (Array.isArray(cfg.queues.consumers) && cfg.queues.consumers.length > 0))) {
@@ -158,14 +181,13 @@ export function assertSandboxConfig(cfg, configLabel = 'wrangler.sandbox.jsonc',
     if (FORBIDDEN_WORKER_NAMES.has(svc.service)) issues.push(`service binding "${svc.binding}" points to non-sandbox worker "${svc.service}"`);
   }
 
-  const vars = cfg.vars || {};
   for (const k of ['PUBLIC_ORIGIN', 'CREATOR_ORIGIN', 'ADMIN_ORIGIN', 'PLAY_ORIGIN']) {
     if (vars[k]) {
       try { assertSandboxUrl(vars[k], `vars.${k}`); } catch (e) { issues.push(e.message); }
     }
   }
   if (vars.GAMES_BUCKET && FORBIDDEN_R2_BUCKETS.has(vars.GAMES_BUCKET)) issues.push(`vars.GAMES_BUCKET "${vars.GAMES_BUCKET}" is forbidden`);
-  if ('AI_GATEWAY_ID' in vars) issues.push('vars.AI_GATEWAY_ID must be omitted in sandbox (zero real billing)');
+  if ('CF_API_TOKEN' in vars) issues.push('vars.CF_API_TOKEN must be omitted in sandbox');
   if ('VERIFIER_URL' in vars) issues.push('vars.VERIFIER_URL must be omitted in sandbox');
   if ('WISE_API_BASE' in vars) issues.push('vars.WISE_API_BASE is forbidden on Stripe Connect + USD sandbox');
   if ('TAXBANDITS_ENV' in vars) issues.push('vars.TAXBANDITS_ENV is forbidden on Stripe Connect + USD sandbox');

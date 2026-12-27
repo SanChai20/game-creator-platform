@@ -1313,6 +1313,14 @@ export const MONEY_LANE_LEASE_MS = 15 * 60_000;
 
 /** Positive event.cron dispatcher across the 5 staggered lanes (wrangler.jsonc, src/rankings.ts). */
 export async function dispatchScheduledCron(cron: string, env: Env): Promise<void> {
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    const { runInSandboxCronContext } = await import('./sandbox/ai');
+    return runInSandboxCronContext(() => runScheduledCron(cron, env));
+  }
+  return runScheduledCron(cron, env);
+}
+
+async function runScheduledCron(cron: string, env: Env): Promise<void> {
   const job = (name: string, fn: () => Promise<unknown>) => runJob(env, name, fn);
   switch (cron) {
     case CRON_MINUTE: {

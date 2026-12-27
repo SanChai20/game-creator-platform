@@ -43,7 +43,11 @@ export function assertConnectSandboxHealth(body) {
     `expected payment_model="stripe_connect_direct", got ${JSON.stringify(body.payment_model)}`,
   );
   assert.equal(body.send_email_bound, false, 'send_email must NOT be bound in sandbox');
-  if ('ai_bound' in body) assert.equal(body.ai_bound, false, 'AI must NOT be bound in sandbox');
+  if ('ai_bound' in body) {
+    assert.equal(body.ai_bound, true, 'AI must be bound behind hearthcade-sandbox AI Gateway');
+    assert.equal(body.ai_gateway_id, 'hearthcade-sandbox', `expected ai_gateway_id="hearthcade-sandbox", got ${JSON.stringify(body.ai_gateway_id)}`);
+    assert.equal(body.sandbox_real_ai_enabled, false, 'sandbox_real_ai_enabled must be false ($0.00 mock) during default E2E');
+  }
   if ('browser_bound' in body) assert.equal(body.browser_bound, false, 'BROWSER must NOT be bound in sandbox');
   assert.equal(body.cf_api_token_set, false, 'CF_API_TOKEN must NOT be set in sandbox');
   assert.notEqual(body.tiers?.stripe, 'live', 'Stripe tier must never be live in sandbox');

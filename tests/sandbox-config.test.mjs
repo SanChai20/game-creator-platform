@@ -17,6 +17,7 @@ import { SANDBOX_SEED_SETTINGS } from '../scripts/sandbox-seed.mjs';
 
 register('./ts-hook.mjs', import.meta.url);
 const { SETTING_DEFS } = await import('../src/settings.ts');
+const { SANDBOX_SETTING_DEFS } = await import('../src/sandbox/ai.ts');
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const prodPlatform = readJsoncFile(join(root, 'wrangler.jsonc'));
@@ -44,7 +45,7 @@ test('platform configs maintain 1:1 runtime parity while isolating all stateful 
   assert.deepEqual(sbxPlatform.worker_loaders, prodPlatform.worker_loaders);
   assert.deepEqual(sbxPlatform.durable_objects, prodPlatform.durable_objects);
   assert.equal(sbxPlatform.browser, undefined, 'sandbox must NEVER bind Browser Rendering (zero real billing)');
-  assert.equal(sbxPlatform.ai, undefined, 'sandbox must NEVER bind Workers AI (zero real billing)');
+  assert.deepEqual(sbxPlatform.ai, { binding: 'AI' }, 'sandbox binds Workers AI strictly behind hearthcade-sandbox AI Gateway');
   assert.deepEqual(sbxPlatform.triggers, prodPlatform.triggers);
   assert.deepEqual(sbxPlatform.rules, prodPlatform.rules);
   assert.deepEqual(sbxPlatform.observability, prodPlatform.observability);
@@ -104,7 +105,8 @@ test('platform configs maintain 1:1 runtime parity while isolating all stateful 
   assert.equal(sbxPlatform.vars.SANDBOX_ADMIN_EMAILS, 'sanchai20@163.com,danuberiverferryman@gmail.com');
   assert.equal(sbxPlatform.vars.CF_ACCESS_SERVICE_CLIENT_ID, 'e2350845aa3d1348abe35190623e23a1.access');
   assert.equal(Object.hasOwn(prodPlatform.vars, 'CF_ACCESS_TEAM_DOMAIN'), false, 'prod wrangler.jsonc must not carry sandbox Access vars');
-  assert.equal(Object.hasOwn(sbxPlatform.vars, 'AI_GATEWAY_ID'), false, 'AI_GATEWAY_ID must be omitted in sandbox (zero real billing)');
+  assert.equal(sbxPlatform.vars.AI_GATEWAY_ID, 'hearthcade-sandbox', 'sandbox must route AI strictly through hearthcade-sandbox AI Gateway');
+  assert.notEqual(sbxPlatform.vars.AI_GATEWAY_ID, prodPlatform.vars.AI_GATEWAY_ID, 'sandbox AI_GATEWAY_ID must differ from prod');
   assert.equal(Object.hasOwn(sbxPlatform.vars, 'WISE_API_BASE'), false, 'WISE_API_BASE must not exist on Connect branch');
   assert.equal(Object.hasOwn(sbxPlatform.vars, 'TAXBANDITS_ENV'), false, 'TAXBANDITS_ENV must not exist on Connect branch');
 
@@ -124,7 +126,7 @@ test('assistant configs maintain 1:1 runtime parity with disjoint sandbox bindin
   assert.deepEqual(sbxAssistant.alias, prodAssistant.alias);
   assert.deepEqual(sbxAssistant.limits, prodAssistant.limits);
   assert.deepEqual(sbxAssistant.triggers, { crons: [] }, 'sandbox assistant must have 0 cron triggers (no hourly Browser Rendering doc render)');
-  assert.equal(sbxAssistant.ai, undefined, 'sandbox assistant must NEVER bind Workers AI (zero real billing)');
+  assert.deepEqual(sbxAssistant.ai, { binding: 'AI' }, 'sandbox assistant binds Workers AI strictly behind hearthcade-sandbox AI Gateway');
   assert.equal(sbxAssistant.browser, undefined, 'sandbox assistant must NEVER bind Browser Rendering (zero real billing)');
 
   assert.equal(sbxAssistant.d1_databases[0].database_name, sbxPlatform.d1_databases[0].database_name);
@@ -133,7 +135,8 @@ test('assistant configs maintain 1:1 runtime parity with disjoint sandbox bindin
   assert.equal(sbxAssistant.services[0].service, 'game-creator-platform-sandbox');
   assert.equal(sbxAssistant.vars.PLAY_ORIGIN, 'https://sandbox.hearthcade.com');
   assert.equal(sbxAssistant.vars.CREATOR_ORIGIN, 'https://creator-sandbox.hearthcade.com');
-  assert.equal(Object.hasOwn(sbxAssistant.vars, 'AI_GATEWAY_ID'), false, 'sandbox assistant must omit AI_GATEWAY_ID');
+  assert.equal(sbxAssistant.vars.AI_GATEWAY_ID, 'hearthcade-sandbox', 'sandbox assistant must route AI strictly through hearthcade-sandbox');
+  assert.notEqual(sbxAssistant.vars.AI_GATEWAY_ID, prodAssistant.vars.AI_GATEWAY_ID, 'sandbox assistant AI_GATEWAY_ID must differ from prod');
 
   assert.equal(assertSandboxConfig(sbxAssistant, 'assistant/wrangler.sandbox.jsonc'), true);
 });
@@ -166,14 +169,37 @@ test('sandbox-guard rejects all production hosts, gcp-staging, live Stripe secre
 
   assert.throws(() => assertSandboxConfig(prodPlatform, 'wrangler.jsonc'), (e) => e.exitCode === 2);
   assert.throws(() => assertSandboxConfig({ ...sbxPlatform, send_email: [{ name: 'EMAIL' }] }, 'bad'), (e) => e.exitCode === 2);
-  assert.throws(() => assertSandboxConfig({ ...sbxPlatform, ai: { binding: 'AI' } }, 'bad-ai'), (e) => e.exitCode === 2);
+  // AI binding without -sandbox AI_GATEWAY_ID or pointing at prod gateway MUST fail
+  const varsNoGw = { ...sbxPlatform.vars };
+  delete varsNoGw.AI_GATEWAY_ID;
+  assert.throws(() => assertSandboxConfig({ ...sbxPlatform, ai: { binding: 'AI' }, vars: varsNoGw }, 'bad-ai-no-gw'), (e) => e.exitCode === 2);
+  assert.throws(
+    () => assertSandboxConfig({ ...sbxPlatform, ai: { binding: 'AI' }, vars: { ...sbxPlatform.vars, AI_GATEWAY_ID: 'hearthcade' } }, 'bad-ai-prod-gw'),
+    (e) => e.exitCode === 2,
+  );
+  assert.throws(
+    () => assertSandboxConfig({ ...sbxPlatform, ai: { binding: 'AI' }, vars: { ...sbxPlatform.vars, AI_GATEWAY_ID: 'custom-gateway' } }, 'bad-ai-non-sandbox-gw'),
+    (e) => e.exitCode === 2,
+  );
+  assert.throws(
+    () => assertSandboxConfig({ ...sbxPlatform, ai: undefined, vars: { ...sbxPlatform.vars, AI_GATEWAY_ID: 'hearthcade' } }, 'bad-prod-gw'),
+    (e) => e.exitCode === 2,
+  );
+  assert.throws(
+    () => assertSandboxConfig({ ...sbxAssistant, triggers: { crons: ['23 * * * *'] } }, 'assistant/wrangler.sandbox.jsonc'),
+    (e) => e.exitCode === 2,
+  );
   assert.throws(() => assertSandboxConfig({ ...sbxPlatform, browser: { binding: 'BROWSER' } }, 'bad-browser'), (e) => e.exitCode === 2);
   assert.throws(() => assertSandboxConfig({ ...sbxPlatform, vectorize: [{ binding: 'VEC', index_name: 'x' }] }, 'bad-vec'), (e) => e.exitCode === 2);
   assert.throws(() => assertSandboxConfig({ ...sbxPlatform, queues: { producers: [{ queue: 'q', binding: 'Q' }] } }, 'bad-q'), (e) => e.exitCode === 2);
   assert.throws(() => assertSandboxConfig({ ...sbxPlatform, hyperdrive: [{ binding: 'HD', id: 'x' }] }, 'bad-hd'), (e) => e.exitCode === 2);
   assert.throws(() => assertSandboxConfig({ ...sbxPlatform, analytics_engine_datasets: [{ binding: 'AE' }] }, 'bad-ae'), (e) => e.exitCode === 2);
   assert.throws(
-    () => assertSandboxConfig({ ...sbxPlatform, vars: { ...sbxPlatform.vars, AI_GATEWAY_ID: 'hearthcade-sandbox' } }, 'bad-aig'),
+    () => assertSandboxConfig({ ...sbxPlatform, vars: { ...sbxPlatform.vars, CF_API_TOKEN: 'cf-tok' } }, 'bad-cf-token'),
+    (e) => e.exitCode === 2,
+  );
+  assert.throws(
+    () => assertSandboxConfig({ ...sbxPlatform, vars: { ...sbxPlatform.vars, VERIFIER_URL: 'http://127.0.0.1:9999' } }, 'bad-verifier'),
     (e) => e.exitCode === 2,
   );
   assert.throws(
@@ -224,11 +250,15 @@ test('package.json scripts, CI workflow dry-run + DCE gate, .gitattributes, and 
   assert.match(payDeploy, /gcp-sandbox-db/);
 });
 
-test('sandbox-seed.mjs seeds only valid Connect + USD SETTING_DEFS keys and zero GBP/payout legacy keys', () => {
+test('sandbox-seed.mjs seeds only valid Connect + USD SETTING_DEFS / SANDBOX_SETTING_DEFS keys and zero GBP/payout legacy keys', () => {
   const keys = Object.keys(SANDBOX_SEED_SETTINGS);
-  assert.ok(keys.length >= 14);
+  assert.ok(keys.length >= 16);
+  // Sandbox-only AI settings must NEVER leak into production SETTING_DEFS
+  for (const sbxKey of Object.keys(SANDBOX_SETTING_DEFS)) {
+    assert.equal(Object.hasOwn(SETTING_DEFS, sbxKey), false, `sandbox-only setting "${sbxKey}" must not exist in prod SETTING_DEFS`);
+  }
   for (const [k, raw] of Object.entries(SANDBOX_SEED_SETTINGS)) {
-    const def = SETTING_DEFS[k];
+    const def = SETTING_DEFS[k] || SANDBOX_SETTING_DEFS[k];
     assert.ok(def, `sandbox-seed.mjs contains unknown setting key: ${k}`);
     const parsed = JSON.parse(raw);
     if (def.type === 'bool') assert.equal(typeof parsed, 'boolean', `${k} must be JSON boolean`);
@@ -250,6 +280,8 @@ test('sandbox-seed.mjs seeds only valid Connect + USD SETTING_DEFS keys and zero
     'usd_prices_confirmed',
     'min_paid_price_cents',
     'paid_games_enabled',
+    'sandbox_real_ai_enabled',
+    'sandbox_real_ai_daily_limit',
   ]) {
     assert.ok(Object.hasOwn(SANDBOX_SEED_SETTINGS, required), `sandbox-seed.mjs missing required setting: ${required}`);
   }
@@ -258,6 +290,8 @@ test('sandbox-seed.mjs seeds only valid Connect + USD SETTING_DEFS keys and zero
   assert.equal(SANDBOX_SEED_SETTINGS.open_impl_ai_daily, '0');
   assert.equal(SANDBOX_SEED_SETTINGS.party_voice_enabled, 'false');
   assert.equal(SANDBOX_SEED_SETTINGS.min_paid_price_cents, '99');
+  assert.equal(SANDBOX_SEED_SETTINGS.sandbox_real_ai_enabled, 'false');
+  assert.equal(SANDBOX_SEED_SETTINGS.sandbox_real_ai_daily_limit, '25');
   for (const forbidden of [
     'gbp_prices_confirmed',
     'payouts_enabled',

@@ -10,7 +10,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertSandboxConfig, readJsoncFile } from './sandbox-guard.mjs';
+import { assertSandboxConfig, isValidSandboxAiGatewayId, readJsoncFile } from './sandbox-guard.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const wranglerBin = join(root, 'node_modules/wrangler/bin/wrangler.js');
@@ -34,6 +34,25 @@ const FORBIDDEN_IN_PROD = [
   'function mockSandboxPushFetch',
   'function mockSandboxDesktopFetch',
   'function mockSandboxAiIntercept',
+  'function runSandboxAi',
+  'function readSandboxRealAiConfig',
+  'function setSandboxRealAiSettings',
+  'function getSandboxRealAiUsedToday',
+  'function runInSandboxCronContext',
+  'function isInSandboxCronContext',
+  'function isSandboxAiTerminalError',
+  'function shouldSkipAssistantStreamRetry',
+  'function sandboxAssistantErrorResponse',
+  'function augmentAdminSettingsView',
+  'function prepareAdminSettingsPatch',
+  'function commitAdminSettingsPatch',
+  'function validateSandboxRealAiPatch',
+  'sandbox_real_ai_enabled',
+  'sandbox_real_ai_daily_limit',
+  'sandbox_real_ai_cap_reached',
+  'sandbox_real_ai_misconfigured',
+  '/__sandbox/real-ai',
+  '_sbx_real_ai_used:',
   'function assertSandboxStripe',
   'function assertSandboxStripeEvent',
   'function enforceSandboxEntryGate',
@@ -47,6 +66,7 @@ const FORBIDDEN_IN_PROD = [
   '// paytest/console.ts',
   'function sandboxConfigProblems',
   '// src/sandbox/access.ts',
+  '// src/sandbox/ai.ts',
   '// src/sandbox/control.ts',
   '// src/sandbox/faults.ts',
   '// src/sandbox/mocks.ts',
@@ -59,6 +79,8 @@ const REQUIRED_IN_SANDBOX_PLATFORM = [
   '/__sandbox/',
   'sandbox_mock_outbox',
   'PAYTEST_KEY',
+  'sandbox_real_ai_enabled',
+  'sandbox_real_ai_cap_reached',
 ];
 
 function walkJsFiles(dir, out = []) {
@@ -107,14 +129,25 @@ function scanFiles(files, tokens, baseDir) {
 
 const tmpRoot = mkdtempSync(join(tmpdir(), 'hc-dce-verify-'));
 try {
-  // 0. Static sandbox guard & zero-real-billing checks on both sandbox configs
+  // 0. Static sandbox guard & cost-controlled AI / zero-browser invariants on both sandbox configs
+  const prodPlatformCfg = readJsoncFile(join(root, 'wrangler.jsonc'));
+  const prodAssistantCfg = readJsoncFile(join(root, 'assistant/wrangler.jsonc'));
   const sbxPlatformCfg = readJsoncFile(join(root, 'wrangler.sandbox.jsonc'));
   const sbxAssistantCfg = readJsoncFile(join(root, 'assistant/wrangler.sandbox.jsonc'));
   assertSandboxConfig(sbxPlatformCfg, 'wrangler.sandbox.jsonc');
   assertSandboxConfig(sbxAssistantCfg, 'assistant/wrangler.sandbox.jsonc');
-  for (const [label, cfg] of [['wrangler.sandbox.jsonc', sbxPlatformCfg], ['assistant/wrangler.sandbox.jsonc', sbxAssistantCfg]]) {
-    if (cfg.ai || cfg.browser || (cfg.vars && 'AI_GATEWAY_ID' in cfg.vars)) {
-      console.error(`[FAIL] ${label} still binds billable AI/Browser/AI_GATEWAY_ID resources.`);
+  for (const [label, cfg, prodCfg] of [
+    ['wrangler.sandbox.jsonc', sbxPlatformCfg, prodPlatformCfg],
+    ['assistant/wrangler.sandbox.jsonc', sbxAssistantCfg, prodAssistantCfg],
+  ]) {
+    if (cfg.browser || (cfg.send_email && cfg.send_email.length)) {
+      console.error(`[FAIL] ${label} must not bind Browser Rendering or send_email.`);
+      process.exit(1);
+    }
+    const gwId = String(cfg.vars?.AI_GATEWAY_ID || '').trim();
+    const prodGwId = String(prodCfg.vars?.AI_GATEWAY_ID || '').trim();
+    if (!cfg.ai || cfg.ai.binding !== 'AI' || !isValidSandboxAiGatewayId(gwId) || gwId === prodGwId) {
+      console.error(`[FAIL] ${label} must pair ai binding with a dedicated -sandbox AI_GATEWAY_ID distinct from prod ("${prodGwId}"), got ai=${JSON.stringify(cfg.ai)} AI_GATEWAY_ID=${JSON.stringify(gwId)}.`);
       process.exit(1);
     }
   }
@@ -122,7 +155,7 @@ try {
     console.error(`[FAIL] assistant/wrangler.sandbox.jsonc must have 0 cron triggers (got ${JSON.stringify(sbxAssistantCfg.triggers.crons)}).`);
     process.exit(1);
   }
-  console.log('[PASS] Sandbox zero-real-billing config invariants verified (0 ai, 0 browser, 0 AI_GATEWAY_ID, 0 assistant crons).');
+  console.log('[PASS] Sandbox cost-controlled AI config invariants verified (ai paired with hearthcade-sandbox, 0 browser, 0 send_email, 0 assistant crons).');
 
   // 1. Production platform Worker bundle: ZERO sandbox/mock/paytest tokens
   const prodPlatformDir = join(tmpRoot, 'prod-platform');

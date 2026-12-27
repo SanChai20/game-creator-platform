@@ -399,17 +399,25 @@ export async function handlePaytestRequest(req: Request, rawEnv: Env, ctx: Ctx, 
   const env = withOutbox(rawEnv);
   const body = async () => (m === 'GET' || m === 'HEAD' ? {} : await req.json<any>().catch(() => ({})));
 
-  // 3. POST /t/ai decoupled from Stripe credentials (runs strictly through Sandbox zero-billing mock; never real AI)
+  // 3. POST /t/ai decoupled from Stripe credentials (uses default $0.00 sandbox-mock unless sandbox_real_ai_enabled === 'true')
   if (p === 'ai' && m === 'POST') {
-    const b = await body(), e = { ...withoutAi(env), AI_GATEWAY_ID: '' } as Env;
+    const b = await body();
     const started = Date.now();
     const task = String(b.task || 'implementation_summary') as TaskId, models = Array.isArray(b.models) ? b.models.map(String) : undefined;
     const fail = (x: unknown) => ({ error: String((x as Error)?.message || x) });
     const r = AI_TASKS[task]?.kind === 'decide'
-      ? await aiDecideTask(e, task, b.state ?? {}, b.questions || {}, b.extra || {}, models).catch(fail)
-      : await aiWrite(e, task, String(b.system || 'Answer in five words or fewer.'), String(b.text || 'Say hello to the HearthCade AI Gateway.'), Number(b.max) || 40, models).catch(fail);
-    const last = await env.DB.prepare('SELECT model, ok, error, ms, tokens_in FROM ai_calls WHERE at >= ? ORDER BY id DESC LIMIT 8').bind(started).all().catch(() => null);
-    return J({ gateway: null, result: r, logId: null, calls: last?.results ?? null });
+      ? await aiDecideTask(env, task, b.state ?? {}, b.questions || {}, b.extra || {}, models).catch(fail)
+      : await aiWrite(env, task, String(b.system || 'Answer in five words or fewer.'), String(b.text || 'Say hello to the HearthCade AI Gateway.'), Number(b.max) || 40, models).catch(fail);
+    const last = await env.DB.prepare('SELECT model, provider, ok, error, ms, tokens_in, tokens_out, cost_micro FROM ai_calls WHERE at >= ? ORDER BY id DESC LIMIT 8').bind(started).all<{ provider?: string }>().catch(() => null);
+    const calls = last?.results ?? null;
+    const usedRealAi = Array.isArray(calls) && calls.some((c) => c.provider === 'workers-ai');
+    return J({
+      gateway: usedRealAi ? (String(env.AI_GATEWAY_ID || '').trim() || null) : null,
+      mode: usedRealAi ? 'workers-ai' : 'sandbox-mock',
+      result: r,
+      logId: null,
+      calls,
+    });
   }
 
   // 4. Stripe Connect sandbox check for /t/env and payment routes

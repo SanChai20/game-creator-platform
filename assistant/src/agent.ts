@@ -97,9 +97,12 @@ export interface AiCallRecord {
 /** Records one assistant LLM turn in D1 `ai_calls`; telemetry errors never break a turn. */
 export async function recordAiCall(env: Pick<AEnv, 'DB'>, r: AiCallRecord): Promise<void> {
   if (!env?.DB) return;
-  const isSandbox = typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox';
-  const provider = isSandbox ? 'sandbox-mock' : (r.provider || 'workers-ai');
-  const cost = isSandbox ? 0 : costMicro(r.model, r.tokensIn, r.tokensOut);
+  const provider = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
+    ? (r.provider === 'workers-ai' ? 'workers-ai' : 'sandbox-mock')
+    : (r.provider || 'workers-ai');
+  const cost = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox' && provider === 'sandbox-mock')
+    ? 0
+    : costMicro(r.model, r.tokensIn, r.tokensOut);
   try {
     await env.DB.prepare(
       'INSERT INTO ai_calls (at, task, model, provider, attempt, ok, ms, tokens_in, tokens_out, cost_micro, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -134,6 +137,7 @@ interface TurnTelemetry {
   attempt: number;
   httpStatus: number;
   lastError: string;
+  realAiUsed?: boolean;
 }
 
 const abortReason = (signal?: AbortSignal | null) => signal?.reason ?? new DOMException('Aborted', 'AbortError');
@@ -179,6 +183,8 @@ function aiFetch(env: AEnv, models: string[], roleTag = '', telemetry?: TurnTele
       if (getRequestFault('ai')) {
         sbxAiFaultActive = true;
         maxRounds = 2;
+      } else {
+        maxRounds = 1;
       }
     }
     let failed = 0;
@@ -200,17 +206,38 @@ function aiFetch(env: AEnv, models: string[], roleTag = '', telemetry?: TurnTele
             : { app: 'assistant', role: roleTag };
           const out = await raceSignal(runAi(env, model, req, meta).catch(async (e: unknown) => {
             if (signal?.aborted) throw abortReason(signal);
+            if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+              if ((await import('../../src/sandbox/ai')).shouldSkipAssistantStreamRetry(e)) throw e;
+            }
             // some paths (local development among them) cannot stream: ask once more for the whole answer
             if (busy(0, String((e as Error)?.message || e))) throw e;
             return completionAsStream(await runAi(env, model, { ...req, stream: false }, meta));
           }), signal) as unknown;
-          if (telemetry) { telemetry.httpStatus = 200; telemetry.lastError = ''; }
+          if (telemetry) {
+            telemetry.httpStatus = 200;
+            telemetry.lastError = '';
+            if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox' && !(out as { sandbox_mock?: boolean })?.sandbox_mock) {
+              telemetry.realAiUsed = true;
+            }
+          }
           if (out instanceof ReadableStream) return new Response(out, { headers: { 'content-type': 'text/event-stream' } });
           return new Response(completionAsStream(out), { headers: { 'content-type': 'text/event-stream' } });
         } catch (e) {
           if (signal?.aborted) throw abortReason(signal);
           last = String((e as Error)?.message || e);
-          if (telemetry) telemetry.lastError = last;
+          if (telemetry) {
+            telemetry.lastError = last;
+            if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox' && (e as { sandboxRealAi?: boolean })?.sandboxRealAi) {
+              telemetry.realAiUsed = true;
+            }
+          }
+          if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+            const sbxErrRes = (await import('../../src/sandbox/ai')).sandboxAssistantErrorResponse(e, last);
+            if (sbxErrRes) {
+              if (telemetry) telemetry.httpStatus = sbxErrRes.status;
+              return sbxErrRes;
+            }
+          }
           if (/context|too long|maximum.*tokens/i.test(last)) {
             if (telemetry) telemetry.httpStatus = 400;
             return new Response(JSON.stringify({ error: { message: last.slice(0, 500), code: 'context_length_exceeded' } }), { status: 400, headers: { 'content-type': 'application/json' } });
@@ -551,7 +578,9 @@ export async function runTurn(env: AEnv, c: Caller, entries: any[] | null, promp
   }
   const settingsManager = SettingsManager.inMemory({
     compaction: { enabled: true, reserveTokens: 12000, keepRecentTokens: 16000 },
-    retry: sbxFastRetry ? { enabled: true, maxRetries: 1, baseDelayMs: 50 } : { enabled: true, maxRetries: 2 },
+    retry: (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
+      ? { enabled: sbxFastRetry, maxRetries: sbxFastRetry ? 1 : 0, baseDelayMs: 50 }
+      : { enabled: true, maxRetries: 2 },
   } as any);
   const resourceLoader = new DefaultResourceLoader({
     cwd: CWD, agentDir: AGENT_DIR, settingsManager, noExtensions: false, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
@@ -611,7 +640,9 @@ export async function runTurn(env: AEnv, c: Caller, entries: any[] | null, promp
     await recordAiCall(env, {
       task: 'creator_assistant',
       model: telemetry.model,
-      provider: 'workers-ai',
+      provider: (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
+        ? (telemetry.realAiUsed ? 'workers-ai' : 'sandbox-mock')
+        : 'workers-ai',
       attempt: telemetry.attempt,
       ok,
       ms: Date.now() - t0,

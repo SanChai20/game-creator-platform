@@ -433,6 +433,12 @@ test('Connect + USD health & license assertions enforce USD, stripe_connect_dire
     currency: 'usd',
     payment_model: 'stripe_connect_direct',
     send_email_bound: false,
+    ai_bound: true,
+    ai_gateway_id: 'hearthcade-sandbox',
+    sandbox_real_ai_enabled: false,
+    sandbox_real_ai_daily_limit: 25,
+    sandbox_real_ai_used_today: 0,
+    browser_bound: false,
     cf_api_token_set: false,
     tiers: {
       stripe: 'test',
@@ -444,6 +450,10 @@ test('Connect + USD health & license assertions enforce USD, stripe_connect_dire
   assert.throws(() => assertConnectSandboxHealth({ ...validHealth, currency: 'gbp' }));
   assert.throws(() => assertConnectSandboxHealth({ ...validHealth, payment_model: 'legacy' }));
   assert.throws(() => assertConnectSandboxHealth({ ...validHealth, send_email_bound: true }));
+  assert.throws(() => assertConnectSandboxHealth({ ...validHealth, ai_bound: false }));
+  assert.throws(() => assertConnectSandboxHealth({ ...validHealth, ai_gateway_id: 'hearthcade' }));
+  assert.throws(() => assertConnectSandboxHealth({ ...validHealth, sandbox_real_ai_enabled: true }));
+  assert.throws(() => assertConnectSandboxHealth({ ...validHealth, browser_bound: true }));
   assert.throws(() => assertConnectSandboxHealth({ ...validHealth, cf_api_token_set: true }));
   assert.throws(() => assertConnectSandboxHealth({ ...validHealth, tiers: { ...validHealth.tiers, stripe: 'live' } }));
   for (const legacy of REMOVED_LEGACY_TIER_KEYS) {
@@ -541,6 +551,12 @@ test('runCommercePayoutsSuite passes end-to-end against a mock Stripe Connect + 
           stripe_webhooks: { platform: true, connect: true, accounts: true },
         },
         send_email_bound: false,
+        ai_bound: true,
+        ai_gateway_id: 'hearthcade-sandbox',
+        sandbox_real_ai_enabled: false,
+        sandbox_real_ai_daily_limit: 25,
+        sandbox_real_ai_used_today: 0,
+        browser_bound: false,
         cf_api_token_set: false,
         problems: [],
       });
