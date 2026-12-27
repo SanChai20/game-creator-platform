@@ -40,8 +40,11 @@ function likePrefix(raw: string): string {
   return raw.replace(/[\\%_]/g, '\\$&') + '%';
 }
 
+// Lazily provisioned human Cloudflare Access SSO admin rows (`u_sbx_access_%`) are intentionally excluded from
+// default synthetic residue counting and `sandbox:reset` so manual owner browsing never breaks automated zero-residue
+// verification (they can still be removed explicitly via `user_ids` or `emails`).
 const DEFAULT_SYNTHETIC_EMAIL_WHERE =
-  "(email LIKE 'e2e-%@example.com' OR email LIKE 'sbx-%@example.com' OR email LIKE 'sbx\\_%' ESCAPE '\\' OR email LIKE 'smoke-%@example.com' OR email LIKE 'pt-%@example.com' OR email LIKE 'pt-%@%.creators.example.net' OR email LIKE '%@sandbox-e2e.invalid' OR email LIKE '%@sandbox.invalid' OR (status = 'deleted' AND email LIKE 'deleted-%@deleted.invalid'))";
+  "(id NOT LIKE 'u\\_sbx\\_access\\_%' ESCAPE '\\' AND (email LIKE 'e2e-%@example.com' OR email LIKE 'sbx-%@example.com' OR email LIKE 'sbx\\_%' ESCAPE '\\' OR email LIKE 'smoke-%@example.com' OR email LIKE 'pt-%@example.com' OR email LIKE 'pt-%@%.creators.example.net' OR email LIKE '%@sandbox-e2e.invalid' OR email LIKE '%@sandbox.invalid' OR (status = 'deleted' AND email LIKE 'deleted-%@deleted.invalid')))";
 
 async function countSandboxState(env: Env, prefix: string | null) {
   let users = 0;

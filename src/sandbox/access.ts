@@ -1,8 +1,10 @@
 // Admin-only Sandbox Entry Gate (Worker defense-in-depth).
 // Active ONLY inside `if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')`.
 // Zero top-level side effects so esbuild completely dead-code-eliminates this module from production bundles.
-import type { Env } from '../env';
-import { ADMIN_COOKIE, ADMIN_HOST_COOKIE, isHttps, readCookie } from '../auth';
+import type { Env, User } from '../env';
+import { ADMIN_COOKIE, ADMIN_HOST_COOKIE, USER_COLS, isHttps, readCookie, sessionToken } from '../auth';
+import { withLicense } from '../license';
+import { resolveSiteOrigins, type Site } from '../sites';
 import { now, sha256 } from '../util';
 import { hasPaytestKeyAuth, hasSandboxControlAuth } from './guards';
 
@@ -20,8 +22,22 @@ function getJwksCache(): Map<string, JwksEntry> {
   return jwksCache;
 }
 
+let verifyMemo: WeakMap<Request, { envKey: string; promise: Promise<CfAccessVerifyResult> }> | null = null;
+function getVerifyMemo(): WeakMap<Request, { envKey: string; promise: Promise<CfAccessVerifyResult> }> {
+  if (!verifyMemo) verifyMemo = new WeakMap();
+  return verifyMemo;
+}
+
+let ssoUserByRequest: WeakMap<Request, string> | null = null;
+function getSsoUserMap(): WeakMap<Request, string> {
+  if (!ssoUserByRequest) ssoUserByRequest = new WeakMap();
+  return ssoUserByRequest;
+}
+
 export function resetCfAccessJwksCache(): void {
   if (jwksCache) jwksCache.clear();
+  verifyMemo = null;
+  ssoUserByRequest = null;
 }
 
 function decodeB64UrlBytes(b64u: string): Uint8Array | null {
@@ -92,6 +108,30 @@ export interface CfAccessVerifyResult {
  * is unset; never trusts raw `cf-access-authenticated-user-email` headers.
  */
 export async function verifyCfAccessJwt(
+  req: Request,
+  env: Partial<Pick<Env, 'CF_ACCESS_TEAM_DOMAIN' | 'CF_ACCESS_AUD' | 'SANDBOX_ADMIN_EMAILS' | 'ADMIN_EMAILS' | 'CF_ACCESS_SERVICE_CLIENT_ID'>>,
+  opts: { fetchImpl?: typeof fetch; nowSec?: number } = {},
+): Promise<CfAccessVerifyResult> {
+  const canMemo = opts.fetchImpl === undefined && opts.nowSec === undefined;
+  if (canMemo) {
+    const envKey = [
+      env.CF_ACCESS_TEAM_DOMAIN || '',
+      env.CF_ACCESS_AUD || '',
+      env.SANDBOX_ADMIN_EMAILS || '',
+      env.ADMIN_EMAILS || '',
+      env.CF_ACCESS_SERVICE_CLIENT_ID || '',
+    ].join('|');
+    const memo = getVerifyMemo();
+    const hit = memo.get(req);
+    if (hit && hit.envKey === envKey) return hit.promise;
+    const promise = verifyCfAccessJwtUncached(req, env, opts);
+    memo.set(req, { envKey, promise });
+    return promise;
+  }
+  return verifyCfAccessJwtUncached(req, env, opts);
+}
+
+async function verifyCfAccessJwtUncached(
   req: Request,
   env: Partial<Pick<Env, 'CF_ACCESS_TEAM_DOMAIN' | 'CF_ACCESS_AUD' | 'SANDBOX_ADMIN_EMAILS' | 'ADMIN_EMAILS' | 'CF_ACCESS_SERVICE_CLIENT_ID'>>,
   opts: { fetchImpl?: typeof fetch; nowSec?: number } = {},
@@ -187,7 +227,57 @@ export async function verifyCfAccessJwt(
   if (!emailAllowed && !serviceAllowed) {
     return { ok: false, reason: 'identity_not_allowlisted' };
   }
-  return { ok: true, ...(email ? { email } : {}), ...(commonName ? { commonName } : {}) };
+  return { ok: true, ...(emailAllowed ? { email } : {}), ...(serviceAllowed ? { commonName } : {}) };
+}
+
+/**
+ * Sandbox-only SSO resolution: maps a cryptographically verified human allowlisted Cloudflare Access JWT
+ * (`access.ok && access.email`) to an active admin user row in D1 (lazily created via idempotent `INSERT OR IGNORE`).
+ * NEVER auto-logs in Service Token JWTs (`commonName` only, no `email`) so automated smoke/E2E/paytest suites
+ * continue seeing anonymous `user = null` unless they send an explicit session cookie.
+ */
+export async function sandboxAccessUserFromRequest(env: Env, req: Request, site?: Site): Promise<User | null> {
+  if (!env.DB) return null;
+  const access = await verifyCfAccessJwt(req, env);
+  if (!access.ok || !access.email) return null;
+
+  const email = access.email.toLowerCase();
+  let u = await env.DB.prepare(`SELECT ${USER_COLS} FROM users u WHERE LOWER(u.email) = ?`).bind(email).first<User>();
+  if (!u) {
+    const id = 'u_sbx_access_' + (await sha256('sbx-access:' + email)).slice(0, 14);
+    const t = now();
+    const name = (email.split('@')[0] || 'admin').slice(0, 40);
+    await env.DB.prepare(
+      `INSERT OR IGNORE INTO users
+        (id, email, name, pw_hash, role, status, creator, creator_since, creator_plan, created_at, last_seen_at, email_verified_at, age_confirmed_at, totp_enabled_at)
+       VALUES (?, ?, ?, '', 'admin', 'active', 1, ?, 'lifetime', ?, ?, ?, ?, ?)`,
+    ).bind(id, email, name, t, t, t, t, t, t).run();
+    u = await env.DB.prepare(`SELECT ${USER_COLS} FROM users u WHERE LOWER(u.email) = ?`).bind(email).first<User>();
+  }
+  if (!u || u.status !== 'active') return null;
+  if (site === 'admin' && u.role !== 'admin') return null;
+  getSsoUserMap().set(req, u.id);
+  return withLicense(u);
+}
+
+/**
+ * True ONLY when THIS request's authenticated `user` came from a cryptographically verified human Cloudflare Access
+ * JWT in Sandbox (never when the request was authenticated by an explicit session cookie, and never for Service Tokens).
+ * Used to satisfy `requireMfa`, `requireConfirmed`, and Admin strong-auth checks cleanly without a D1 `sessions` row.
+ */
+export async function isSandboxAccessSso(
+  env: Env,
+  req: Request,
+  user: Pick<User, 'id' | 'email'>,
+  site?: Site,
+): Promise<boolean> {
+  if (ssoUserByRequest?.get(req) === user.id) return true;
+  // Fallback for direct helper calls in tests that did not go through userFromRequest():
+  // refuse if an explicit session cookie is present so cookie-authenticated test users never inherit Access SSO MFA.
+  const sites = resolveSiteOrigins(env, new URL(req.url));
+  if (sessionToken(req, site, sites.split ? sites.rootDomain : undefined)) return false;
+  const access = await verifyCfAccessJwt(req, env);
+  return !!(access.ok && access.email && user.email.toLowerCase() === access.email.toLowerCase());
 }
 
 /** Verifies a live, unexpired `site='admin'` session row in D1 for an active `role='admin'` user via host-only admin cookie. */

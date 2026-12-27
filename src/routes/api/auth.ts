@@ -86,6 +86,7 @@ import {
   signInSession,
 } from '../../services/users';
 import { createRouter } from './shared';
+import type {} from '../../sandbox/stage';
 
 export { TWO_FACTOR_CODES_PER_15_MIN, TWO_FACTOR_CODES_PER_DAY, requireConfirmed, stepUpByFactor };
 
@@ -591,6 +592,9 @@ api.get('/account', async (c) => {
       .all<{ id: string; name: string; created_at: number; last_used_at: number | null }>(),
     c.env.DB.prepare('SELECT email_verified_at FROM users WHERE id = ?').bind(u.id).first<{ email_verified_at: number | null }>(),
   ]);
+  const sbxSso = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
+    ? await (await import('../../sandbox/access')).isSandboxAccessSso(c.env, c.req.raw, u, site)
+    : false;
   return c.json({
     user: pubUser(u),
     created_at: u.created_at,
@@ -598,7 +602,7 @@ api.get('/account', async (c) => {
     sessions: rows.results.map((r) => ({ created_at: r.created_at, ua: r.ua || '', method: r.method || null, current: r.id === mine })),
     sessions_total: sessTot?.n || 0,
     passkeys: keys.results,
-    confirmed_until: await confirmedUntil(c.env, mine, t, confirmWindowFor(site)),
+    confirmed_until: sbxSso ? t + confirmWindowFor(site) : await confirmedUntil(c.env, mine, t, confirmWindowFor(site)),
     delete_blocker: await deleteBlocker(c.env, u),
     two_factor: await twoFactorState(c.env, u.id),
     step_up: u.step_up === 'email' ? 'email' : 'factor',

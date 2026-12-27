@@ -20,7 +20,7 @@ import { AppError, type Env, type User } from './env';
 // @ts-ignore plain JS module
 import { describeError } from './error-catalog.js';
 import { loginIdOf, rateLimit, sessionToken, userFromRequest, type AppVariables } from './auth';
-import { CONFIRM_WINDOW_MS, checkCode, confirmedUntil, markConfirmed, startCode } from './email-auth';
+import { CONFIRM_WINDOW_MS, checkCode, confirmedUntil, markConfirmed, safeNext, startCode } from './email-auth';
 import { checkFactorCode } from './two-factor';
 import { sendAuthMail } from './auth-mail';
 import { adCleanupStmts, runAdEvents } from './ads';
@@ -534,8 +534,10 @@ app.all('/authorize', async (c) => {
     const hasPasskey = user ? !!(await env.DB.prepare('SELECT 1 FROM passkeys WHERE user_id = ? LIMIT 1').bind(user.id).first()) : false;
     const strong = !!user && (!!user.totp_enabled_at || hasPasskey);
     const byFactor = strong && user!.step_up !== 'email';
-    const mfaRow = byFactor && loginId ? await env.DB.prepare('SELECT mfa_at FROM sessions WHERE id = ?').bind(loginId).first<{ mfa_at: number | null }>() : null;
-    const confirmed = !user ? false : byFactor ? !!mfaRow?.mfa_at && mfaRow.mfa_at + CONFIRM_WINDOW_MS > now() : (await confirmedUntil(env, loginId)) > 0;
+    const sbxSso = !!(user && typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox'
+      && (await (await import('./sandbox/access')).isSandboxAccessSso(env, req, user, c.get('site'))));
+    const mfaRow = !sbxSso && byFactor && loginId ? await env.DB.prepare('SELECT mfa_at FROM sessions WHERE id = ?').bind(loginId).first<{ mfa_at: number | null }>() : null;
+    const confirmed = !user ? false : sbxSso ? true : byFactor ? !!mfaRow?.mfa_at && mfaRow.mfa_at + CONFIRM_WINDOW_MS > now() : (await confirmedUntil(env, loginId)) > 0;
     const askFactor = (back: string, bad: boolean) => c.html(page(T.confirmTitle, `<h1>${T.confirmTitle}</h1>${bad ? `<p class="err">${T.factorBad}</p>` : ''}<p>${T.factorBody}</p>
 ${user!.totp_enabled_at ? `<form method="post"><input type="hidden" name="decision" value="totp"><input type="hidden" name="back" value="${esc(back)}">
 <label>${T.factorCode} <input name="code" autocomplete="one-time-code" maxlength="20" required autofocus></label>
@@ -1097,6 +1099,16 @@ app.all('*', async (c) => {
   const path = new URL(c.req.url).pathname.replace(/\/+$/, '') || '/';
   const siteKind = c.get('site'), sites = c.get('sites'), metaOrigin = siteKind === 'creator' ? sites.creator : siteKind === 'admin' ? sites.admin : sites.play;
   if (siteKind === 'admin' && (path === '/signup' || path === '/verify')) return c.redirect('/login', 302);
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox' && method === 'GET' && path === '/login') {
+    const reqUrl = new URL(c.req.url);
+    if (!reqUrl.searchParams.has('as')) {
+      const u = await userFromRequest(c.env, c.req.raw, siteKind);
+      if (u && (await (await import('./sandbox/access')).isSandboxAccessSso(c.env, c.req.raw, u, siteKind))) {
+        const nextParam = safeNext(reqUrl.searchParams.get('next'));
+        return c.redirect(nextParam || (siteKind === 'creator' ? '/console' : '/'), 302);
+      }
+    }
+  }
   const [meta, isolated] = await Promise.all([
     pageMeta(c.env, sites, siteKind, path).catch((e) => { console.warn('page meta', path, (e as Error).message); return 'error' as const; }),
     pageIsolation(c.env, path).catch(() => false),

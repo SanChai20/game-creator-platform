@@ -89,7 +89,12 @@ noruloApi.post('/session', async (c) => {
   // recorded only while the sign-in stands, before the count is read: a stop landing in between leaves this bench on the old count
   const noted = await c.env.DB.prepare('INSERT INTO workbench_logins (login_id, user_id, opened_at) SELECT id, user_id, ?3 FROM sessions WHERE id = ?1 AND user_id = ?2 ON CONFLICT(login_id) DO UPDATE SET opened_at = excluded.opened_at')
     .bind(login, u.id, now()).run();
-  if (!noted.meta.changes) throw new AppError(401, 'Sign in first.', 'unauthenticated');
+  if (!noted.meta.changes) {
+    const sbxSso = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
+      ? await (await import('./sandbox/access')).isSandboxAccessSso(c.env, c.req.raw, u, c.get('site'))
+      : false;
+    if (!sbxSso) throw new AppError(401, 'Sign in first.', 'unauthenticated');
+  }
   const gen = (await c.env.DB.prepare('SELECT workbench_gen AS n FROM users WHERE id = ?').bind(u.id).first<{ n: number }>())?.n || 0;
   const reqBody = { external_user: { id: externalId(u.id, gen), name: u.name }, return_url: `${c.get('sites').creator}/console` };
   let r: Response;

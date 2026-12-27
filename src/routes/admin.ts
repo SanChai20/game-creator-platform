@@ -6,6 +6,7 @@ import { AppError, bad, notFound, type Env, type User } from '../env';
 import { ChallengeError, clearDaily, schedule as dailySchedule, setDaily } from '../challenges.js';
 import { loginIdOf, requireAdmin, type AppVariables } from '../auth';
 import { hasStrongFactor, requireMfa } from '../mfa';
+import type {} from '../sandbox/stage';
 import { freeSkillShared, liftTakedown, recordPurchase } from '../earnings';
 import { adminRefund, adminRefundRequests, adminRefundRequestsPage, decideRefund, failedRefunds, resolveFailedRefund, setRefundReview, stripePay } from '../refunds';
 import { adminAct, adminCases, caseById, caseView } from '../purchase-help';
@@ -64,11 +65,16 @@ admin.use('*', async (c, next) => {
   const s = await getSettings(c.env);
   if (c.req.method === 'GET' || c.req.method === 'HEAD') {
     if (s.admin_strong_auth) {
-      if (!(await hasStrongFactor(c.env, me))) throw new AppError(403, 'Admin changes need two-factor sign-in or a passkey on your account. Add one on your account page, then try again.', 'admin_strong_auth');
-      const id = await loginIdOf(c.req.raw, c.get('site'));
-      const sessionSite = c.get('site') === 'admin' ? 'admin' : 'app';
-      const r = id ? await c.env.DB.prepare('SELECT mfa_at FROM sessions WHERE id = ? AND site = ?').bind(id, sessionSite).first<{ mfa_at: number | null }>() : null;
-      if (!r?.mfa_at) throw new AppError(403, 'Confirm it is you with your authenticator app or a passkey.', 'mfa_required', me.totp_enabled_at ? 'totp' : 'passkey');
+      const sbxSso = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
+        ? await (await import('../sandbox/access')).isSandboxAccessSso(c.env, c.req.raw, me, c.get('site'))
+        : false;
+      if (!sbxSso) {
+        if (!(await hasStrongFactor(c.env, me))) throw new AppError(403, 'Admin changes need two-factor sign-in or a passkey on your account. Add one on your account page, then try again.', 'admin_strong_auth');
+        const id = await loginIdOf(c.req.raw, c.get('site'));
+        const sessionSite = c.get('site') === 'admin' ? 'admin' : 'app';
+        const r = id ? await c.env.DB.prepare('SELECT mfa_at FROM sessions WHERE id = ? AND site = ?').bind(id, sessionSite).first<{ mfa_at: number | null }>() : null;
+        if (!r?.mfa_at) throw new AppError(403, 'Confirm it is you with your authenticator app or a passkey.', 'mfa_required', me.totp_enabled_at ? 'totp' : 'passkey');
+      }
     }
     // the console's once-a-minute read of counts and the bell is not an admin's look at records: kept out of the log
     if (path === '/attention') return next();
@@ -80,21 +86,26 @@ admin.use('*', async (c, next) => {
     }
     return;
   }
-  if (s.admin_strong_auth && !me.totp_enabled_at && !(await c.env.DB.prepare('SELECT 1 FROM passkeys WHERE user_id = ? LIMIT 1').bind(me.id).first()))
-    throw new AppError(403, 'Admin changes need two-factor sign-in or a passkey on your account. Add one on your account page, then try again.', 'admin_strong_auth');
-  const sensitive = adminSensitive(path);
-  if (s.admin_strong_auth) {
-    // Having a second factor on the account is not proof this sign-in used it (audit R01): every admin change needs a
-    // sign-in that passed two-factor or a passkey at some point, and the sensitive ones a fresh one (ten minutes). The
-    // web app answers mfa_required with the confirm dialog and retries.
-    if (sensitive) await requireMfa(c as any);
-    else {
-      const id = await loginIdOf(c.req.raw, c.get('site'));
-      const sessionSite = c.get('site') === 'admin' ? 'admin' : 'app';
-      const r = id ? await c.env.DB.prepare('SELECT mfa_at FROM sessions WHERE id = ? AND site = ?').bind(id, sessionSite).first<{ mfa_at: number | null }>() : null;
-      if (!r?.mfa_at) throw new AppError(403, 'Confirm it is you with your authenticator app or a passkey.', 'mfa_required', me.totp_enabled_at ? 'totp' : 'passkey');
-    }
-  } else if (sensitive) await requireConfirmed(c as any);
+  const sbxSso = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
+    ? await (await import('../sandbox/access')).isSandboxAccessSso(c.env, c.req.raw, me, c.get('site'))
+    : false;
+  if (!sbxSso) {
+    if (s.admin_strong_auth && !me.totp_enabled_at && !(await c.env.DB.prepare('SELECT 1 FROM passkeys WHERE user_id = ? LIMIT 1').bind(me.id).first()))
+      throw new AppError(403, 'Admin changes need two-factor sign-in or a passkey on your account. Add one on your account page, then try again.', 'admin_strong_auth');
+    const sensitive = adminSensitive(path);
+    if (s.admin_strong_auth) {
+      // Having a second factor on the account is not proof this sign-in used it (audit R01): every admin change needs a
+      // sign-in that passed two-factor or a passkey at some point, and the sensitive ones a fresh one (ten minutes). The
+      // web app answers mfa_required with the confirm dialog and retries.
+      if (sensitive) await requireMfa(c as any);
+      else {
+        const id = await loginIdOf(c.req.raw, c.get('site'));
+        const sessionSite = c.get('site') === 'admin' ? 'admin' : 'app';
+        const r = id ? await c.env.DB.prepare('SELECT mfa_at FROM sessions WHERE id = ? AND site = ?').bind(id, sessionSite).first<{ mfa_at: number | null }>() : null;
+        if (!r?.mfa_at) throw new AppError(403, 'Confirm it is you with your authenticator app or a passkey.', 'mfa_required', me.totp_enabled_at ? 'totp' : 'passkey');
+      }
+    } else if (sensitive) await requireConfirmed(c as any);
+  }
   const body = (await c.req.text().catch(() => '')).slice(0, 4000);
   let status = 500;
   try { await next(); status = c.res.status; }

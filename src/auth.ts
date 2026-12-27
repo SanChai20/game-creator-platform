@@ -84,23 +84,30 @@ export async function createSessionCookies(env: Env, req: Request, userId: strin
   return sessionCookies(env, req, await insertSession(env, req, userId, method, ttlS * 1000, site, mfaUsed), ttlS, site);
 }
 
-const USER_COLS = 'u.id, u.email, u.name, u.role, u.status, u.creator, u.creator_since, u.creator_plan, u.creator_until, u.stripe_account, u.stripe_country, u.stripe_charges_enabled, u.stripe_requirements_due, u.seller_agreement_version, u.seller_agreement_at, u.created_at, u.totp_enabled_at, u.step_up, u.lang, u.theme';
+export const USER_COLS = 'u.id, u.email, u.name, u.role, u.status, u.creator, u.creator_since, u.creator_plan, u.creator_until, u.stripe_account, u.stripe_country, u.stripe_charges_enabled, u.stripe_requirements_due, u.seller_agreement_version, u.seller_agreement_at, u.created_at, u.totp_enabled_at, u.step_up, u.lang, u.theme';
 
 export async function userFromRequest(env: Env, req: Request, site?: Site): Promise<User | null> {
   const sites = resolveSiteOrigins(env, new URL(req.url));
   const rootDomain = sites.split ? sites.rootDomain : undefined;
   const t = sessionToken(req, site, rootDomain);
-  if (!t) return null;
-  const sessionSite = site === 'admin' ? 'admin' : 'app';
-  const u = await env.DB.prepare(`SELECT ${USER_COLS} FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ? AND s.expires_at > ? AND s.site = ?`)
-    .bind(await sha256(t), now(), sessionSite).first<User>();
-  if (!u || u.status !== 'active') return null;
-  if (site === 'admin' && u.role !== 'admin') {
-    // Allow first-time bootstrap only on /api/claim-admin or /api/v1/claim-admin; all other Admin requests reject non-admin accounts.
-    const p = new URL(req.url).pathname;
-    if (p !== '/api/claim-admin' && p !== '/api/v1/claim-admin') return null;
+  if (t) {
+    const sessionSite = site === 'admin' ? 'admin' : 'app';
+    const u = await env.DB.prepare(`SELECT ${USER_COLS} FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ? AND s.expires_at > ? AND s.site = ?`)
+      .bind(await sha256(t), now(), sessionSite).first<User>();
+    if (u) {
+      if (u.status !== 'active') return null;
+      if (site === 'admin' && u.role !== 'admin') {
+        // Allow first-time bootstrap only on /api/claim-admin or /api/v1/claim-admin; all other Admin requests reject non-admin accounts.
+        const p = new URL(req.url).pathname;
+        if (p !== '/api/claim-admin' && p !== '/api/v1/claim-admin') return null;
+      }
+      return withLicense(u);
+    }
   }
-  return withLicense(u);
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    return (await import('./sandbox/access')).sandboxAccessUserFromRequest(env, req, site);
+  }
+  return null;
 }
 export async function userById(env: Env, id: string): Promise<User | null> {
   return withLicense(await env.DB.prepare(`SELECT ${USER_COLS} FROM users u WHERE u.id = ?`).bind(id).first<User>());

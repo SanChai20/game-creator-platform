@@ -1075,3 +1075,261 @@ test('Admin-Only Sandbox Entry Gate blocks anonymous public traffic (403) and en
   assert.equal(adminAssetRes.headers.get('x-frame-options'), 'DENY');
   assert.equal(adminAssetRes.headers.get('x-robots-tag'), 'noindex, nofollow');
 });
+
+// ---- 7. Cloudflare Access JWT Replaces App Login Inside Sandbox Worker ----------------------------------------------
+test('Sandbox Cloudflare Access SSO auto-logins verified human admin email across Play/Creator/Admin, passes MFA/fresh, respects cookie precedence, and ignores Service Tokens', async () => {
+  globalThis.__HC_STAGE__ = 'sandbox';
+  resetCfAccessJwksCache();
+  const env = makeSandboxEnv();
+
+  const kp = await crypto.subtle.generateKey(
+    { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+    true,
+    ['sign', 'verify'],
+  );
+  const pubJwk = { ...(await crypto.subtle.exportKey('jwk', kp.publicKey)), kid: 'cf-sso-key-1', use: 'sig', alg: 'RS256' };
+  const b64u = (buf) => Buffer.from(buf).toString('base64url');
+  const signJwt = async (payload, hdr = { alg: 'RS256', kid: 'cf-sso-key-1', typ: 'JWT' }) => {
+    const h = b64u(JSON.stringify(hdr));
+    const p = b64u(JSON.stringify(payload));
+    const sig = new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', kp.privateKey, new TextEncoder().encode(`${h}.${p}`)));
+    return `${h}.${p}.${b64u(sig)}`;
+  };
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const accessEnv = {
+    ...env,
+    CF_ACCESS_TEAM_DOMAIN: 'proud-meadow-e01c.cloudflareaccess.com',
+    CF_ACCESS_AUD: '5678f662f54b8836c33bb3276afa2bb511a3318bddd07f3c6a20168e8d770f47',
+    SANDBOX_ADMIN_EMAILS: 'sanchai20@163.com,danuberiverferryman@gmail.com',
+    CF_ACCESS_SERVICE_CLIENT_ID: 'e2350845aa3d1348abe35190623e23a1.access',
+  };
+
+  const humanJwt = await signJwt({
+    iss: 'https://proud-meadow-e01c.cloudflareaccess.com',
+    aud: ['5678f662f54b8836c33bb3276afa2bb511a3318bddd07f3c6a20168e8d770f47'],
+    exp: nowSec + 600,
+    iat: nowSec,
+    email: 'sanchai20@163.com',
+  });
+  const serviceJwt = await signJwt({
+    iss: 'https://proud-meadow-e01c.cloudflareaccess.com',
+    aud: ['5678f662f54b8836c33bb3276afa2bb511a3318bddd07f3c6a20168e8d770f47'],
+    exp: nowSec + 600,
+    iat: nowSec,
+    common_name: 'e2350845aa3d1348abe35190623e23a1.access',
+  });
+  const mixedBadEmailSvcJwt = await signJwt({
+    iss: 'https://proud-meadow-e01c.cloudflareaccess.com',
+    aud: ['5678f662f54b8836c33bb3276afa2bb511a3318bddd07f3c6a20168e8d770f47'],
+    exp: nowSec + 600,
+    iat: nowSec,
+    common_name: 'e2350845aa3d1348abe35190623e23a1.access',
+    email: 'stranger@example.com',
+  });
+
+  const origFetch = globalThis.fetch;
+  const origVerify = crypto.subtle.verify.bind(crypto.subtle);
+  let verifyCalls = 0;
+  try {
+    globalThis.fetch = async (url, init) => {
+      if (String(url) === 'https://proud-meadow-e01c.cloudflareaccess.com/cdn-cgi/access/certs') {
+        return new Response(JSON.stringify({ keys: [pubJwk] }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return origFetch(url, init);
+    };
+    crypto.subtle.verify = async (...args) => {
+      verifyCalls++;
+      return origVerify(...args);
+    };
+
+    const expectedId = 'u_sbx_access_' + (await sha256('sbx-access:sanchai20@163.com')).slice(0, 14);
+
+    // 1) Verified human allowlisted CF Access JWT (NO cookie) -> GET /api/me returns 200 signed-in admin across Play, Creator, and Admin
+    for (const [label, origin] of [
+      ['play', 'https://sandbox.hearthcade.com'],
+      ['creator', 'https://creator-sandbox.hearthcade.com'],
+      ['admin', 'https://admin-sandbox.hearthcade.com'],
+    ]) {
+      verifyCalls = 0;
+      const res = await worker.fetch(new Request(`${origin}/api/me`, {
+        headers: { 'cf-access-jwt-assertion': humanJwt },
+      }), accessEnv, CTX);
+      assert.equal(res.status, 200, `${label} /api/me status`);
+      const body = await res.json();
+      assert.ok(body.user, `${label} /api/me must return signed-in user`);
+      assert.equal(body.user.id, expectedId, `${label} deterministic u_sbx_access_* id`);
+      assert.equal(body.user.email, 'sanchai20@163.com');
+      assert.equal(body.user.name, 'sanchai20');
+      assert.equal(body.user.role, 'admin');
+      assert.equal(body.user.creator, true);
+      assert.equal(body.user.license?.plan, 'lifetime');
+      assert.equal(body.user.two_factor, true);
+      assert.equal(verifyCalls, 1, `${label} per-request memoization must verify RS256 exactly once (got ${verifyCalls})`);
+    }
+    // Idempotent lazy upsert created exactly 1 admin row in D1
+    assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM users WHERE LOWER(email) = 'sanchai20@163.com'").get().n, 1);
+
+    // Also works via browser `CF_Authorization` cookie (no Cf-Access-Jwt-Assertion header)
+    const viaCookieRes = await worker.fetch(new Request('https://admin-sandbox.hearthcade.com/api/me', {
+      headers: { cookie: `CF_Authorization=${humanJwt}` },
+    }), accessEnv, CTX);
+    assert.equal(viaCookieRes.status, 200);
+    assert.equal((await viaCookieRes.json()).user?.id, expectedId);
+
+    // 2) Admin-only read route + sensitive admin mutation (requireAdmin + admin_strong_auth + requireMfa) pass cleanly with 1 RS256 verify
+    verifyCalls = 0;
+    const overviewRes = await worker.fetch(new Request('https://admin-sandbox.hearthcade.com/api/admin/overview', {
+      headers: { 'cf-access-jwt-assertion': humanJwt },
+    }), accessEnv, CTX);
+    assert.equal(overviewRes.status, 200, `admin overview failed: ${overviewRes.status}`);
+    assert.equal(verifyCalls, 1, 'admin overview verifies RS256 once across gate + auth + admin_strong_auth');
+
+    verifyCalls = 0;
+    const sensitivePut = await worker.fetch(new Request('https://admin-sandbox.hearthcade.com/api/admin/settings', {
+      method: 'PUT',
+      headers: {
+        origin: 'https://admin-sandbox.hearthcade.com',
+        'sec-fetch-site': 'same-origin',
+        'content-type': 'application/json',
+        'cf-access-jwt-assertion': humanJwt,
+      },
+      body: JSON.stringify({ min_paid_price_cents: 99 }),
+    }), accessEnv, CTX);
+    assert.equal(sensitivePut.status, 200, `sensitive PUT /api/admin/settings must pass requireMfa (got ${sensitivePut.status}): ${await sensitivePut.clone().text()}`);
+    assert.equal(verifyCalls, 1, 'sensitive admin PUT verifies RS256 once across gate + auth + requireMfa');
+
+    // 3) Play/Creator requireMfa (`PUT /api/account/step-up`), requireConfirmed (`POST /api/norulo/session`), and `/api/account` confirmed_until pass cleanly
+    const stepUpRes = await worker.fetch(new Request('https://sandbox.hearthcade.com/api/account/step-up', {
+      method: 'PUT',
+      headers: {
+        origin: 'https://sandbox.hearthcade.com',
+        'sec-fetch-site': 'same-origin',
+        'content-type': 'application/json',
+        'cf-access-jwt-assertion': humanJwt,
+      },
+      body: JSON.stringify({ method: 'email' }),
+    }), accessEnv, CTX);
+    assert.equal(stepUpRes.status, 200, `PUT /api/account/step-up must pass requireMfa (got ${stepUpRes.status})`);
+
+    const acctRes = await worker.fetch(new Request('https://sandbox.hearthcade.com/api/account', {
+      headers: { 'cf-access-jwt-assertion': humanJwt },
+    }), accessEnv, CTX);
+    assert.equal(acctRes.status, 200);
+    const acctBody = await acctRes.json();
+    assert.ok(acctBody.confirmed_until > Date.now(), 'Access SSO /api/account reports fresh confirmed_until');
+
+    const benchRes = await worker.fetch(new Request('https://creator-sandbox.hearthcade.com/api/norulo/session', {
+      method: 'POST',
+      headers: {
+        origin: 'https://creator-sandbox.hearthcade.com',
+        'sec-fetch-site': 'same-origin',
+        'content-type': 'application/json',
+        'cf-access-jwt-assertion': humanJwt,
+      },
+      body: '{}',
+    }), accessEnv, CTX);
+    assert.equal(benchRes.status, 200, `POST /api/norulo/session must pass requireConfirmed without sessions row (got ${benchRes.status})`);
+
+    // 4) GET /login redirects authenticated Access SSO admin away from login (Play -> /, Creator -> /console, Admin -> /, honors ?next=, respects ?as= opt-out)
+    for (const [url, expectedLoc] of [
+      ['https://sandbox.hearthcade.com/login', '/'],
+      ['https://creator-sandbox.hearthcade.com/login', '/console'],
+      ['https://admin-sandbox.hearthcade.com/login', '/'],
+      ['https://admin-sandbox.hearthcade.com/login?next=/games', '/games'],
+    ]) {
+      const lr = await worker.fetch(new Request(url, { headers: { 'cf-access-jwt-assertion': humanJwt } }), accessEnv, CTX);
+      assert.equal(lr.status, 302, `${url} should redirect authenticated Access SSO admin`);
+      assert.equal(lr.headers.get('location'), expectedLoc, `${url} redirect target`);
+    }
+    const asOverrideRes = await worker.fetch(new Request('https://sandbox.hearthcade.com/login?as=tester', {
+      headers: { 'cf-access-jwt-assertion': humanJwt },
+    }), accessEnv, CTX);
+    assert.equal(asOverrideRes.status, 200, 'GET /login?as=... keeps login page without redirect');
+
+    // 5) CRITICAL: Verified Service Token CF Access JWT (common_name only, NO email), NO cookie -> user = null everywhere!
+    for (const origin of ['https://sandbox.hearthcade.com', 'https://creator-sandbox.hearthcade.com', 'https://admin-sandbox.hearthcade.com']) {
+      const svcMe = await worker.fetch(new Request(`${origin}/api/me`, {
+        headers: { 'cf-access-jwt-assertion': serviceJwt },
+      }), accessEnv, CTX);
+      assert.equal(svcMe.status, 200, `${origin} Service Token /api/me status`);
+      assert.equal((await svcMe.json()).user, null, `${origin} Service Token must remain unauthenticated (user: null)`);
+    }
+    const svcAdmin = await worker.fetch(new Request('https://admin-sandbox.hearthcade.com/api/admin/overview', {
+      headers: { 'cf-access-jwt-assertion': serviceJwt },
+    }), accessEnv, CTX);
+    assert.equal(svcAdmin.status, 401, 'Service Token without admin cookie must get 401 on /api/admin/overview');
+    const svcLogin = await worker.fetch(new Request('https://admin-sandbox.hearthcade.com/login', {
+      headers: { 'cf-access-jwt-assertion': serviceJwt },
+    }), accessEnv, CTX);
+    assert.equal(svcLogin.status, 200, 'Service Token GET /login serves HTML (no SSO redirect)');
+
+    // Service Token JWT carrying a non-allowlisted email claim STILL stays unauthenticated (never auto-logins non-allowlisted email)
+    const mixedMe = await worker.fetch(new Request('https://sandbox.hearthcade.com/api/me', {
+      headers: { 'cf-access-jwt-assertion': mixedBadEmailSvcJwt },
+    }), accessEnv, CTX);
+    assert.equal(mixedMe.status, 200);
+    assert.equal((await mixedMe.json()).user, null, 'non-allowlisted email paired with service token must not auto-login');
+
+    // 6) Precedence 1: Verified human CF Access JWT + explicit synthetic __Host-gcp_session cookie -> cookie user wins AND does NOT inherit Access SSO MFA!
+    const t = Date.now();
+    const synthTok = 'sbx_synth_precedence_token_0123456789';
+    env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_synth_1', 'sbx-synth@example.com', 'Synth', '', 'user', 'active', ?)").run(t);
+    env.DB.sql.prepare("INSERT INTO sessions (id, user_id, created_at, expires_at, confirmed_at, site) VALUES (?, 'u_synth_1', ?, ?, ?, 'app')").run(await sha256(synthTok), t, t + 3600_000, t);
+
+    const precRes = await worker.fetch(new Request('https://sandbox.hearthcade.com/api/me', {
+      headers: {
+        'cf-access-jwt-assertion': humanJwt,
+        cookie: `__Host-gcp_session=${synthTok}`,
+      },
+    }), accessEnv, CTX);
+    assert.equal(precRes.status, 200);
+    const precBody = await precRes.json();
+    assert.equal(precBody.user?.id, 'u_synth_1', 'explicit synthetic __Host-gcp_session cookie MUST take precedence over CF Access JWT');
+    assert.equal(precBody.user?.role, 'user');
+
+    // Confirm cookie user (with no 2FA) does NOT inherit MFA bypass from the co-present CF Access JWT!
+    const noBleedMfa = await worker.fetch(new Request('https://sandbox.hearthcade.com/api/account/step-up', {
+      method: 'PUT',
+      headers: {
+        origin: 'https://sandbox.hearthcade.com',
+        'sec-fetch-site': 'same-origin',
+        'content-type': 'application/json',
+        'cf-access-jwt-assertion': humanJwt,
+        cookie: `__Host-gcp_session=${synthTok}`,
+      },
+      body: JSON.stringify({ method: 'email' }),
+    }), accessEnv, CTX);
+    assert.equal(noBleedMfa.status, 403, 'cookie-authenticated user must NOT inherit Access SSO MFA bypass');
+    assert.equal((await noBleedMfa.json()).code, 'mfa_setup_required');
+
+    // 7) Spoofed cf-access-authenticated-user-email without valid RS256 JWT -> rejected 403 at gate (and user: null even with control token)
+    const spoofGate = await worker.fetch(new Request('https://admin-sandbox.hearthcade.com/api/me', {
+      headers: { 'cf-access-authenticated-user-email': 'sanchai20@163.com' },
+    }), accessEnv, CTX);
+    assert.equal(spoofGate.status, 403, 'spoofed cf-access-authenticated-user-email without valid RS256 JWT must be rejected 403');
+    assert.equal((await spoofGate.json()).code, 'sandbox_admin_only');
+
+    const spoofWithCtrl = await worker.fetch(new Request('https://sandbox.hearthcade.com/api/me', {
+      headers: {
+        'x-sandbox-control-token': SBX_CONTROL_TOKEN,
+        'cf-access-authenticated-user-email': 'sanchai20@163.com',
+      },
+    }), accessEnv, CTX);
+    assert.equal(spoofWithCtrl.status, 200);
+    assert.equal((await spoofWithCtrl.json()).user, null, 'spoofed email header without valid RS256 JWT must NEVER sign in');
+
+    // 8) /__sandbox/state & sandbox:reset exclude u_sbx_access_% so manual admin visits do not break automated zero-residue checks
+    const auth = { authorization: `Bearer ${SBX_CONTROL_TOKEN}` };
+    const preReset = await (await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/state', { headers: auth }), accessEnv, CTX)).json();
+    assert.equal(preReset.users, 1, 'only synthetic user u_synth_1 counted, not u_sbx_access_*');
+    const resetOut = await (await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/state', { method: 'DELETE', headers: auth }), accessEnv, CTX)).json();
+    assert.equal(resetOut.deleted_users, 1, 'default sandbox:reset purges synthetic user only');
+    const postReset = await (await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/state', { headers: auth }), accessEnv, CTX)).json();
+    assert.equal(postReset.users, 0, 'post-reset synthetic residue is 0 while u_sbx_access_* stays intact');
+    assert.equal(env.DB.sql.prepare('SELECT COUNT(*) AS n FROM users WHERE id = ?').get(expectedId).n, 1, 'u_sbx_access_* preserved across default sandbox:reset');
+  } finally {
+    globalThis.fetch = origFetch;
+    crypto.subtle.verify = origVerify;
+  }
+});
