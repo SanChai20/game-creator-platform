@@ -1109,7 +1109,7 @@ function MoneySellers({ stamp }: { stamp: number }) {
           <h2>{t('Selling accounts', '收款商户账户')}</h2>
           <Help label={t('About selling accounts', '关于收款商户账户')} text={t('Every sale is paid to the creator\'s own Stripe account, and our commission comes out of it at that moment. Stripe checks who they are, pays them out and issues their tax forms. An account that does not take payments sells nothing here until the creator completes it. A creator who reports a change they did not make locks the way into their account; unlock it once you know it is them.', '每笔销售直接付到创作者自己的 Stripe 账户，平台抽成在付款时扣除。身份核验、打款和税表都由 Stripe 负责。账户不能收款时，创作者补全资料前无法销售。创作者报告了非本人的修改后，进入该账户的入口会被锁定；确认是本人后再解锁。')} />
           <span className="hc-spacer" />
-          <a className="hc-link hc-small" href={isStripeTestMode(data?.stripe_mode) ? 'https://dashboard.stripe.com/test/connect/accounts' : 'https://dashboard.stripe.com/connect/accounts'} target="_blank" rel="noreferrer">{t('Open them in Stripe', '在 Stripe 中查看')}</a>
+          <a className="hc-link hc-small" href={data?.stripe_dashboard_connect_url || (isStripeTestMode(data?.stripe_mode) ? 'https://dashboard.stripe.com/test/connect/accounts' : 'https://dashboard.stripe.com/connect/accounts')} target="_blank" rel="noreferrer">{t('Open them in Stripe', '在 Stripe 中查看')}</a>
         </header>
         <div style={{ maxWidth: 420 }}><SearchInput placeholder={SELLERS_SEARCH()} value={q} onChange={(e) => setQ(e.target.value)} /></div>
         {error && !data ? <Fail error={error} retry={reload} /> : loading && !data ? <TableSk h={HEADS.sellers} rows={5} /> : !sellers.length ? (

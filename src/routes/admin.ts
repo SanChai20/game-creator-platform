@@ -626,12 +626,25 @@ admin.get('/money', async (c) => {
 
 // Creators' selling accounts (src/sellers.ts): who has one and whether it takes payments, what they sold and HearthCade's
 // part of it. Stripe holds and pays out the money, so nothing here moves any. Refresh reads one account back from Stripe;
+export function stripeDashboardConnectUrl(env: Pick<Env, 'STRIPE_SECRET_KEY' | 'STRIPE_DASHBOARD_ACCOUNT_ID'>): string {
+  if (keyMode(env) === 'live') return 'https://dashboard.stripe.com/connect/accounts';
+  const acct = String(env.STRIPE_DASHBOARD_ACCOUNT_ID || '').trim();
+  if (/^acct_[A-Za-z0-9]+$/.test(acct)) return `https://dashboard.stripe.com/${acct}/test/connect/accounts`;
+  return 'https://dashboard.stripe.com/test/connect/accounts';
+}
+
 // unlock lets a creator into their selling account again after they said a change to their account was not them
 // (src/safety.ts).
 admin.get('/sellers', async (c) => {
   const pg = parsePage((k) => c.req.query(k), 20, 100);
   const [{ sellers, total }, failed] = await Promise.all([sellerList(c.env, { q: c.req.query('q'), limit: pg.limit, offset: pg.offset }), failedRefunds(c.env)]);
-  return c.json({ sellers, failed_refunds: failed, ...pageMeta(total, pg.page, pg.per_page) });
+  return c.json({
+    sellers,
+    failed_refunds: failed,
+    stripe_mode: keyMode(c.env),
+    stripe_dashboard_connect_url: stripeDashboardConnectUrl(c.env),
+    ...pageMeta(total, pg.page, pg.per_page),
+  });
 });
 admin.post('/sellers/:user/refresh', async (c) => {
   const u = await c.env.DB.prepare('SELECT stripe_account FROM users WHERE id = ?').bind(c.req.param('user')).first<{ stripe_account: string | null }>();

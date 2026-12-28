@@ -73,6 +73,7 @@
     "GAME_ZONE_ID": "696f63e1c098bfd778b39bf941ae69c4",
     "GAMES_BUCKET": "gcp-sandbox-games",
     "STRIPE_API_BASE": "https://api.stripe.com",
+    "STRIPE_DASHBOARD_ACCOUNT_ID": "acct_1UljjyFQN3vs6qOu",
     "AI_GATEWAY_ID": "hearthcade-sandbox",
     "CF_ACCESS_TEAM_DOMAIN": "proud-meadow-e01c.cloudflareaccess.com",
     "CF_ACCESS_AUD": "5678f662f54b8836c33bb3276afa2bb511a3318bddd07f3c6a20168e8d770f47",

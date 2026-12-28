@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import { ACCT, SITES, mountApi, postEvent, userRow, withStripe, world } from './helpers/connect.mjs';
 
 const { claimMark, releaseMark } = await import('../src/auth.ts');
+const { stripeDashboardConnectUrl } = await import('../src/routes/admin.ts');
 const { formatSaleBreakdown, orderStatusKey } = await import('../src/contracts/commerce.ts');
 const { recordPurchase } = await import('../src/earnings.ts');
 const { issueHandoff } = await import('../src/handoff.ts');
@@ -643,4 +644,25 @@ test('[P2-7] paid creator license marks orders.status = paid with paid_at and bu
     },
   );
   assert.notEqual(env.DB.sql.prepare("SELECT status FROM orders WHERE id = 'ord_dup_lic'").get().status, 'paid');
+});
+
+// ---- [P2-6] Admin Stripe Dashboard deep-link (Stripe Sandbox account support) ------------------------------------------
+
+test('[P2-6] stripeDashboardConnectUrl scopes to Stripe Sandbox account in test mode and never leaks to live mode', () => {
+  assert.equal(
+    stripeDashboardConnectUrl({ STRIPE_SECRET_KEY: 'sk_test_123', STRIPE_DASHBOARD_ACCOUNT_ID: 'acct_1UljjyFQN3vs6qOu' }),
+    'https://dashboard.stripe.com/acct_1UljjyFQN3vs6qOu/test/connect/accounts',
+  );
+  assert.equal(
+    stripeDashboardConnectUrl({ STRIPE_SECRET_KEY: 'sk_test_123' }),
+    'https://dashboard.stripe.com/test/connect/accounts',
+  );
+  assert.equal(
+    stripeDashboardConnectUrl({ STRIPE_SECRET_KEY: 'sk_test_123', STRIPE_DASHBOARD_ACCOUNT_ID: 'acct_bad/../../evil' }),
+    'https://dashboard.stripe.com/test/connect/accounts',
+  );
+  assert.equal(
+    stripeDashboardConnectUrl({ STRIPE_SECRET_KEY: 'sk_live_123', STRIPE_DASHBOARD_ACCOUNT_ID: 'acct_1UljjyFQN3vs6qOu' }),
+    'https://dashboard.stripe.com/connect/accounts',
+  );
 });

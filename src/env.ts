@@ -37,6 +37,7 @@ export interface Env {
   GAME_ZONE_ID?: string;            // zone of GAME_HOST, for per-script routes while games are still standard Workers
   GAMES_BUCKET: string;
   STRIPE_API_BASE: string;
+  STRIPE_DASHBOARD_ACCOUNT_ID?: string; // optional Stripe Sandbox account id (acct_...) for Admin Dashboard links in test mode
   SESSION_SECRET: string;
   NORULO_API_KEY?: string;            // secret: the workbench bench's server key (src/norulo.ts)
   NORULO_TOKEN_SIGNING_KEY?: string;  // secret: verifies Norulo's token-exchange assertions for /mcp (src/norulo.ts)
