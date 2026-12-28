@@ -1182,7 +1182,8 @@ function App() {
   const refresh = useCallback(async () => {
     const early = firstSession; firstSession = null;
     const [cfg, me, arrivedAs] = await (early || loadSession());
-    setHandoff(!me.user && arrivedAs && !handoffAnswered ? arrivedAs : null);
+    const canShowHandoff = !!arrivedAs && !handoffAnswered && (!me.user || me.user.email.toLowerCase() !== arrivedAs.email.toLowerCase());
+    setHandoff(canShowHandoff ? arrivedAs : null);
     setRuntimeSites(cfg.site, cfg.sites);
     setTrialRules(cfg.settings);
     // set before the state, so a navigation right after sign-in or sign-out already sees the new session
@@ -1254,7 +1255,7 @@ function App() {
   return (
     <AppCtx.Provider value={{ ...state, refresh, toast }}>
       {wrapWithShell(routes, state.user, brand, logout)}
-      {handoff && !state.user && <HandoffPrompt account={handoff} onDone={(signedIn) => { handoffAnswered = true; setHandoff(null); if (signedIn) { announceAuth(); void refresh(); } }} />}
+      {handoff && (!state.user || state.user.email.toLowerCase() !== handoff.email.toLowerCase()) && <HandoffPrompt account={handoff} onDone={(signedIn) => { handoffAnswered = true; setHandoff(null); if (signedIn) { announceAuth(); void refresh(); } }} />}
       {site === 'play' && <GuestProgressPrompt user={state.user} toast={toast} />}
       {state.user && <ConfirmHost />}
       <AskHost />
