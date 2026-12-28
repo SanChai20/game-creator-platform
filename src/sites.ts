@@ -104,12 +104,26 @@ export function mapPathForSite(pathname: string, target: Site): string {
   return pathname;
 }
 
+const hostOf = (origin: string): string => {
+  try { return new URL(origin).hostname.toLowerCase(); } catch { return ''; }
+};
+
 export function siteRedirectUrl(url: URL, origins: SiteOrigins): string | null {
   const cur = siteOfUrl(url, origins);
   if (cur === 'other') {
-    const t = siteOfPath(url.pathname);
-    // Do not disclose admin origin when probing other hosts (e.g. www.hearthcade.com/admin).
-    const target: Site = t === 'shared' || t === 'admin' ? 'play' : t;
+    const h = url.hostname.toLowerCase();
+    const hostSite: Site | undefined =
+      h === hostOf(origins.creator) ? 'creator'
+      : h === hostOf(origins.admin) ? 'admin'
+      : h === hostOf(origins.play) ? 'play'
+      : undefined;
+    const t = siteOfPath(url.pathname, hostSite);
+    // Do not disclose admin origin when probing other hosts (e.g. www.hearthcade.com/admin or http://creator.*/admin).
+    const target: Site = t === 'shared'
+      ? (hostSite || 'play')
+      : t === 'admin'
+        ? (hostSite === 'admin' ? 'admin' : 'play')
+        : t;
     return origins[target] + mapPathForSite(url.pathname, target) + url.search;
   }
   if (!origins.split) return null;

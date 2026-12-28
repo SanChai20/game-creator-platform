@@ -3,7 +3,7 @@
 // big pill/12px actions, fixed segmented icon alignment, responsive non-overflowing code inputs, and ⌘K / `/` palette.
 import { useCallback, useEffect, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type KeyboardEvent as ReactKeyboardEvent, type ButtonHTMLAttributes, type CSSProperties, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
 import { createPortal } from 'react-dom';
-import { Link, api, coverProps, navigate, num, t, type GameCard } from '../lib';
+import { Link, api, coverProps, isPrivateHref, mergeRel, navigate, num, t, type GameCard } from '../lib';
 import { CountUp } from './count';
 import { Icon, type IconKind } from './icons';
 import { keyStyle } from './keycolor';
@@ -56,7 +56,11 @@ const btnClass = ({ variant = 'secondary', size = 'md', block, iconOnly, loading
 export function Button({ variant, size, block, iconOnly, loading, icon, className, children, to, href, target, style, ...rest }: ButtonOwn & ButtonHTMLAttributes<HTMLButtonElement> & { to?: string; href?: string; target?: string }) {
   const cls = btnClass({ variant, size, block, iconOnly, loading, className }), inner = <>{icon}{children}</>;
   if (to) return <Link to={to} className={cls} style={style} onClick={rest.onClick as (() => void) | undefined}>{inner}</Link>;
-  if (href) return <a href={href} className={cls} style={style} target={target} rel={target ? 'noreferrer' : undefined}>{inner}</a>;
+  if (href) {
+    let rel = target ? 'noreferrer' : undefined;
+    if (isPrivateHref(href)) rel = mergeRel(rel, 'nofollow');
+    return <a href={href} className={cls} style={style} target={target} rel={rel}>{inner}</a>;
+  }
   return <button className={cls} style={style} aria-busy={loading || undefined} {...rest}>{inner}</button>;
 }
 

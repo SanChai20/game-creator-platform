@@ -274,6 +274,39 @@ describe('multi-subdomain routing (src/sites.ts)', () => {
       siteRedirectUrl(new URL('https://hearthcade.com/creator/alice'), prodOrigins),
       null,
     );
+    // HTTP requests on known subdomains preserve their host instead of misrouting to Play root
+    assert.equal(
+      siteRedirectUrl(new URL('http://hearthcade.com/'), prodOrigins),
+      'https://hearthcade.com/',
+    );
+    assert.equal(
+      siteRedirectUrl(new URL('http://creator.hearthcade.com/'), prodOrigins),
+      'https://creator.hearthcade.com/',
+    );
+    assert.equal(
+      siteRedirectUrl(new URL('http://creator.hearthcade.com/login?next=/console'), prodOrigins),
+      'https://creator.hearthcade.com/login?next=/console',
+    );
+    assert.equal(
+      siteRedirectUrl(new URL('http://creator.hearthcade.com/docs'), prodOrigins),
+      'https://creator.hearthcade.com/docs',
+    );
+    assert.equal(
+      siteRedirectUrl(new URL('http://creator.hearthcade.com/legal/terms'), prodOrigins),
+      'https://hearthcade.com/legal/terms',
+    );
+    assert.equal(
+      siteRedirectUrl(new URL('http://creator.hearthcade.com/admin'), prodOrigins),
+      'https://hearthcade.com/admin',
+    );
+    assert.equal(
+      siteRedirectUrl(new URL('http://admin.hearthcade.com/'), prodOrigins),
+      'https://admin.hearthcade.com/',
+    );
+    assert.equal(
+      siteRedirectUrl(new URL('http://admin.hearthcade.com/login'), prodOrigins),
+      'https://admin.hearthcade.com/login',
+    );
   });
 });
 
@@ -423,6 +456,7 @@ describe('creator & admin SEO helpers (src/seo.ts)', () => {
       meta,
     );
     assert.match(html, /<link rel="canonical" href="https:\/\/creator\.hearthcade\.com\/docs">/);
+    assert.match(html, /<link rel="alternate" type="text\/plain" title="Summary for language models" href="https:\/\/hearthcade\.com\/llms\.txt">/);
 
     for (const p of ['/', '/create']) {
       const lm = creatorHomePage('https://creator.hearthcade.com', 'HearthCade', p);
@@ -433,7 +467,8 @@ describe('creator & admin SEO helpers (src/seo.ts)', () => {
         'https://creator.hearthcade.com',
         lm,
       );
-      assert.match(lhtml, new RegExp(`<link rel="canonical" href="https://creator\\.hearthcade\\.com${p}">`));
+      assert.match(lhtml, /<link rel="canonical" href="https:\/\/creator\.hearthcade\.com\/">/);
+      assert.match(lhtml, /<link rel="alternate" type="text\/plain" title="Summary for language models" href="https:\/\/hearthcade\.com\/llms\.txt">/);
     }
   });
 });

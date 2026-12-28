@@ -11,6 +11,7 @@ import { currentSite, resolveAppTarget, sharedCookieAttr, siteOrigins, type Runt
 import { CoverMotion } from './cover-motion';
 import { dataStateOnError, isDataStale } from './ux-helpers';
 import { CURRENCY, DEFAULT_TRIAL_MAX_MINUTES, effectiveTrialMinutes, isSaleActive, type SaleInfo } from '../../src/contracts/commerce.ts';
+import { isPrivatePath } from '../../src/seo';
 // Components that used to live here; kept as re-exports so existing imports keep working. New code imports from './ui'.
 export { Bars, Code, Modal, Spinner, StatusBadge } from './ui/components';
 
@@ -257,16 +258,40 @@ export function useIsolation(isolated: boolean | undefined) {
 }
 export const useLocation = () => useSyncExternalStore((f) => { navSubs.add(f); return () => navSubs.delete(f); }, () => location.pathname + location.search);
 export const query = () => new URLSearchParams(location.search);
+/** True when `href` points to a private/disallowed HearthCade route (used to add `rel="nofollow"` for crawlers). */
+export function isPrivateHref(href: string): boolean {
+  if (!href) return false;
+  if (href.startsWith('/')) return isPrivatePath(href);
+  if (/^https?:\/\//i.test(href)) {
+    try {
+      const u = new URL(href);
+      const s = siteOrigins();
+      const own = u.origin === s.play || u.origin === s.creator || (!!s.admin && u.origin === s.admin)
+        || (typeof location !== 'undefined' && u.origin === location.origin);
+      return own && isPrivatePath(u.pathname);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function mergeRel(rel: string | undefined, token: string): string {
+  if (!rel) return token;
+  return new RegExp(`(?:^|\\s)${token}(?:\\s|$)`, 'i').test(rel) ? rel : `${rel} ${token}`;
+}
+
 type LinkProps = { to: string; className?: string; children: ReactNode; onClick?: () => void; title?: string; scroll?: boolean; ref?: Ref<HTMLAnchorElement> } & Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'href' | 'onClick' | 'className' | 'title' | 'children'>;
 /** An in-app link (automatically uses a full navigation when `to` belongs to another HearthCade subdomain). */
-export function Link({ to, className, children, onClick, title, scroll, ref, ...rest }: LinkProps) {
+export function Link({ to, className, children, onClick, title, scroll, ref, rel, ...rest }: LinkProps) {
   const target = resolveAppTarget(to), { external } = target, href = external ? target.href : gated(target.href);
   const go = (e: MouseEvent) => {
     if (external) { onClick?.(); return; }
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
     e.preventDefault(); onClick?.(); navigate(href); if (scroll) window.scrollTo(0, 0);
   };
-  return <a ref={ref} href={href} className={className} onClick={go} title={title} {...rest}>{children}</a>;
+  const finalRel = isPrivateHref(href) ? mergeRel(rel, 'nofollow') : rel;
+  return <a ref={ref} href={href} className={className} onClick={go} title={title} rel={finalRel} {...rest}>{children}</a>;
 }
 
 // ---- session ----------------------------------------------------------------------------------

@@ -293,7 +293,10 @@ app.get('/:kind{sdk|kits|vendor|guides|templates}/*', async (c) => {
   h.set('cache-control', path.startsWith('/vendor/') ? 'public, max-age=31536000, immutable' : 'public, max-age=300');
   if (path.startsWith('/guides/') && path.endsWith('.md') && r.status === 200) { // readable in a browser tab, with the placeholders filled in
     h.set('content-type', 'text/plain; charset=utf-8'); h.delete('content-length'); h.delete('etag');
-    return new Response((await r.text()).replaceAll('{{ORIGIN}}', new URL(c.req.url).origin).replaceAll('{{THREE}}', THREE_VERSION).replaceAll('{{TARGET}}', String((await getSettings(c.env)).craft_target)), { headers: h });
+    if (c.get('site') !== 'admin' && (typeof __HC_STAGE__ === 'undefined' || __HC_STAGE__ !== 'sandbox')) {
+      h.set('link', `<${c.get('origin')}${path}>; rel="canonical"`);
+    }
+    return new Response((await r.text()).replaceAll('{{ORIGIN}}', c.get('origin')).replaceAll('{{THREE}}', THREE_VERSION).replaceAll('{{TARGET}}', String((await getSettings(c.env)).craft_target)), { headers: h });
   }
   return new Response(r.body, { status: r.status, headers: h });
 });
@@ -750,7 +753,6 @@ app.get('/sitemap.xml', async (c) => {
         if (site === 'creator') {
           controller.enqueue(enc.encode(formatBatch([
             { path: '/', changefreq: 'weekly', priority: 1 },
-            { path: '/create', changefreq: 'weekly', priority: 0.9 },
             { path: '/creator-store', changefreq: 'daily', priority: 0.9 },
             { path: '/docs', changefreq: 'weekly', priority: 0.9 },
             ...GUIDES.map(([f]) => ({ path: `/docs/guide/${encodeURIComponent(f.replace(/\.md$/, ''))}`, changefreq: 'monthly' as const, priority: 0.6 })),
@@ -784,7 +786,6 @@ app.get('/sitemap.xml', async (c) => {
               ...GUIDES.map(([f]) => ({ path: `/docs/guide/${encodeURIComponent(f.replace(/\.md$/, ''))}`, changefreq: 'monthly' as const, priority: 0.5 })),
               { path: '/docs/guide/github-action', changefreq: 'monthly' as const, priority: 0.5 },
             ]),
-            ...[...GENRES, ...TAGS].map((tag) => ({ path: `/c/${encodeURIComponent(tag)}`, changefreq: 'weekly' as const, priority: 0.5 })),
             ...GUIDES.map(([f]) => ({ path: `/guides/${f}`, changefreq: 'monthly' as const, priority: 0.6 })),
             { path: '/llms.txt', priority: 0.6 },
             { path: '/llms-full.txt', priority: 0.4 },
@@ -795,13 +796,15 @@ app.get('/sitemap.xml', async (c) => {
               priority: 0.2,
             })),
           ])));
+          const activeTags = new Set<string>();
           for (let offset = 0; offset < 20_000; offset += 1000) {
-            const batch = await c.env.DB.prepare("SELECT slug, updated_at, published_at, open_implementation FROM projects WHERE status = 'live' AND hidden_at IS NULL ORDER BY plays DESC, id ASC LIMIT 1000 OFFSET ?")
+            const batch = await c.env.DB.prepare("SELECT slug, tags, updated_at, published_at, open_implementation FROM projects WHERE status = 'live' AND hidden_at IS NULL ORDER BY plays DESC, id ASC LIMIT 1000 OFFSET ?")
               .bind(offset)
-              .all<{ slug: string; updated_at: number | null; published_at: number | null; open_implementation: number }>();
+              .all<{ slug: string; tags: string | null; updated_at: number | null; published_at: number | null; open_implementation: number }>();
             if (!batch.results.length) break;
             const entries: SitemapEntry[] = [];
             for (const g of batch.results) {
+              for (const tag of normalizeStoredTags(parseJson<string[]>(g.tags, []))) activeTags.add(tag);
               entries.push({ path: `/g/${encodeURIComponent(g.slug)}`, lastmod: g.updated_at || g.published_at, changefreq: 'weekly', priority: 0.8 });
               if (!sites.split && g.open_implementation) {
                 entries.push({ path: `/creator-store/${encodeURIComponent(g.slug)}`, lastmod: g.updated_at, changefreq: 'weekly', priority: 0.5 });
@@ -810,6 +813,10 @@ app.get('/sitemap.xml', async (c) => {
             controller.enqueue(enc.encode(formatBatch(entries)));
             if (batch.results.length < 1000) break;
           }
+          const populatedCategories = [...GENRES, ...TAGS]
+            .filter((tag) => activeTags.has(tag))
+            .map((tag) => ({ path: `/c/${encodeURIComponent(tag)}`, changefreq: 'weekly' as const, priority: 0.5 }));
+          if (populatedCategories.length) controller.enqueue(enc.encode(formatBatch(populatedCategories)));
           for (let offset = 0; offset < 20_000; offset += 1000) {
             const creators = await c.env.DB.prepare("SELECT DISTINCT owner_id AS id FROM projects WHERE status = 'live' AND hidden_at IS NULL ORDER BY owner_id ASC LIMIT 1000 OFFSET ?")
               .bind(offset)
@@ -895,14 +902,18 @@ async function llmsBody(c: { env: Env; get: { (k: 'origin'): string; (k: 'sites'
   return llmsTxt({ brand: s.brand_name || 'HearthCade', origin: sites.play, creatorOrigin: sites.creator, games: stats?.games || 0, creators: stats?.creators || 0, licenseTermCents: s.license_term_cents, licenseTermDays: s.license_term_days, licenseLifetimeCents: s.license_lifetime_cents, feePercent: s.platform_fee_percent, feeOpenPercent: s.platform_fee_open_percent },
     games.filter((g) => !((g.age || 0) >= 18)).slice(0, 100).map((g) => ({ slug: g.slug, title: g.title, tagline: g.tagline, genre: genreOf(g.tags), price_cents: g.price_cents, author: g.author, plays: g.plays })));
 }
-app.get('/llms.txt', async (c) => c.text(await llmsBody(c), 200, PUBLIC_TXT));
+const publicTxtHeaders = (c: Context<App>, canonicalPath: string) =>
+  c.get('site') !== 'admin' && (typeof __HC_STAGE__ === 'undefined' || __HC_STAGE__ !== 'sandbox')
+    ? { ...PUBLIC_TXT, link: `<${c.get('origin')}${canonicalPath}>; rel="canonical"` }
+    : PUBLIC_TXT;
+app.get('/llms.txt', async (c) => c.text(await llmsBody(c), 200, publicTxtHeaders(c, '/llms.txt')));
 app.get('/llms-full.txt', async (c) => {
   const parts = [await llmsBody(c)];
   for (const [f] of GUIDES) {
     const r = await c.env.ASSETS.fetch(new Request(`${new URL(c.req.url).origin}/guides/${f}`));
     if (r.ok && !(r.headers.get('content-type') || '').includes('text/html')) parts.push(`\n\n---\n\n<!-- ${c.get('origin')}/guides/${f} -->\n\n` + (await r.text()).replaceAll('{{ORIGIN}}', c.get('origin')).replaceAll('{{THREE}}', THREE_VERSION).replaceAll('{{TARGET}}', String((await getSettings(c.env)).craft_target)));
   }
-  return c.text(parts.join(''), 200, PUBLIC_TXT);
+  return c.text(parts.join(''), 200, publicTxtHeaders(c, '/llms-full.txt'));
 });
 
 /** A live game as a link card, an embed and oEmbed show it (src/share.ts), with the players in it right now. Embeds
@@ -1111,8 +1122,17 @@ const DYNAMIC_ENTITY_PATH = /^\/(?:g|creator|c|jams|collections|bundles|creator-
 app.all('*', async (c) => {
   const served = await c.env.ASSETS.fetch(c.req.raw);
   const method = c.req.method;
+  const rawPath = new URL(c.req.url).pathname;
+  if ((method === 'GET' || method === 'HEAD') && served.status === 200 && rawPath.startsWith('/cli/') && !(served.headers.get('content-type') || '').includes('text/html')) {
+    if (c.get('site') !== 'admin' && (typeof __HC_STAGE__ === 'undefined' || __HC_STAGE__ !== 'sandbox')) {
+      const h = new Headers(served.headers);
+      h.set('link', `<${c.get('origin')}${rawPath}>; rel="canonical"`);
+      return new Response(method === 'HEAD' ? null : served.body, { status: served.status, headers: h });
+    }
+    return served;
+  }
   if ((method !== 'GET' && method !== 'HEAD') || served.status !== 200 || !(served.headers.get('content-type') || '').includes('text/html')) return served;
-  const path = new URL(c.req.url).pathname.replace(/\/+$/, '') || '/';
+  const path = rawPath.replace(/\/+$/, '') || '/';
   const siteKind = c.get('site'), sites = c.get('sites'), metaOrigin = siteKind === 'creator' ? sites.creator : siteKind === 'admin' ? sites.admin : sites.play;
   if (siteKind === 'admin' && (path === '/signup' || path === '/verify')) return c.redirect('/login', 302);
   const [meta, isolated] = await Promise.all([
@@ -1147,7 +1167,7 @@ app.all('*', async (c) => {
   if (meta.noindex) h.set('x-robots-tag', 'noindex, nofollow');
   // A page without a picture of its own shares the site's logo card (scripts/splash.mjs).
   const shared = meta.image ? meta : { ...meta, image: `${metaOrigin}/icons/og-${siteKind === 'creator' ? 'creator' : 'play'}.png` };
-  return new Response(method === 'HEAD' ? null : injectMeta(withSiteAssets(await res.text()), metaOrigin, shared), { status: 200, headers: h });
+  return new Response(method === 'HEAD' ? null : injectMeta(withSiteAssets(await res.text()), metaOrigin, shared, { playOrigin: sites.play }), { status: 200, headers: h });
 });
 
 // ----- wiring ----------------------------------------------------------------------------------

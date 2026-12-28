@@ -41,8 +41,8 @@ export function canAsk(s: S, p: P, last: ShelfRequest | null, t = now()): { ok: 
 }
 
 /** What the console shows: the latest request (with the admin's answer) and whether the creator can ask now. */
-export async function shelfRequestView(env: Env, s: S, p: P) {
-  const last = await latestShelfRequest(env, p.id), can = canAsk(s, p, last);
+export async function shelfRequestView(env: Env, s: S, p: P, t = now()) {
+  const last = await latestShelfRequest(env, p.id), can = canAsk(s, p, last, t);
   return {
     last: last ? { status: last.status, note: last.note, answer: last.answer, created_at: last.created_at, decided_at: last.decided_at } : null,
     can_ask: can.ok, ...(can.ok ? {} : { why: can.why, ...(can.from ? { from: can.from } : {}) }),
