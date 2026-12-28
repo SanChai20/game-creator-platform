@@ -9,6 +9,7 @@
 // always find it, unless Stripe says it is closed.
 import { AppError, bad, type Env, type User } from './env';
 import { rateLimit } from './auth';
+import { keptFeeSql, keptGrossSql } from './earnings';
 import { sellerCountries, sellerCountryOpen } from './regions';
 import { sellerAccountConfiguration } from './seller-countries.js';
 import { getSettings, type Settings } from './settings';
@@ -54,16 +55,36 @@ export interface SellerView {
   countries: string[]; suggested_country: string | null;
 }
 
+const CHECKOUT_IN_FLIGHT_MS = 24 * 3600_000;
+const resetSeqKey = (userId: string) => `_seller_reset_seq:${userId}`;
+
+async function getResetSeq(env: Env, userId: string): Promise<number> {
+  const r = await env.DB.prepare('SELECT value FROM settings WHERE key = ?').bind(resetSeqKey(userId)).first<{ value: string }>();
+  const n = Number(r?.value);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+function bumpResetSeqStmt(env: Env, userId: string) {
+  return env.DB.prepare(
+    `INSERT INTO settings (key, value, updated_at) VALUES (?1, '1', ?2)
+     ON CONFLICT(key) DO UPDATE SET value = CAST(COALESCE(CAST(value AS INTEGER), 0) + 1 AS TEXT), updated_at = ?2`,
+  ).bind(resetSeqKey(userId), now());
+}
+
 export async function sellerView(env: Env, s: Pick<Settings, 'seller_countries'>, userId: string): Promise<SellerView> {
+  const cutoff = now() - CHECKOUT_IN_FLIGHT_MS;
   const r = await env.DB.prepare(`SELECT u.stripe_account, u.stripe_country, u.stripe_charges_enabled, u.stripe_requirements_due, u.seller_agreement_version, u.seller_agreement_at, u.selling_locked_at,
       (SELECT d.country FROM license_declarations d WHERE d.user_id = u.id ORDER BY d.created_at DESC LIMIT 1) AS declared,
-      (EXISTS (SELECT 1 FROM purchases p WHERE p.stripe_account = u.stripe_account) OR EXISTS (SELECT 1 FROM skill_purchases k WHERE k.stripe_account = u.stripe_account)) AS sold
-    FROM users u WHERE u.id = ?`).bind(userId)
-    .first<{ stripe_account: string | null; stripe_country: string | null; stripe_charges_enabled: number; stripe_requirements_due: number; seller_agreement_version: string | null; seller_agreement_at: number | null; selling_locked_at: number | null; declared: string | null; sold: number }>();
+      (EXISTS (SELECT 1 FROM purchases p WHERE p.stripe_account = u.stripe_account)
+        OR EXISTS (SELECT 1 FROM skill_purchases k WHERE k.stripe_account = u.stripe_account)
+        OR EXISTS (SELECT 1 FROM orders o WHERE o.status = 'open' AND (o.stripe_account = u.stripe_account OR (o.stripe_account IS NULL AND o.owner_id = u.id)))
+        OR EXISTS (SELECT 1 FROM checkout_sessions cs WHERE cs.stripe_account = u.stripe_account AND cs.created_at > ?2 AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.id = cs.order_id AND o.status IN ('expired', 'failed', 'blocked', 'blocked_seller', 'blocked_refunded')))) AS in_use
+    FROM users u WHERE u.id = ?1`).bind(userId, cutoff)
+    .first<{ stripe_account: string | null; stripe_country: string | null; stripe_charges_enabled: number; stripe_requirements_due: number; seller_agreement_version: string | null; seller_agreement_at: number | null; selling_locked_at: number | null; declared: string | null; in_use: number }>();
   const countries = sellerCountries(s.seller_countries), declared = String(r?.declared || '').toUpperCase();
   return {
     has_account: !!r?.stripe_account, ready: !!r?.stripe_account && !!r.stripe_charges_enabled, requirements_due: !!r?.stripe_account && !!r.stripe_requirements_due,
-    country: r?.stripe_country || null, locked: r?.selling_locked_at != null, can_reset: !!r?.stripe_account && !r.sold,
+    country: r?.stripe_country || null, locked: r?.selling_locked_at != null, can_reset: !!r?.stripe_account && !r.in_use,
     agreement: { version: SELLER_AGREEMENT_VERSION, accepted: r?.seller_agreement_version === SELLER_AGREEMENT_VERSION, accepted_at: r?.seller_agreement_at ?? null },
     countries, suggested_country: countries.includes(declared) ? declared : null,
   };
@@ -107,8 +128,11 @@ export async function openSeller(env: Env, u: User, input: { country?: unknown; 
       configuration: sellerAccountConfiguration(),
       metadata: { user_id: u.id },
     };
-    // The same request on the same day opens one account, however often it is sent (a double click, a lost answer).
-    const key = `seller:${u.id}:${(await sha256(JSON.stringify(body))).slice(0, 24)}:${Math.floor(now() / 86400000)}`;
+    // The same request on the same day opens one account, however often it is sent (a double click, a lost answer),
+    // while resetting increments a durable per-user sequence so re-opening the same country on the same UTC day gets a
+    // fresh key instead of replaying a closed or abandoned account.
+    const resetSeq = await getResetSeq(env, u.id);
+    const key = `seller:${u.id}:${(await sha256(JSON.stringify(body))).slice(0, 24)}:${Math.floor(now() / 86400000)}${resetSeq > 0 ? `:r${resetSeq}` : ''}`;
     const made = await stripeV2<{ id: string }>(env, 'POST', '/core/accounts', body, key);
     if (!isAccountId(made?.id)) throw new AppError(502, 'The payment service could not complete this request. Try again.', 'stripe_error');
     // Only the first account sticks: two clicks at once cannot leave the creator pointing at an account they did not set up.
@@ -153,10 +177,25 @@ export async function resetSeller(env: Env, u: User): Promise<void> {
   await rateLimit(env, 'sellerreset:' + u.id, 5, 86400);
   if (!u.stripe_account) throw new AppError(409, 'Set up your selling account first: buyers pay you there.', 'seller_setup_required');
   await requireSafe(env, u.id);
+  const cutoff = now() - CHECKOUT_IN_FLIGHT_MS;
   const drop = (gone: boolean) => env.DB.prepare(`UPDATE users SET stripe_account = NULL, stripe_country = NULL, stripe_charges_enabled = 0, stripe_requirements_due = 0 WHERE id = ?1 AND stripe_account = ?2
-      ${gone ? '' : 'AND NOT EXISTS (SELECT 1 FROM purchases WHERE stripe_account = ?2) AND NOT EXISTS (SELECT 1 FROM skill_purchases WHERE stripe_account = ?2)'}`).bind(u.id, u.stripe_account).run();
-  if ((await drop(false)).meta.changes) return;
-  if (await accountGone(env, u.stripe_account) && (await drop(true)).meta.changes) return;
+      ${gone ? '' : `AND NOT EXISTS (SELECT 1 FROM purchases WHERE stripe_account = ?2)
+      AND NOT EXISTS (SELECT 1 FROM skill_purchases WHERE stripe_account = ?2)
+      AND NOT EXISTS (SELECT 1 FROM orders WHERE status = 'open' AND (stripe_account = ?2 OR (stripe_account IS NULL AND owner_id = ?1)))
+      AND NOT EXISTS (SELECT 1 FROM checkout_sessions cs WHERE cs.stripe_account = ?2 AND cs.created_at > ?3 AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.id = cs.order_id AND o.status IN ('expired', 'failed', 'blocked', 'blocked_seller', 'blocked_refunded')))`}`)
+    .bind(...(gone ? [u.id, u.stripe_account] : [u.id, u.stripe_account, cutoff])).run();
+  if ((await drop(false)).meta.changes) {
+    await bumpResetSeqStmt(env, u.id).run();
+    return;
+  }
+  if (await accountGone(env, u.stripe_account) && (await drop(true)).meta.changes) {
+    await bumpResetSeqStmt(env, u.id).run();
+    return;
+  }
+  const sold = await env.DB.prepare('SELECT 1 FROM purchases WHERE stripe_account = ?1 UNION ALL SELECT 1 FROM skill_purchases WHERE stripe_account = ?1 LIMIT 1').bind(u.stripe_account).first();
+  if (!sold) {
+    throw new AppError(409, 'A buyer has a checkout in progress on this selling account. Wait for it to finish or expire before changing countries.', 'seller_checkout_open');
+  }
   throw new AppError(409, 'This selling account already has sales, so its country cannot be changed. Contact support to move it.', 'seller_in_use');
 }
 
@@ -214,8 +253,7 @@ export async function sellerList(env: Env, o: { q?: string; limit: number; offse
   const from = `FROM users u LEFT JOIN (SELECT owner_id, SUM(CASE WHEN price_cents > 0 THEN 1 ELSE 0 END) + SUM(CASE WHEN skill_price_cents > 0 THEN 1 ELSE 0 END) AS n
       FROM projects WHERE status != 'removed' AND (price_cents > 0 OR skill_price_cents > 0) GROUP BY owner_id) g ON g.owner_id = u.id
     WHERE (u.stripe_account IS NOT NULL OR u.selling_locked_at IS NOT NULL OR g.n > 0) AND (?1 = '' OR instr(lower(u.email), lower(?1)) > 0 OR instr(lower(u.name), lower(?1)) > 0 OR instr(lower(u.stripe_account), lower(?1)) > 0)`;
-  const left = (x: string) => `COALESCE(SUM(${x} * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0)`;
-  const sold = (table: string) => `SELECT COUNT(*) AS n, ${left('price_cents')} AS gross, ${left('fee_cents')} AS fee FROM ${table} WHERE owner_id = x.id AND status = 'paid' AND provider = 'stripe' AND currency = 'usd'`;
+  const sold = (table: string) => `SELECT COUNT(*) AS n, COALESCE(SUM(${keptGrossSql()}), 0) AS gross, COALESCE(SUM(${keptFeeSql()}), 0) AS fee FROM ${table} WHERE owner_id = x.id AND status = 'paid' AND provider = 'stripe' AND currency = 'usd'`;
   const [rows, tot] = await Promise.all([
     env.DB.prepare(`SELECT x.*, (SELECT n FROM (${sold('purchases')})) + (SELECT n FROM (${sold('skill_purchases')})) AS sales,
         (SELECT gross FROM (${sold('purchases')})) + (SELECT gross FROM (${sold('skill_purchases')})) AS gross_cents,

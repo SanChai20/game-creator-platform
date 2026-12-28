@@ -5,7 +5,7 @@
 // (tests/no-vendor-names.mjs). Quiet software: .ap-head + selling account panel + .ap-stats + orders, then sales by game
 // and by skill.
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { api, countryName, countryOptions, date, dateTime, Fail, getLang, Link, navigate, num, query, t, usd, useAct, useApp, useData } from '../lib';
+import { api, countryName, countryOptions, date, dateTime, Fail, getLang, Link, navigate, num, query, t, usd, useAct, useApp, useData, useLang } from '../lib';
 import { ask } from '../ask';
 import { Badge, Button, Field, Help, KeyValue, ListPager, Modal, Notice, Select, Stat, StatusBadge, Switch, Table, Textarea, Ticks } from '../ui';
 import { awardStatusLabel, localizedLabel, prizeKindLabel, trackLabel } from '../jam-badges';
@@ -36,6 +36,9 @@ interface EarningsOrder {
   gift?: number | boolean;
   duplicate?: number | boolean;
   refund_status?: string | null;
+  dispute_open_at?: number | null;
+  dispute_ref?: string | null;
+  status_key?: string;
   breakdown?: SaleBreakdown;
 }
 
@@ -80,11 +83,12 @@ interface EarningsData {
 }
 
 function orderStatus(o: EarningsOrder) {
-  const k = orderStatusKey(o);
+  const k = o.status_key || orderStatusKey(o);
+  if (k === 'disputed') return <Badge tone="bad">{t('Disputed', '有争议')}</Badge>;
   if (k === 'refund_pending') return <Badge tone="warn">{t('Refund pending', '退款处理中')}</Badge>;
   if (k === 'refund_failed') return <Badge tone="bad">{t('Refund failed', '退款失败')}</Badge>;
   if (k === 'duplicate_refunded') return <Badge>{t('Duplicate, refunded', '重复付款·已退款')}</Badge>;
-  if (k === 'partly_refunded') return <Badge tone="warn">{t('Partly refunded', '部分退款')}</Badge>;
+  if (k === 'partly_refunded' || k === 'partial_refund') return <Badge tone="warn">{t('Partly refunded', '部分退款')}</Badge>;
   return <StatusBadge status={o.status} />;
 }
 
@@ -279,7 +283,8 @@ function SellerCard({ data, state, onState, onChanged }: { data: EarningsData; s
   const { config } = useApp(), { busy, act } = useAct();
   const sel = data.seller || { has_account: false, ready: false, requirements_due: false, locked: false, country: null, can_reset: false, agreement: { version: '', accepted: false, accepted_at: null }, countries: [], suggested_country: null } as SellerDto;
   const [country, setCountry] = useState(sel.suggested_country || ''), [agree, setAgree] = useState(false);
-  const options = useMemo(() => countryOptions(sel.countries), [sel.countries]);
+  const lang = useLang();
+  const options = useMemo(() => countryOptions(sel.countries), [sel.countries, lang]);
   const has = sel.has_account, ready = has && sel.ready, due = has && sel.requirements_due;
   const cut = data.policy?.fee_percent ?? data.fee_percent ?? DEFAULT_PLATFORM_FEE_PERCENT, skill = data.policy?.skill_fee_percent ?? data.skill_fee_percent ?? DEFAULT_SKILL_FEE_PERCENT;
 

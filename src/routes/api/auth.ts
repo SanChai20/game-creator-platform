@@ -515,13 +515,23 @@ api.post('/auth/handoff', async (c) => {
   return c.json({ code: await issueHandoff(c.env, u.id, loginId, to, await ipHash(c.env, c.req.raw)) });
 });
 
+/** True when the browser has an explicit app session on this host (not merely Sandbox CF Access SSO fallback). */
+async function hasExplicitUser(c: Ctx): Promise<boolean> {
+  const u = c.get('user');
+  if (!u) return false;
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    if (await (await import('../../sandbox/access')).isSandboxAccessSso(c.env, c.req.raw, u, c.get('site'))) return false;
+  }
+  return true;
+}
+
 // Which account a code that arrived with the page is for, so the page can ask before signing in (review 2026-12-20 F10).
 // A browser already signed in keeps its sign-in: the code is used up and nothing is shown.
 api.post('/auth/handoff/peek', async (c) => {
   const b = await c.req.json<{ code?: unknown }>().catch(() => ({} as { code?: unknown }));
   await rateLimit(c.env, 'handoffredeem:' + clientNet(c.req.raw), 60, 600);
   const code = typeof b.code === 'string' ? b.code : '';
-  if (c.get('user')) { if (code) await dropHandoff(c.env, code); return c.json({ ok: true, signed_in: true, account: null }); }
+  if (await hasExplicitUser(c)) { if (code) await dropHandoff(c.env, code); return c.json({ ok: true, signed_in: true, account: null }); }
   return c.json({ ok: true, signed_in: false, account: await peekHandoff(c.env, c.req.raw, c.get('site'), code) });
 });
 
@@ -531,7 +541,8 @@ api.post('/auth/handoff/redeem', async (c) => {
   await rateLimit(c.env, 'handoffredeem:' + clientNet(c.req.raw), 60, 600);
   const code = typeof b.code === 'string' ? b.code : '';
   // "Not me": the person turned the account down, so the code is used up without signing anyone in
-  if (c.get('user') || b.decline === true) { if (code) await dropHandoff(c.env, code); return c.json({ ok: true, signed_in: !!c.get('user'), carried: false }); }
+  const explicit = await hasExplicitUser(c);
+  if (explicit || b.decline === true) { if (code) await dropHandoff(c.env, code); return c.json({ ok: true, signed_in: !!c.get('user'), carried: false }); }
   const r = await redeemHandoff(c.env, c.req.raw, site, code);
   if (!r.ok) return c.json({ ok: true, signed_in: false, carried: false });
   await c.env.DB.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').bind(now(), r.userId).run();

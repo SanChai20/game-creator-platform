@@ -5538,7 +5538,7 @@
   "Purchase": "訂單",
   "Buyer / creator": "買家 / 創作者",
   "Refunded by the creator": "由創作者退款",
-  "Purchase help": "購買糾紛",
+  "Purchase help": "購買求助",
   "About purchase help": "關於購買糾紛",
   "Which cases": "顯示哪些事項",
   "Sent to the platform": "已提交平台",
@@ -7423,5 +7423,11 @@
   "Type the event name ({title}) to confirm": "輸入活動名稱（{title}）以確認",
   "Smallest cash prize": "單筆現金獎金下限",
   "View currently supported countries & regions for selling accounts ({n})": "查看目前支援開通收款商戶帳戶的國家/地區（共 {n} 個）",
-  "Creators living elsewhere can still create and publish free games without a creator license.": "居住在其他國家或地區的創作者仍可創作和發布免費遊戲，無需創作者許可。"
+  "Creators living elsewhere can still create and publish free games without a creator license.": "居住在其他國家或地區的創作者仍可創作和發布免費遊戲，無需創作者許可。",
+  "Refund processing": "退款處理中",
+  "Started {when}. Our payment provider is processing your refund, and we will email you when it completes.": "已於 {when} 發起。支付服務商正在處理你的退款，完成後我們會以電子郵件通知你。",
+  "Refund started. Our payment provider is processing it, and we will email you when it completes.": "退款已發起。支付服務商正在處理中，完成後我們會以電子郵件通知你。",
+  "Dispute open in Stripe": "Stripe 爭議處理中",
+  "Platform purchase help cases from buyers. Card disputes (chargebacks) are handled by the creator in their Stripe account and show as Disputed under Sales.": "此處顯示買家向平台發起的購買求助案件。銀行卡爭議（拒付）由創作者在其 Stripe 帳戶中處理，並在「銷售記錄」中顯示為「有爭議」。",
+  "A buyer has a checkout in progress on this selling account. Wait for it to finish or expire before changing countries.": "有買家正在此收款商戶帳戶上進行結帳。請等待其完成或過期後再更改國家/地區。"
 }

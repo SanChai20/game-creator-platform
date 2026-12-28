@@ -10,7 +10,7 @@ export type RefundReason = 'window' | 'played' | 'refunded_before' | 'not_charge
 export interface RefundState {
   purchase_id: string; refundable: boolean; reasons: RefundReason[]; review: boolean; until: number;
   played_seconds: number; max_play_seconds: number; window_hours: number;
-  request: { id: string; status: 'pending' | 'refunded' | 'denied' | 'closed'; created_at: number; decided_at: number | null; decision_note: string | null } | null;
+  request: { id: string; status: 'pending' | 'refunding' | 'refunded' | 'denied' | 'closed'; created_at: number; decided_at: number | null; decision_note: string | null } | null;
 }
 
 const minutes = (s: number) => Math.floor(s / 60);
@@ -50,14 +50,21 @@ export function RefundBox({ st, title, onDone, compact }: { st: RefundState; tit
       <p className="mute fs-sm">{t('Sent {when}. The platform reviews it, usually within 2 business days, and emails you the decision.', '已于 {when} 提交。平台通常会在 2 个工作日内审核，并通过邮件告知结果。', { when: dateTime(req.created_at) })}</p>
     </div>
   );
+  if (req?.status === 'refunding') return (
+    <div className="refund-box" role="status">
+      <b className="fs-sm">{t('Refund processing', '退款处理中')}</b>
+      <p className="mute fs-sm">{t('Started {when}. Our payment provider is processing your refund, and we will email you when it completes.', '已于 {when} 发起。支付服务商正在处理你的退款，完成后我们会发邮件通知你。', { when: dateTime(req.created_at) })}</p>
+    </div>
+  );
   const go = async () => {
     const ask = st.review
       ? t('Ask the platform to refund {title}? Refunds from your account are reviewed by the platform, usually within 2 business days.', '要向平台申请退款 {title} 吗？你的账户的退款需由平台审核，通常需要 2 个工作日。', { title })
       : t('Refund {title}? The game leaves your library, and a game refunded once cannot be refunded again if you buy it later.', '确定为 {title} 退款吗？该游戏将从你的游戏库中移除；退款后如再次购买，将不能再次退款。', { title });
     if (!(await askFirst({ title: ask, body: TIMELINE(), confirm: st.review ? t('Ask for a refund', '申请退款') : t('Refund', '退款'), danger: true }))) return;
     void act('refund', async () => {
-      const r = await api<{ status: 'refunded' | 'pending' }>(`/me/purchases/${encodeURIComponent(st.purchase_id)}/refund`, { method: 'POST', body: {} });
+      const r = await api<{ status: 'refunded' | 'pending'; review?: string | null }>(`/me/purchases/${encodeURIComponent(st.purchase_id)}/refund`, { method: 'POST', body: {} });
       if (r.status === 'refunded') toast(t('Refunded. {timeline}', '已退款。{timeline}', { timeline: TIMELINE() }));
+      else if (r.review === 'processing') toast(t('Refund started. Our payment provider is processing it, and we will email you when it completes.', '退款已发起。支付服务商正在处理中，完成后我们会发邮件通知你。'));
       else toast(t('Refund requested. The platform reviews it, usually within 2 business days, and emails you the decision.', '已提交退款申请。平台通常会在 2 个工作日内审核，并通过邮件告知结果。'));
       await onDone();
     });

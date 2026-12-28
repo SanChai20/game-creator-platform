@@ -22,7 +22,9 @@ import {
   streamOrdersCsv,
 } from '../../services/earnings';
 import { endOtherSessionsForUser } from '../../services/users';
+import { keptFeeSql, keptGrossSql, keptNetSql } from '../../earnings';
 import { createRouter } from './shared';
+import type {} from '../../sandbox/stage';
 
 const api = createRouter();
 const reqLang = (c: Ctx) => {
@@ -34,8 +36,11 @@ api.get('/console/earnings', async (c) => {
   const u = requireUser(c);
   await requireEarningsAccess(c.env, u);
   const summaryOnly = c.req.query('summary') === '1';
+  const sbxSso = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
+    ? await (await import('../../sandbox/access')).isSandboxAccessSso(c.env, c.req.raw, u, c.get('site'))
+    : false;
   c.header('cache-control', 'private, no-store');
-  return c.json(await getEarningsSummary(c.env, u, summaryOnly, reqLang(c)));
+  return c.json(await getEarningsSummary(c.env, u, summaryOnly, reqLang(c), { sbxSso }));
 });
 
 // The creator's selling account (src/sellers.ts): buyers pay the creator there, and the payment service checks who they are,
@@ -306,7 +311,7 @@ api.get('/console/earnings/by-game', async (c) => {
   const [rows, tot] = await Promise.all([
     db
       .prepare(
-        "SELECT p.id, p.title, p.slug, COUNT(*) AS n, SUM(x.price_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)) AS gross, SUM(x.fee_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)) AS fees, SUM(x.net_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)) AS net FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' AND x.currency = 'usd' AND x.provider != 'kept' GROUP BY x.project_id ORDER BY net DESC, p.title ASC LIMIT ? OFFSET ?",
+        `SELECT p.id, p.title, p.slug, COUNT(*) AS n, SUM(${keptGrossSql('x.')}) AS gross, SUM(${keptFeeSql('x.')}) AS fees, SUM(${keptNetSql('x.')}) AS net FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' AND x.currency = 'usd' AND x.provider != 'kept' GROUP BY x.project_id ORDER BY net DESC, p.title ASC LIMIT ? OFFSET ?`,
       )
       .bind(u.id, pg.limit, pg.offset)
       .all(),
@@ -328,7 +333,7 @@ api.get('/console/earnings/by-skill', async (c) => {
   const [rows, tot] = await Promise.all([
     db
       .prepare(
-        "SELECT p.id, p.title, p.slug, p.skill_copies AS copies, COUNT(x.id) AS n, COALESCE(SUM(x.price_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)), 0) AS gross, COALESCE(SUM(x.fee_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)), 0) AS fees, COALESCE(SUM(x.net_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)), 0) AS net FROM projects p LEFT JOIN skill_purchases x ON x.project_id = p.id AND x.status = 'paid' AND x.currency = 'usd' WHERE p.owner_id = ? AND (p.open_implementation = 1 OR x.id IS NOT NULL) GROUP BY p.id ORDER BY net DESC, copies DESC, p.title ASC LIMIT ? OFFSET ?",
+        `SELECT p.id, p.title, p.slug, p.skill_copies AS copies, COUNT(x.id) AS n, COALESCE(SUM(${keptGrossSql('x.')}), 0) AS gross, COALESCE(SUM(${keptFeeSql('x.')}), 0) AS fees, COALESCE(SUM(${keptNetSql('x.')}), 0) AS net FROM projects p LEFT JOIN skill_purchases x ON x.project_id = p.id AND x.status = 'paid' AND x.currency = 'usd' WHERE p.owner_id = ? AND (p.open_implementation = 1 OR x.id IS NOT NULL) GROUP BY p.id ORDER BY net DESC, copies DESC, p.title ASC LIMIT ? OFFSET ?`,
       )
       .bind(u.id, pg.limit, pg.offset)
       .all(),

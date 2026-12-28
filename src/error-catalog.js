@@ -802,6 +802,7 @@ export const ERRORS = {
   "sellers.country_closed": "Selling accounts are not available in that country yet.",
   "sellers.agreement": "Accept the Creator Distribution Agreement to open a selling account.",
   "sellers.in_use": "This selling account already has sales, so its country cannot be changed. Contact support to move it.",
+  "sellers.checkout_open": "A buyer has a checkout in progress on this selling account. Wait for it to finish or expire before changing countries.",
   "sellers.other_mode": "Your selling account was set up in the other payment mode (test or live), so it cannot be used now. Choose Change country to set up a new one.",
   "sellers.unavailable": "This creator cannot take payments right now. Please try again later.",
   "sellers.no_account": "This creator has no selling account.",

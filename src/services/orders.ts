@@ -1,7 +1,7 @@
 // Layer 2 Orders, Purchases, Watch Tickets & Stripe Fulfilment Domain Service.
 import { AppError, bad, forbidden, type Env, type Project, type User } from '../env';
 import type { Ctx } from '../auth';
-import { hasMark, ipHash, setMark, userById } from '../auth';
+import { claimMark, ipHash, releaseMark, userById } from '../auth';
 import { getSettings, type Settings } from '../settings';
 import {
   CURRENCY,
@@ -1364,6 +1364,7 @@ export async function applySession(env: Env, session: any, account: string | nul
         .bind(pi)
         .run();
       await settleStripeRefunds(env, pi);
+      if (account) await returnRefundFees(env, pi, account);
     }
   }
   if (replayPending && pi && ['game', 'gift', 'skill', 'creator_fee'].includes(out)) {
@@ -1750,22 +1751,22 @@ async function handleStripeEvent(env: Env, event: any): Promise<void> {
     const waiting = d.status === 'needs_response' || d.status === 'warning_needs_response';
     if (waiting && (r === 'opened' || r === 'open')) {
       const told = `mail:dispute:${d.id}:${d.status}`;
-      if (!(await hasMark(env, told)) && (await saleDisputeMail(env, pi, d).catch(() => false))) await setMark(env, told, 400 * 86400);
+      if (await claimMark(env, told, 400 * 86400)) {
+        const sent = await saleDisputeMail(env, pi, d).catch(() => false);
+        if (!sent) await releaseMark(env, told).catch(() => {});
+      }
     } else if (d.status === 'needs_response' && r === 'none' && !account) {
       const alertKey = `alert:dispute:${d.id}`;
-      const lic = (await hasMark(env, alertKey))
-        ? null
-        : await env.DB.prepare(
-            "SELECT id, user_id, amount_cents, currency FROM payments WHERE kind = 'creator_fee' AND payment_intent = ? LIMIT 1",
-          )
-            .bind(pi)
-            .first<{ id: string; user_id: string; amount_cents: number; currency: string }>();
-      if (lic) {
+      const lic = await env.DB.prepare(
+        "SELECT id, user_id, amount_cents, currency FROM payments WHERE kind = 'creator_fee' AND payment_intent = ? LIMIT 1",
+      )
+        .bind(pi)
+        .first<{ id: string; user_id: string; amount_cents: number; currency: string }>();
+      if (lic && (await claimMark(env, alertKey, 30 * 86400))) {
         const due = d.evidence_details?.due_by
           ? new Date(d.evidence_details.due_by * 1000).toISOString().slice(0, 16).replace('T', ' ') + ' UTC'
           : 'unknown';
         const amt = d.amount != null ? money(d.amount, d.currency || CURRENCY) : 'unknown amount';
-        await setMark(env, alertKey, 30 * 86400);
         await moneyAlertMail(env, `Stripe dispute on creator license: ${d.id}`, [
           `Dispute ${d.id} on creator license payment ${lic.id} of account ${lic.user_id} (${pi}): ${amt} (order ${money(lic.amount_cents, lic.currency || CURRENCY)}), reason: ${d.reason || 'unknown'}.`,
           `Evidence due by: ${due}. Decide whether to respond in the Stripe Dashboard.`,
@@ -1793,7 +1794,10 @@ async function handleStripeEvent(env: Env, event: any): Promise<void> {
     if (await earlyFraudWarning(env, pi, String(o.id || 'efw'))) {
       // the creator decides: refunding now is usually cheaper than the chargeback that tends to follow
       const told = `mail:efw:${String(o.id || pi)}`;
-      if (!(await hasMark(env, told)) && (await saleDisputeMail(env, pi, null).catch(() => false))) await setMark(env, told, 400 * 86400);
+      if (await claimMark(env, told, 400 * 86400)) {
+        const sent = await saleDisputeMail(env, pi, null).catch(() => false);
+        if (!sent) await releaseMark(env, told).catch(() => {});
+      }
     } else {
       const lic = await env.DB.prepare(
         "SELECT id, user_id, amount_cents FROM payments WHERE payment_intent = ? AND kind = 'creator_fee' AND status = 'paid'",
@@ -1801,10 +1805,13 @@ async function handleStripeEvent(env: Env, event: any): Promise<void> {
         .bind(pi)
         .first<{ id: string; user_id: string; amount_cents: number }>();
       if (lic) {
-        await moneyAlertMail(env, 'early fraud warning on a creator license', [
-          `License payment ${lic.id} (${pi}) of account ${lic.user_id}, ${usd(lic.amount_cents)}: the card's bank reported it as fraud (${String(o.id || 'efw')}).`,
-          'Decide whether to refund it and end the license before a dispute arrives.',
-        ]).catch(() => 0);
+        const alertKey = `alert:efw:${String(o.id || pi)}`;
+        if (await claimMark(env, alertKey, 30 * 86400)) {
+          await moneyAlertMail(env, 'early fraud warning on a creator license', [
+            `License payment ${lic.id} (${pi}) of account ${lic.user_id}, ${usd(lic.amount_cents)}: the card's bank reported it as fraud (${String(o.id || 'efw')}).`,
+            'Decide whether to refund it and end the license before a dispute arrives.',
+          ]).catch(() => 0);
+        }
       } else {
         const known = await env.DB.prepare(
           "SELECT 1 FROM payments WHERE kind = 'creator_fee' AND payment_intent = ?1 UNION ALL SELECT 1 FROM purchases WHERE payment_intent = ?1 UNION ALL SELECT 1 FROM skill_purchases WHERE payment_intent = ?1 LIMIT 1",

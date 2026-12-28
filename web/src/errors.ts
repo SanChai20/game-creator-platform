@@ -798,6 +798,7 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "sellers.country_closed": (p) => t("Selling accounts are not available in that country yet.", "该国家/地区暂不支持开通收款商户账户。", p),
   "sellers.agreement": (p) => t("Accept the Creator Distribution Agreement to open a selling account.", "请先接受《创作者分发协议》，再开通收款商户账户。", p),
   "sellers.in_use": (p) => t("This selling account already has sales, so its country cannot be changed. Contact support to move it.", "此收款商户账户已有销售记录，无法更改国家/地区。如需迁移，请联系客服。", p),
+  "sellers.checkout_open": (p) => t("A buyer has a checkout in progress on this selling account. Wait for it to finish or expire before changing countries.", "有买家正在此收款商户账户上进行结账。请等待其完成或过期后再更改国家/地区。", p),
   "sellers.other_mode": (p) => t("Your selling account was set up in the other payment mode (test or live), so it cannot be used now. Choose Change country to set up a new one.", "你的收款商户账户是在另一种支付模式（测试或正式）下开通的，目前无法使用。请点“更改国家/地区”重新开通。", p),
   "sellers.unavailable": (p) => t("This creator cannot take payments right now. Please try again later.", "这位创作者暂时无法收款，请稍后再试。", p),
   "sellers.no_account": (p) => t("This creator has no selling account.", "这位创作者没有收款商户账户。", p),

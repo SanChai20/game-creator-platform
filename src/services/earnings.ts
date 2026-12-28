@@ -12,7 +12,7 @@ import {
   orderStatusKey,
   ratesAt,
 } from '../contracts/commerce';
-import { freeSkillShared, sellerBlock, splitSale, splitSkillSale } from '../earnings';
+import { freeSkillShared, keptFeeSql, keptGrossSql, keptNetSql, sellerBlock, splitSale, splitSkillSale } from '../earnings';
 import { money } from '../money';
 import { WINNER_STEPS } from '../prize-payee';
 import { creatorRiskStatus } from '../risk';
@@ -48,7 +48,13 @@ const ORDERS_CURSOR_SQL = `SELECT * FROM (
   ORDER BY created_at DESC, id DESC LIMIT 500`;
 
 const statusKey = (o: Record<string, any>) =>
-  orderStatusKey({ status: String(o.status || ''), refund_status: o.refund_status, duplicate: o.duplicate, refunded_cents: Number(o.refunded_cents) || 0 });
+  orderStatusKey({
+    status: String(o.status || ''),
+    refund_status: o.refund_status,
+    duplicate: o.duplicate,
+    refunded_cents: Number(o.refunded_cents) || 0,
+    dispute_open_at: o.dispute_open_at ?? null,
+  });
 const breakdownOf = (o: Record<string, any>) =>
   formatSaleBreakdown({
     price_cents: Number(o.price_cents) || 0,
@@ -257,7 +263,13 @@ export async function listUserAwards(db: D1Database, userId: string, lang: strin
   });
 }
 
-export async function getEarningsSummary(env: Env, u: User, summaryOnly: boolean, lang: string | null = null) {
+export async function getEarningsSummary(
+  env: Env,
+  u: User,
+  summaryOnly: boolean,
+  lang: string | null = null,
+  opts: { sbxSso?: boolean } = {},
+) {
   const s = await getSettings(env);
   const db = env.DB;
   const [orders, byGame, gameTotal, skills, jamAwards, promos] = await Promise.all([
@@ -266,20 +278,20 @@ export async function getEarningsSummary(env: Env, u: User, summaryOnly: boolean
       ? Promise.resolve({ results: [] as Record<string, any>[] })
       : db
           .prepare(
-            "SELECT p.id, p.title, p.slug, COUNT(*) AS n, SUM(x.price_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)) AS gross, SUM(x.fee_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)) AS fees, SUM(x.net_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)) AS net FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' AND x.currency = 'usd' AND x.provider != 'kept' GROUP BY x.project_id ORDER BY net DESC LIMIT 10",
+            `SELECT p.id, p.title, p.slug, COUNT(*) AS n, SUM(${keptGrossSql('x.')}) AS gross, SUM(${keptFeeSql('x.')}) AS fees, SUM(${keptNetSql('x.')}) AS net FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' AND x.currency = 'usd' AND x.provider != 'kept' GROUP BY x.project_id ORDER BY net DESC LIMIT 10`,
           )
           .bind(u.id)
           .all<Record<string, any>>(),
     db
       .prepare(
-        "SELECT COUNT(*) AS n, COALESCE(SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS gross, COALESCE(SUM(fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS fees, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net FROM purchases WHERE owner_id = ? AND status = 'paid' AND currency = 'usd' AND provider != 'kept'",
+        `SELECT COUNT(*) AS n, COALESCE(SUM(${keptGrossSql()}), 0) AS gross, COALESCE(SUM(${keptFeeSql()}), 0) AS fees, COALESCE(SUM(${keptNetSql()}), 0) AS net FROM purchases WHERE owner_id = ? AND status = 'paid' AND currency = 'usd' AND provider != 'kept'`,
       )
       .bind(u.id)
       .first(),
     summaryOnly
       ? db
           .prepare(
-            "SELECT COUNT(*) AS n, COALESCE(SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS gross, COALESCE(SUM(fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS fees, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net FROM skill_purchases WHERE owner_id = ? AND status = 'paid' AND currency = 'usd'",
+            `SELECT COUNT(*) AS n, COALESCE(SUM(${keptGrossSql()}), 0) AS gross, COALESCE(SUM(${keptFeeSql()}), 0) AS fees, COALESCE(SUM(${keptNetSql()}), 0) AS net FROM skill_purchases WHERE owner_id = ? AND status = 'paid' AND currency = 'usd'`,
           )
           .bind(u.id)
           .first()
@@ -300,7 +312,7 @@ export async function getEarningsSummary(env: Env, u: User, summaryOnly: boolean
   return {
     // the creator's selling account, and what stops a sale now (null: nothing does)
     seller: { ...seller, priced_items: priced?.n || 0, block: sb?.code || null },
-    mfa_ready: !!u.totp_enabled_at || !!(await db.prepare('SELECT 1 FROM passkeys WHERE user_id = ? LIMIT 1').bind(u.id).first()),
+    mfa_ready: !!opts.sbxSso || !!u.totp_enabled_at || !!(await db.prepare('SELECT 1 FROM passkeys WHERE user_id = ? LIMIT 1').bind(u.id).first()),
     currency: CURRENCY,
     commission_change: s.commission_change_on
       ? { on: s.commission_change_on, cut: s.platform_fee_percent_next, open: s.platform_fee_open_percent_next, skill: s.skill_fee_percent_next }
@@ -389,7 +401,7 @@ export async function getProjectRevenue(
   const totals = (table: string) =>
     db
       .prepare(
-        `SELECT COUNT(*) AS n, COALESCE(SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS gross, COALESCE(SUM(fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS fees, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net,
+        `SELECT COUNT(*) AS n, COALESCE(SUM(${keptGrossSql()}), 0) AS gross, COALESCE(SUM(${keptFeeSql()}), 0) AS fees, COALESCE(SUM(${keptNetSql()}), 0) AS net,
         (SELECT COUNT(*) FROM ${table} WHERE owner_id = ?1 AND project_id = ?2 AND provider = 'stripe' AND status != 'paid'${table === 'purchases' ? ' AND duplicate = 0' : ' AND fee_cents + net_cents > 0'}) AS refunded
       FROM ${table} WHERE owner_id = ?1 AND project_id = ?2 AND status = 'paid' AND provider != 'kept' AND currency = 'usd'`,
       )
@@ -398,7 +410,7 @@ export async function getProjectRevenue(
   const perPeriod = (table: string) =>
     db
       .prepare(
-        `SELECT ${KEY} AS k, COUNT(*) AS n, SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)) AS gross, SUM(fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)) AS fees, SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)) AS net
+        `SELECT ${KEY} AS k, COUNT(*) AS n, SUM(${keptGrossSql()}) AS gross, SUM(${keptFeeSql()}) AS fees, SUM(${keptNetSql()}) AS net
       FROM ${table} WHERE owner_id = ?1 AND project_id = ?2 AND status = 'paid' AND provider != 'kept' AND currency = 'usd' AND created_at >= ?4 GROUP BY k`,
       )
       .bind(p.owner_id, p.id, shift, from)

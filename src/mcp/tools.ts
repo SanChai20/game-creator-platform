@@ -3,7 +3,7 @@
 // pipelines are the agent's business. Descriptions say when to call a tool and what comes next.
 import { unzipSync } from 'fflate';
 import { AppError, bad, forbidden, type Env, type User } from '../env';
-import { freeSkillShared, splitSale, splitSkillSale } from '../earnings';
+import { freeSkillShared, keptNetSql, splitSale, splitSkillSale } from '../earnings';
 import { ENGLISH_FIRST, NO_CODE, SKILL_LANGS, setSkillPrice, skillForAgent, skillGate, storeItem, writeSkill } from '../skills';
 import { enqueue, waitForPublishJob } from '../pipeline';
 import {
@@ -1848,7 +1848,7 @@ The whole set as one page: get_started {topic: "standards"}.`,
         db.prepare('SELECT day, sessions, plays, seconds FROM game_daily WHERE project_id = ? AND day >= ? ORDER BY day').bind(p.id, addDays(dayOf(now()), -13)).all<any>(),
         db.prepare('SELECT version, env, message, count FROM client_errors WHERE project_id = ? ORDER BY last_at DESC LIMIT 15').bind(p.id).all(),
         db.prepare('SELECT rating, body FROM reviews WHERE project_id = ? AND hidden = 0 ORDER BY updated_at DESC LIMIT 10').bind(p.id).all(),
-        db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net FROM purchases WHERE project_id = ? AND status = 'paid' AND currency = 'usd'").bind(p.id).first<{ n: number; net: number }>(),
+        db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(${keptNetSql()}), 0) AS net FROM purchases WHERE project_id = ? AND status = 'paid' AND currency = 'usd'`).bind(p.id).first<{ n: number; net: number }>(),
       ]);
       return {
         status: p.status, live_version: p.live_version, plays: p.plays, minutes_played: Math.round(p.seconds / 60), rating: p.rating_count ? +(p.rating_sum / p.rating_count).toFixed(2) : null, ratings: p.rating_count,

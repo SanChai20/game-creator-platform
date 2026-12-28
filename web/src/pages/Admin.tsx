@@ -256,8 +256,18 @@ const healthItems = (h: Health): [string, boolean, string][] => [
   [t('Email', '邮件'), h.email_binding_ok && !h.outbox_dead, !h.email_binding_ok ? t('no email binding: nothing is sent', '缺少邮件绑定：不会发出任何邮件') : h.outbox_dead ? t('{n} emails could not be sent', '{n} 封邮件未能发出', { n: h.outbox_dead }) : t('ready', '就绪')],
 ];
 
+let lastStripeMode: string | null = null;
+function isStripeTestMode(mode?: string | null) {
+  const m = mode ?? lastStripeMode;
+  if (m) return m !== 'live';
+  if (typeof location === 'undefined') return false;
+  const h = location.hostname.toLowerCase();
+  return /^(?:(?:creator|admin)-)?sandbox\./.test(h) || h === 'localhost' || h === '127.0.0.1';
+}
+
 function OverviewSummary() {
   const { data, error, loading, reload } = useData<any>('/admin/overview');
+  if (data?.health?.stripe_mode) lastStripeMode = data.health.stripe_mode;
   const problems = data ? healthItems(data.health).filter(([, ok]) => !ok) : [];
   return (
     <>
@@ -342,6 +352,7 @@ function AdsView() {
 
 function SystemView() {
   const { data, error, loading, reload } = useData<any>('/admin/overview');
+  if (data?.health?.stripe_mode) lastStripeMode = data.health.stripe_mode;
   if (error && !data) return <Fail error={error} retry={reload} />;
   if (loading && !data) return <section className="ap-panel"><SkText lines={5} /></section>;
   const h = data.health;
@@ -922,12 +933,13 @@ function MoneyCases({ bump }: { bump: () => void }) {
   return (
     <section className="ap-sec">
       <header>
-        <h2>{t('Purchase help', '购买纠纷')}</h2>
+        <h2>{t('Purchase help', '购买求助')}</h2>
         <Help label={t('About purchase help', '关于购买纠纷')} text={t('Buyers write to the platform directly about a purchase. Support handles the case here and asks the creator for technical help when needed. Refund pays the buyer back whatever the refund policy says. The money comes from the creator\'s selling account, and our commission on that sale goes back to it.', '买家就购买问题直接联系平台。客服在这里处理事项，如需技术协助再请创作者介入。退款不受退款政策限制，款项从创作者的收款商户账户退回，平台在该笔销售中的抽成也会退还给该账户。')} />
         <span className="hc-spacer" />
         {data?.waiting > 0 && <Badge tone="warn">{t('{n} waiting', '{n} 条待处理', { n: data.waiting })}</Badge>}
         <Segmented label={t('Which cases', '显示哪些事项')} value={all ? 'all' : 'platform'} onChange={(v) => { setAll(v === 'all'); setPage(1); }} options={[['platform', t('Sent to the platform', '已提交平台')], ['all', t('All conversations', '全部对话')]]} />
       </header>
+      <p className="hc-small hc-mute">{t('Platform purchase help cases from buyers. Card disputes (chargebacks) are handled by the creator in their Stripe account and show as Disputed under Sales.', '此处显示买家向平台发起的购买求助案件。银行卡争议（拒付）由创作者在其 Stripe 账户中处理，并在“销售记录”中显示为“有争议”。')}</p>
       {error && !data ? <Fail error={error} retry={reload} />
         : loading && !data ? <TableSk h={HEADS.cases} />
         : data?.cases?.length ? (
@@ -1016,14 +1028,19 @@ function MoneySales({ stamp, bump }: { stamp: number; bump: () => void }) {
           <>
             <Table stickyEnd>
               <thead><tr><th>{t('Game', '游戏')}</th><th>{t('Buyer', '买家')}</th><th>{t('Creator', '创作者')}</th><th className="n">{t('Price', '价格')}</th><th className="n">{t('Platform', '平台')}</th><th className="n">{t('Creator', '创作者')}</th><th>{t('Status', '状态')}</th><th>{t('When', '时间')}</th><th /></tr></thead>
-              <tbody>{data.purchases.map((x: any) => <tr key={x.id}>
-                <td>{x.item === 'skill' ? <><Link className="hc-link" to={`/creator-store/${x.slug}`}>{x.title}</Link> <Badge dot={false} tone="accent">{t('skill', '技能')}</Badge></> : <Link className="hc-link" to={`/g/${x.slug}`}>{x.title}</Link>}</td>
-                <td className="hc-mute">{x.buyer}</td><td className="hc-mute">{x.creator}</td>
-                <td className="n">{money(x.price_cents, x.currency)}</td><td className="n">{money(x.fee_cents, x.currency)}</td><td className="n">{money(x.net_cents, x.currency)}</td>
-                <td><StatusBadge status={x.status} />{x.provider === 'admin' && <> <Badge dot={false}>{t('granted', '赠送')}</Badge></>}</td>
-                <td className="hc-small">{dateTime(x.created_at)}</td>
-                <td className="n">{x.status === 'paid' && x.gifted_by ? <span className="hc-small">{t('Gift · non-refundable', '礼物 · 不可退款')}</span> : x.status === 'paid' && x.item === 'skill' ? <span className="hc-small">{t('Non-refundable', '不可退款')}</span> : x.status === 'paid' && <Button size="sm" variant="danger" disabled={busy === x.id} onClick={() => refund(x)}>{x.provider === 'admin' || x.provider === 'kept' || !x.price_cents ? t('Revoke', '撤销') : t('Refund', '退款')}</Button>}</td>
-              </tr>)}</tbody>
+              <tbody>{data.purchases.map((x: any) => {
+                const disputed = x.status === 'paid' && Boolean(x.dispute_open_at);
+                return (
+                <tr key={x.id}>
+                  <td>{x.item === 'skill' ? <><Link className="hc-link" to={`/creator-store/${x.slug}`}>{x.title}</Link> <Badge dot={false} tone="accent">{t('skill', '技能')}</Badge></> : <Link className="hc-link" to={`/g/${x.slug}`}>{x.title}</Link>}</td>
+                  <td className="hc-mute">{x.buyer}</td><td className="hc-mute">{x.creator}</td>
+                  <td className="n">{money(x.price_cents, x.currency)}</td><td className="n">{money(x.fee_cents, x.currency)}</td><td className="n">{money(x.net_cents, x.currency)}</td>
+                  <td><StatusBadge status={disputed ? 'disputed' : x.status} />{x.provider === 'admin' && <> <Badge dot={false}>{t('granted', '赠送')}</Badge></>}{disputed && x.dispute_ref && <div className="hc-small hc-mute hc-mono">{x.dispute_ref}</div>}</td>
+                  <td className="hc-small">{dateTime(x.created_at)}</td>
+                  <td className="n">{disputed ? <span className="hc-small">{t('Dispute open in Stripe', 'Stripe 争议处理中')}</span> : x.status === 'paid' && x.gifted_by ? <span className="hc-small">{t('Gift · non-refundable', '礼物 · 不可退款')}</span> : x.status === 'paid' && x.item === 'skill' ? <span className="hc-small">{t('Non-refundable', '不可退款')}</span> : x.status === 'paid' && <Button size="sm" variant="danger" disabled={busy === x.id} onClick={() => refund(x)}>{x.provider === 'admin' || x.provider === 'kept' || !x.price_cents ? t('Revoke', '撤销') : t('Refund', '退款')}</Button>}</td>
+                </tr>
+                );
+              })}</tbody>
             </Table>
             <ListPager flush page={page} total={data.total} perPage={data.per_page || ADMIN_PAGE_SIZE} onPage={setPage} />
           </>
@@ -1092,7 +1109,7 @@ function MoneySellers({ stamp }: { stamp: number }) {
           <h2>{t('Selling accounts', '收款商户账户')}</h2>
           <Help label={t('About selling accounts', '关于收款商户账户')} text={t('Every sale is paid to the creator\'s own Stripe account, and our commission comes out of it at that moment. Stripe checks who they are, pays them out and issues their tax forms. An account that does not take payments sells nothing here until the creator completes it. A creator who reports a change they did not make locks the way into their account; unlock it once you know it is them.', '每笔销售直接付到创作者自己的 Stripe 账户，平台抽成在付款时扣除。身份核验、打款和税表都由 Stripe 负责。账户不能收款时，创作者补全资料前无法销售。创作者报告了非本人的修改后，进入该账户的入口会被锁定；确认是本人后再解锁。')} />
           <span className="hc-spacer" />
-          <a className="hc-link hc-small" href="https://dashboard.stripe.com/connect/accounts" target="_blank" rel="noreferrer">{t('Open them in Stripe', '在 Stripe 中查看')}</a>
+          <a className="hc-link hc-small" href={isStripeTestMode(data?.stripe_mode) ? 'https://dashboard.stripe.com/test/connect/accounts' : 'https://dashboard.stripe.com/connect/accounts'} target="_blank" rel="noreferrer">{t('Open them in Stripe', '在 Stripe 中查看')}</a>
         </header>
         <div style={{ maxWidth: 420 }}><SearchInput placeholder={SELLERS_SEARCH()} value={q} onChange={(e) => setQ(e.target.value)} /></div>
         {error && !data ? <Fail error={error} retry={reload} /> : loading && !data ? <TableSk h={HEADS.sellers} rows={5} /> : !sellers.length ? (
@@ -1136,7 +1153,7 @@ function Money() {
   const [grant, setGrant] = useState({ email: '', slug: '' });
   const doGrant = () => act('grant', async () => { await api('/admin/grant-game', { body: grant }); setGrant({ email: '', slug: '' }); bump(); }, t('Access granted.', '已授予访问权限。'));
   return <Sections base="/money" pick={(q) => (q.get('case') ? 'cases' : null)} views={[
-    { key: 'cases', label: t('Disputes and help', '纠纷与求助'), queues: ['cases'], body: () => <MoneyCases bump={bump} /> },
+    { key: 'cases', label: t('Purchase help', '购买求助'), queues: ['cases'], body: () => <MoneyCases bump={bump} /> },
     { key: 'refunds', label: t('Refunds', '退款'), queues: ['refunds'], body: () => <MoneyRefunds stamp={stamp} bump={bump} /> },
     { key: 'sellers', label: t('Selling accounts', '收款商户账户'), queues: ['failed_refunds'], body: () => <MoneySellers stamp={stamp} /> },
     { key: 'prizes', label: t('Prizes to pay', '待付奖金'), queues: ['prizes'], body: () => <AdminPrizes /> },

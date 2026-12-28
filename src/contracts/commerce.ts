@@ -335,10 +335,14 @@ export function formatSaleBreakdown(o: {
   const refundedCents = Math.max(0, Math.min(grossCents, Math.round(Number(o.refunded_cents) || 0)));
   // a sale given back in part keeps the same share of both sides, as every total counts it; one refunded in full shows
   // what it was
-  const left = (n: number) => refundedCents > 0 && refundedCents < grossCents ? Math.round((n * (grossCents - refundedCents)) / grossCents) : n;
+  const keptCents = grossCents - refundedCents;
+  const partial = refundedCents > 0 && refundedCents < grossCents;
   const fullFee = Math.round(Number(o.fee_cents) || 0);
-  const feeCents = left(fullFee);
-  const netCents = left(Math.round(Number(o.net_cents) || 0));
+  const fullNet = Math.round(Number(o.net_cents) || 0);
+  const feeCents = partial ? Math.round((fullFee * keptCents) / grossCents) : fullFee;
+  const netCents = partial
+    ? (fullFee + fullNet === grossCents ? keptCents - feeCents : Math.round((fullNet * keptCents) / grossCents))
+    : fullNet;
   const effectiveCommissionPercent = grossCents > 0 ? Math.round((fullFee / grossCents) * 1000) / 10 : 0;
   return {
     grossCents,
@@ -353,9 +357,16 @@ export function formatSaleBreakdown(o: {
   };
 }
 
-export function orderStatusKey(o: { status: string; refund_status?: string | null; duplicate?: boolean | number | null; refunded_cents?: number | null }): string {
-  if (o.status === 'refunded' && o.refund_status === 'pending') return 'refund_pending';
-  if (o.status === 'refunded' && o.refund_status === 'failed') return 'refund_failed';
+export function orderStatusKey(o: {
+  status: string;
+  refund_status?: string | null;
+  duplicate?: boolean | number | null;
+  refunded_cents?: number | null;
+  dispute_open_at?: number | null;
+}): string {
+  if ((o.status === 'paid' || o.status === 'refunded') && o.refund_status === 'pending') return 'refund_pending';
+  if (o.status === 'paid' && Boolean(o.dispute_open_at)) return 'disputed';
+  if ((o.status === 'paid' || o.status === 'refunded') && o.refund_status === 'failed') return 'refund_failed';
   if (o.duplicate) return 'duplicate_refunded';
   if (o.status === 'paid' && (o.refunded_cents || 0) > 0) return 'partly_refunded';
   return o.status;

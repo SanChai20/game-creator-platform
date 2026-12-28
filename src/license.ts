@@ -263,7 +263,17 @@ export async function grantLicense(env: Env, s: Settings, userId: string, plan: 
           )`)
         .bind(id, userId, amount, provider, ref, plan, expires, at, force ? 1 : 0, currency, money.orderId || null, money.presentment?.currency?.toLowerCase() || null, money.presentment?.amount ?? null, money.paymentIntent || null, days);
       const buyerCountry = normalizeCountry(money.buyerCountry);
-      [r] = await env.DB.batch([ins, ...(money.orderId && buyerCountry ? [env.DB.prepare('UPDATE orders SET buyer_country = COALESCE(?, buyer_country) WHERE id = ?').bind(buyerCountry, money.orderId)] : []), syncLicenseStmt(env, userId)]);
+      [r] = await env.DB.batch([
+        ins,
+        ...(money.orderId
+          ? [
+              env.DB.prepare(
+                "UPDATE orders SET status = 'paid', paid_at = COALESCE(paid_at, ?1), buyer_country = COALESCE(?2, buyer_country) WHERE id = ?3 AND status IN ('open', 'expired') AND EXISTS (SELECT 1 FROM payments WHERE id = ?4)",
+              ).bind(at, buyerCountry, money.orderId, id),
+            ]
+          : []),
+        syncLicenseStmt(env, userId),
+      ]);
     } catch (e) {
       // the same payment applied twice at once (webhook and return page): the other call recorded it
       if (/UNIQUE/i.test(String((e as Error).message))) { await syncLicenseUnlocked(env, userId, at); return 'exists'; }

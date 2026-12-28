@@ -326,19 +326,30 @@ export function Game({ slug }: { slug: string }) {
     return () => clearInterval(i);
   }, [trialEnd, endTrial]);
 
+  const pendingPaid = useRef<{ paid: string; gift: boolean; userId: string } | null>(null);
   useEffect(() => {
-    const paid = query().get('paid'); if (!paid) return;
-    const gift = query().get('gift') === '1';
-    navigate(`/g/${slug}`, true);
     if (!user) return;
+    const fromUrl = query().get('paid');
+    const pending = fromUrl
+      ? { paid: fromUrl, gift: query().get('gift') === '1', userId: user.id }
+      : pendingPaid.current?.userId === user.id ? pendingPaid.current : null;
+    if (!pending) return;
+    pendingPaid.current = pending;
+    if (fromUrl) navigate(`/g/${slug}`, true);
+    let live = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const { paid, gift } = pending;
     // A payment method that settles later (a bank payment, some wallets) comes back unpaid: the game unlocks when Stripe
     // confirms it, so the page says so and asks again for a while instead of claiming the purchase is complete.
     const confirm = (tries: number): void => void api<{ result: string }>('/billing/confirm', { body: { session_id: paid } }).then((r) => {
+      if (!live) return;
       if (r.result === 'unpaid') {
         if (tries === 0) toast(t('Your payment is still being processed. The game unlocks as soon as it goes through.', '你的付款仍在处理中，付款完成后游戏会立即解锁。'));
-        if (tries < 12) setTimeout(() => confirm(tries + 1), 10_000);
+        if (tries < 12) timer = setTimeout(() => confirm(tries + 1), 10_000);
+        else pendingPaid.current = null;
         return;
       }
+      pendingPaid.current = null;
       toast(r.result === 'gift' ? t('Gift sent. Your friend can play it now, and you both got a notification.', '礼物已送出。好友现在就能游玩，你们双方都收到了通知。')
         : r.result === 'blocked_refunded' ? t('Paid purchases are not available in the country of your billing address, so your payment was refunded in full.', '你账单地址所在的国家或地区不提供付费购买，你的付款已全额退回。')
         : r.result === 'unavailable_refunded' ? t('This game stopped being for sale before your payment went through, so your payment was refunded in full.', '这款游戏在你付款完成前已停止销售，你的付款已全额退回。')
@@ -348,9 +359,10 @@ export function Game({ slug }: { slug: string }) {
           : t('You already own this game, so this second payment was refunded in full.', '你已拥有这款游戏，本次重复付款已全额退回。'))
         : t('Purchase complete. Enjoy the game.', '购买成功，祝你玩得开心。'));
       void reload();
-    }, (e) => toast((e as Error).message, true));
+    }, (e) => { if (live) { pendingPaid.current = null; toast((e as Error).message, true); } });
     confirm(0);
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    return () => { live = false; if (timer) clearTimeout(timer); };
+  }, [user?.id, slug]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { markSeen(slug); }, [slug]);
 
   const auto = useRef(query().get('play') === '1');

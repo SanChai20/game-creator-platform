@@ -321,7 +321,7 @@ export async function enforceSandboxEntryGate(req: Request, env: Partial<Env>): 
   }
 
   // 2. Stripe HMAC-SHA256 verified webhook endpoints
-  if (method === 'POST' && (path === '/webhooks/stripe' || path === '/api/stripe/webhook')) {
+  if (method === 'POST' && (path === '/webhooks/stripe' || path === '/api/stripe/webhook' || path === '/api/v1/stripe/webhook')) {
     return null;
   }
 

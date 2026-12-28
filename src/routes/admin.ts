@@ -7,7 +7,7 @@ import { ChallengeError, clearDaily, schedule as dailySchedule, setDaily } from 
 import { loginIdOf, requireAdmin, type AppVariables } from '../auth';
 import { hasStrongFactor, requireMfa } from '../mfa';
 import type {} from '../sandbox/stage';
-import { freeSkillShared, liftTakedown, recordPurchase } from '../earnings';
+import { freeSkillShared, keptFeeSql, keptGrossSql, keptNetSql, liftTakedown, recordPurchase } from '../earnings';
 import { adminRefund, adminRefundRequests, adminRefundRequestsPage, decideRefund, failedRefunds, resolveFailedRefund, setRefundReview, stripePay } from '../refunds';
 import { adminAct, adminCases, caseById, caseView } from '../purchase-help';
 import { confirmedFindings, getProject, getVersion, logEvent } from '../projects';
@@ -157,17 +157,17 @@ admin.get('/overview', async (c) => {
     db.prepare("SELECT COUNT(*) AS n, SUM(CASE WHEN creator = 1 AND (creator_plan IS NOT 'term' OR creator_until > ?2) THEN 1 ELSE 0 END) AS creators, SUM(CASE WHEN created_at >= ?1 THEN 1 ELSE 0 END) AS new30 FROM users").bind(t30, now()).first<any>(),
     db.prepare("SELECT COUNT(*) AS n, SUM(status = 'live') AS live, SUM(status = 'live' AND price_cents > 0) AS paid, SUM(status = 'draft') AS draft, SUM(status = 'offline') AS offline, SUM(status = 'removed') AS removed FROM projects").first<any>(),
     db.prepare('SELECT COALESCE(SUM(plays), 0) AS plays, COALESCE(SUM(seconds), 0) AS seconds, COALESCE(SUM(sessions), 0) AS sessions FROM game_daily WHERE day >= ?').bind(since).first<any>(),
-    db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS gross, COALESCE(SUM(fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS fees, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net, COALESCE(SUM(CASE WHEN created_at >= ?1 THEN price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1) ELSE 0 END), 0) AS gross30, COALESCE(SUM(CASE WHEN created_at >= ?1 THEN fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1) ELSE 0 END), 0) AS fees30 FROM purchases WHERE status = 'paid' AND currency = 'usd' AND provider != 'kept'").bind(t30).first<any>(),
+    db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(${keptGrossSql()}), 0) AS gross, COALESCE(SUM(${keptFeeSql()}), 0) AS fees, COALESCE(SUM(${keptNetSql()}), 0) AS net, COALESCE(SUM(CASE WHEN created_at >= ?1 THEN ${keptGrossSql()} ELSE 0 END), 0) AS gross30, COALESCE(SUM(CASE WHEN created_at >= ?1 THEN ${keptFeeSql()} ELSE 0 END), 0) AS fees30 FROM purchases WHERE status = 'paid' AND currency = 'usd' AND provider != 'kept'`).bind(t30).first<any>(),
     db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(amount_cents), 0) AS total, COALESCE(SUM(CASE WHEN created_at >= ? THEN amount_cents ELSE 0 END), 0) AS total30 FROM payments WHERE kind = 'creator_fee' AND status IN ('paid', 'revoked') AND provider = 'stripe' AND currency = 'usd'").bind(t30).first<any>(),
     db.prepare('SELECT day, SUM(sessions) AS sessions, SUM(plays) AS plays, SUM(seconds) AS seconds FROM game_daily WHERE day >= ? GROUP BY day ORDER BY day').bind(since).all(),
     db.prepare("SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') AS day, COUNT(*) AS n FROM users WHERE created_at >= ? GROUP BY day ORDER BY day").bind(t30).all(),
-    db.prepare("SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') AS day, COUNT(*) AS n, SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)) AS gross, SUM(fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)) AS fees FROM purchases WHERE status = 'paid' AND currency = 'usd' AND provider != 'kept' AND created_at >= ? GROUP BY day ORDER BY day").bind(t30).all(),
+    db.prepare(`SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') AS day, COUNT(*) AS n, SUM(${keptGrossSql()}) AS gross, SUM(${keptFeeSql()}) AS fees FROM purchases WHERE status = 'paid' AND currency = 'usd' AND provider != 'kept' AND created_at >= ? GROUP BY day ORDER BY day`).bind(t30).all(),
     db.prepare("SELECT e.kind, e.detail, e.version, e.created_at, p.id, p.title, p.slug, u.email FROM events e JOIN projects p ON p.id = e.project_id JOIN users u ON u.id = p.owner_id WHERE e.kind IN ('copy_flagged', 'not_game_flagged', 'player_report', 'content_flagged', 'cover_unreviewed', 'listing_changed', 'auto_hidden') ORDER BY e.id DESC LIMIT 30").all(),
     db.prepare("SELECT purpose, SUM(calls) AS calls FROM ai_usage WHERE day >= ? AND purpose NOT LIKE 'acct:%' GROUP BY purpose").bind(since).all(),
     db.prepare('SELECT job, last_run_at, last_ok_at, last_error, last_error_at, runs FROM job_runs').all<Record<string, any>>(),
     currentPicks(db),
     // build skill sales (the Creator Store), counted apart from game sales
-    db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS gross, COALESCE(SUM(fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS fees, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net, COALESCE(SUM(CASE WHEN created_at >= ?1 THEN price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1) ELSE 0 END), 0) AS gross30, COALESCE(SUM(CASE WHEN created_at >= ?1 THEN fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1) ELSE 0 END), 0) AS fees30, (SELECT COUNT(*) FROM projects WHERE status = 'live' AND open_implementation = 1) AS shared, (SELECT COUNT(*) FROM projects WHERE status = 'live' AND open_implementation = 1 AND skill_price_cents > 0) AS paid FROM skill_purchases WHERE status = 'paid' AND currency = 'usd'").bind(t30).first<any>(),
+    db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(${keptGrossSql()}), 0) AS gross, COALESCE(SUM(${keptFeeSql()}), 0) AS fees, COALESCE(SUM(${keptNetSql()}), 0) AS net, COALESCE(SUM(CASE WHEN created_at >= ?1 THEN ${keptGrossSql()} ELSE 0 END), 0) AS gross30, COALESCE(SUM(CASE WHEN created_at >= ?1 THEN ${keptFeeSql()} ELSE 0 END), 0) AS fees30, (SELECT COUNT(*) FROM projects WHERE status = 'live' AND open_implementation = 1) AS shared, (SELECT COUNT(*) FROM projects WHERE status = 'live' AND open_implementation = 1 AND skill_price_cents > 0) AS paid FROM skill_purchases WHERE status = 'paid' AND currency = 'usd'`).bind(t30).first<any>(),
     db.prepare("SELECT SUM(CASE WHEN status IN ('pending', 'sending') THEN 1 ELSE 0 END) AS pending, SUM(CASE WHEN status = 'dead' THEN 1 ELSE 0 END) AS dead FROM email_outbox").first<{ pending: number | null; dead: number | null }>().catch(() => ({ pending: 0, dead: 0 })),
   ]);
   // the scheduled jobs (src/rankings.ts): each one's last run, so a stuck job shows without anyone having to watch it
@@ -363,8 +363,8 @@ admin.get('/games', async (c) => {
        (SELECT COALESCE(SUM(size), 0) FROM files f WHERE f.project_id = p.id) AS used_bytes,
        u.name AS author, u.email AS author_email,
        (SELECT COALESCE(SUM(plays), 0) FROM game_daily d WHERE d.project_id = p.id AND d.day >= ?3) AS plays7,
-       (SELECT COALESCE(SUM(net_cents), 0) FROM purchases x WHERE x.project_id = p.id AND x.status = 'paid' AND x.currency = 'usd') AS net,
-       (SELECT COALESCE(SUM(fee_cents), 0) FROM purchases x WHERE x.project_id = p.id AND x.status = 'paid' AND x.currency = 'usd') AS fees,
+       (SELECT COALESCE(SUM(${keptNetSql('x.')}), 0) FROM purchases x WHERE x.project_id = p.id AND x.status = 'paid' AND x.currency = 'usd') AS net,
+       (SELECT COALESCE(SUM(${keptFeeSql('x.')}), 0) FROM purchases x WHERE x.project_id = p.id AND x.status = 'paid' AND x.currency = 'usd') AS fees,
        (SELECT COALESCE(SUM(count), 0) FROM client_errors e WHERE e.project_id = p.id AND e.env = 'live') AS errors
      FROM projects p JOIN users u ON u.id = p.owner_id WHERE ?1 = '' OR p.title LIKE ?2 ESCAPE '\\' OR p.slug LIKE ?2 ESCAPE '\\' OR u.email LIKE ?2 ESCAPE '\\'
      ORDER BY (p.status = 'live') DESC, p.plays DESC, p.updated_at DESC, p.id DESC LIMIT ?4 OFFSET ?5`).bind(q, like, since, pg.limit, pg.offset).all<any>();

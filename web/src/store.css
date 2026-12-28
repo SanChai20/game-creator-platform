@@ -765,9 +765,10 @@
 /* ---- Centered task pages (Redeem, Device, Playtest, 404) & responsive code input ------- */
 .pl-task { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; text-align: center; gap: 32px; padding: clamp(40px, 8vw, 120px) 0 40px; }
 .pl-task > * { max-width: 100%; }
-.pl-task h1 { font-size: var(--fs-5xl); max-width: 14ch; }
+.pl-task > h1 { font-size: var(--fs-5xl); max-width: 14ch; }
 .pl-task > p { color: var(--text-2); font-size: var(--fs-lg); max-width: 48ch; }
 .pl-task .panel { width: min(560px, 100%); display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; padding: var(--card-pad, 32px); border-radius: var(--r-2xl); background: var(--surface); text-align: left; }
+.pl-task .panel h1 { font-size: clamp(26px, 3vw, 38px); line-height: 1.08; max-width: 100%; overflow-wrap: break-word; }
 @media (max-width: 560px) { .pl-task .panel { padding: 20px; } }
 .device-pairing { overflow-wrap: anywhere; }
 .device-pairing .device-review { width: min(640px, 100%); }

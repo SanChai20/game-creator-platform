@@ -19,7 +19,8 @@ const filters = (): [PurchaseFilterStatus, string][] => [
   ['paid', t('Completed', '已完成')],
   ['refunded', t('Refunded', '已退款')],
 ];
-function purchaseBadge(status: string) {
+function purchaseBadge(status: string, refundStatus?: string | null) {
+  if (status === 'paid' && refundStatus === 'refunding') return <Badge tone="warn">{t('Refund processing', '退款处理中')}</Badge>;
   if (status === 'dispute_won' || status === 'won_duplicate') return <StatusBadge status="paid" />;
   if (status === 'dispute_lost') return <Badge tone="bad">{t('Payment reversed', '款项已退回')}</Badge>;
   return <StatusBadge status={status} />;
@@ -106,7 +107,7 @@ export function Purchases() {
                     {x.gifted_by ? ` · ${t('Gift from {name}', '来自 {name} 的礼物', { name: x.gifted_by.name })}` : x.gifted_to ? ` · ${t('To {name}', '送给 {name}', { name: x.gifted_to.name })}` : ''}
                   </small>
                 </div>
-                {x.help && x.help.status !== 'resolved' && x.help.last_from !== 'buyer' ? <Badge tone="info">{t('New reply', '新回复')}</Badge> : purchaseBadge(x.status)}
+                {x.help && x.help.status !== 'resolved' && x.help.last_from !== 'buyer' ? <Badge tone="info">{t('New reply', '新回复')}</Badge> : purchaseBadge(x.status, x.refund?.request?.status)}
                 <span className="amt">{x.takedown_refund ? `-${price(x.price_cents)}` : x.gift ? t('Gift', '礼物') : (x.status === 'refunded' || x.status === 'dispute_lost' ? `-${price(x.price_cents)}` : price(x.price_cents))}</span>
               </button>
             ))}
@@ -126,7 +127,7 @@ export function Purchases() {
                 <dl className="pl-facts">
                   <div><dt>{t('Order ID', '订单编号')}</dt><dd className="hc-code">{sel.id.slice(0, 14)}</dd></div>
                   <div><dt>{t('Amount', '支付金额')}</dt><dd>{sel.takedown_refund ? price(sel.price_cents) : sel.gift ? t('Gift', '礼物') : price(sel.price_cents)}</dd></div>
-                  <div><dt>{t('Status', '状态')}</dt><dd>{purchaseBadge(sel.status)}</dd></div>
+                  <div><dt>{t('Status', '状态')}</dt><dd>{purchaseBadge(sel.status, sel.refund?.request?.status)}</dd></div>
                   <div><dt>{t('Date', '日期')}</dt><dd>{date(sel.created_at)}</dd></div>
                   {sel.refunded_at && <div><dt>{t('Refunded', '退款时间')}</dt><dd>{date(sel.refunded_at)}</dd></div>}
                 </dl>

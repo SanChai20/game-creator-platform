@@ -223,5 +223,19 @@ export async function setMark(env: Env, key: string, ttlS: number): Promise<void
 export async function hasMark(env: Env, key: string): Promise<boolean> {
   return !!(await env.DB.prepare('SELECT 1 FROM rate_limits WHERE k = ? AND reset_at > ?').bind(key, now()).first());
 }
+/** Atomically claims a mark with expiry in rate_limits (n = 0). Returns true only for the single caller that wins an
+ *  absent or expired key; concurrent callers see false so one-shot side effects (such as webhook emails) never race. */
+export async function claimMark(env: Env, key: string, ttlS: number): Promise<boolean> {
+  const t = now();
+  const r = await env.DB.prepare(
+    `INSERT INTO rate_limits (k, n, reset_at) VALUES (?1, 0, ?2)
+     ON CONFLICT(k) DO UPDATE SET n = 0, reset_at = excluded.reset_at WHERE rate_limits.reset_at <= ?3`,
+  ).bind(key, t + ttlS * 1000, t).run();
+  return (r.meta?.changes ?? 0) === 1;
+}
+/** Releases a previously claimed mark so a failed side effect can be retried. */
+export async function releaseMark(env: Env, key: string): Promise<void> {
+  await env.DB.prepare('DELETE FROM rate_limits WHERE k = ?').bind(key).run();
+}
 
 export const newUserId = () => 'u_' + rid(14);

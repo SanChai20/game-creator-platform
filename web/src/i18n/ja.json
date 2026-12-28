@@ -7404,5 +7404,11 @@
   "Type the event name ({title}) to confirm": "確認のためイベント名（{title}）を入力してください",
   "Smallest cash prize": "賞金の最低額",
   "View currently supported countries & regions for selling accounts ({n})": "販売アカウントを開設できる現在の対象国・地域を表示（全 {n} 件）",
-  "Creators living elsewhere can still create and publish free games without a creator license.": "その他の国・地域にお住まいのクリエイターも、クリエイターライセンスなしで無料ゲームを作成・公開できます。"
+  "Creators living elsewhere can still create and publish free games without a creator license.": "その他の国・地域にお住まいのクリエイターも、クリエイターライセンスなしで無料ゲームを作成・公開できます。",
+  "Refund processing": "返金処理中",
+  "Started {when}. Our payment provider is processing your refund, and we will email you when it completes.": "{when} に開始されました。決済代行会社が返金を処理しており、完了次第メールでお知らせします。",
+  "Refund started. Our payment provider is processing it, and we will email you when it completes.": "返金を開始しました。決済代行会社が処理しており、完了次第メールでお知らせします。",
+  "Dispute open in Stripe": "Stripe で異議申し立て中",
+  "Platform purchase help cases from buyers. Card disputes (chargebacks) are handled by the creator in their Stripe account and show as Disputed under Sales.": "購入者からプラットフォームに寄せられた購入サポート案件です。カードの異議申し立て（チャージバック）はクリエイターが自身の Stripe アカウントで対応し、「販売」タブに「異議申し立て中」と表示されます。",
+  "A buyer has a checkout in progress on this selling account. Wait for it to finish or expire before changing countries.": "この販売アカウントで現在購入手続きを進めている購入者がいます。国・地域を変更する前に、手続きが完了するか期限切れになるまでお待ちください。"
 }

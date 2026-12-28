@@ -410,7 +410,7 @@ test('F10: the page learns which account a code is for (masked email) without us
   assert.equal(maskEmail('a@b.co'), 'a•••@b.co');
   const api = readFileSync(new URL('../src/routes/api/auth.ts', import.meta.url), 'utf8');
   assert.match(api, /api\.post\('\/auth\/handoff\/peek'/);
-  assert.match(api, /if \(c\.get\('user'\) \|\| b\.decline === true\) \{ if \(code\) await dropHandoff/);
+  assert.match(api, /if \(explicit \|\| b\.decline === true\) \{ if \(code\) await dropHandoff/);
   // the page no longer signs in on arrival: it asks first
   const main = readFileSync(new URL('../web/src/main.tsx', import.meta.url), 'utf8');
   assert.match(main, /<HandoffPrompt account=\{handoff\}/);

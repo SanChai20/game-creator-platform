@@ -22,6 +22,14 @@ export function cutPercent(s: FeeSettings, open: boolean): number {
   return open ? s.platform_fee_open_percent : s.platform_fee_percent;
 }
 
+/** SQL expressions for what remains of a paid USD sale after any partial refund, rounded to whole cents to match
+ *  `formatSaleBreakdown` (keeping `fees + net === gross` whenever `fee_cents + net_cents === price_cents`). */
+export const keptGrossSql = (p = '') => `MAX(0, ${p}price_cents - COALESCE(${p}refunded_cents, 0))`;
+export const keptFeeSql = (p = '') =>
+  `CAST(ROUND(${p}fee_cents * ${keptGrossSql(p)} * 1.0 / MAX(${p}price_cents, 1)) AS INTEGER)`;
+export const keptNetSql = (p = '') =>
+  `CASE WHEN ${p}fee_cents + ${p}net_cents = ${p}price_cents THEN ${keptGrossSql(p)} - ${keptFeeSql(p)} ELSE CAST(ROUND(${p}net_cents * ${keptGrossSql(p)} * 1.0 / MAX(${p}price_cents, 1)) AS INTEGER) END`;
+
 /** A game (or gift) sale's split of a price in cents: the platform's commission and what is left for the creator. */
 export function splitSale(baseCents: number, s: FeeSettings, open = false): { fee: number; net: number; cut: number; cut_percent: number; bps: number } {
   const bps = commissionBps({ ...s, skill_fee_percent: 0 }, 'game', open), { platform, creator } = split(baseCents, bps);

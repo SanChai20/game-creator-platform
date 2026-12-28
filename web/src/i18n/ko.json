@@ -7404,5 +7404,11 @@
   "Type the event name ({title}) to confirm": "확인하려면 이벤트 이름({title})을 입력하세요",
   "Smallest cash prize": "최소 상금",
   "View currently supported countries & regions for selling accounts ({n})": "현재 판매 계정을 개설할 수 있는 지원 국가/지역 보기({n}곳)",
-  "Creators living elsewhere can still create and publish free games without a creator license.": "그 외 국가/지역에 거주하는 크리에이터도 크리에이터 라이선스 없이 무료 게임을 제작하고 출시할 수 있습니다."
+  "Creators living elsewhere can still create and publish free games without a creator license.": "그 외 국가/지역에 거주하는 크리에이터도 크리에이터 라이선스 없이 무료 게임을 제작하고 출시할 수 있습니다.",
+  "Refund processing": "환불 처리 중",
+  "Started {when}. Our payment provider is processing your refund, and we will email you when it completes.": "{when}에 시작되었습니다. 결제 대행사가 환불을 처리 중이며 완료되면 이메일로 알려 드립니다.",
+  "Refund started. Our payment provider is processing it, and we will email you when it completes.": "환불이 시작되었습니다. 결제 대행사가 처리 중이며 완료되면 이메일로 알려 드립니다.",
+  "Dispute open in Stripe": "Stripe에서 분쟁 처리 중",
+  "Platform purchase help cases from buyers. Card disputes (chargebacks) are handled by the creator in their Stripe account and show as Disputed under Sales.": "구매자가 플랫폼에 접수한 구매 문의 건입니다. 카드 분쟁(차지백)은 크리에이터가 자신의 Stripe 계정에서 직접 처리하며, '판매' 탭에 '분쟁 중'으로 표시됩니다.",
+  "A buyer has a checkout in progress on this selling account. Wait for it to finish or expire before changing countries.": "이 판매 계정에서 결제를 진행 중인 구매자가 있습니다. 국가를 변경하기 전에 결제가 완료되거나 만료될 때까지 기다려 주세요."
 }

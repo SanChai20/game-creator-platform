@@ -15,7 +15,7 @@ import { activeOfficialJamEntry, getProject, logEvent } from './projects';
 import { getSettings, type Settings } from './settings';
 import { usd } from './money';
 import { requireMonetizationLicense } from './license';
-import { ownsSkill, requireSeller, sellerBlock, splitSkillSale } from './earnings';
+import { keptFeeSql, keptGrossSql, keptNetSql, ownsSkill, requireSeller, sellerBlock, splitSkillSale } from './earnings';
 import { saleStopped } from './risk';
 import { buildImplementation } from './implementations';
 import { now, parseJson } from './util';
@@ -528,8 +528,8 @@ export async function skillForAgent(env: Env, origin: string, p: Project, versio
 /** Skill sales of one creator, apart from game sales. */
 export async function skillSalesOf(env: Env, ownerId: string) {
   const [total, byGame] = await Promise.all([
-    env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS gross, COALESCE(SUM(fee_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS fees, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net FROM skill_purchases WHERE owner_id = ? AND status = 'paid' AND currency = 'usd'").bind(ownerId).first<{ n: number; gross: number; fees: number; net: number }>(),
-    env.DB.prepare("SELECT p.id, p.title, p.slug, p.skill_copies AS copies, COUNT(x.id) AS n, COALESCE(SUM(x.price_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)), 0) AS gross, COALESCE(SUM(x.fee_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)), 0) AS fees, COALESCE(SUM(x.net_cents * MAX(0, x.price_cents - x.refunded_cents) / MAX(x.price_cents, 1)), 0) AS net FROM projects p LEFT JOIN skill_purchases x ON x.project_id = p.id AND x.status = 'paid' AND x.currency = 'usd' WHERE p.owner_id = ? AND (p.open_implementation = 1 OR x.id IS NOT NULL) GROUP BY p.id ORDER BY net DESC, copies DESC").bind(ownerId).all<any>(),
+    env.DB.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(${keptGrossSql()}), 0) AS gross, COALESCE(SUM(${keptFeeSql()}), 0) AS fees, COALESCE(SUM(${keptNetSql()}), 0) AS net FROM skill_purchases WHERE owner_id = ? AND status = 'paid' AND currency = 'usd'`).bind(ownerId).first<{ n: number; gross: number; fees: number; net: number }>(),
+    env.DB.prepare(`SELECT p.id, p.title, p.slug, p.skill_copies AS copies, COUNT(x.id) AS n, COALESCE(SUM(${keptGrossSql('x.')}), 0) AS gross, COALESCE(SUM(${keptFeeSql('x.')}), 0) AS fees, COALESCE(SUM(${keptNetSql('x.')}), 0) AS net FROM projects p LEFT JOIN skill_purchases x ON x.project_id = p.id AND x.status = 'paid' AND x.currency = 'usd' WHERE p.owner_id = ? AND (p.open_implementation = 1 OR x.id IS NOT NULL) GROUP BY p.id ORDER BY net DESC, copies DESC`).bind(ownerId).all<any>(),
   ]);
   return { total: total || { n: 0, gross: 0, fees: 0, net: 0 }, by_game: byGame.results };
 }
