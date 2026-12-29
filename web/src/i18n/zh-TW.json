@@ -7429,5 +7429,7 @@
   "Refund started. Our payment provider is processing it, and we will email you when it completes.": "退款已發起。支付服務商正在處理中，完成後我們會以電子郵件通知你。",
   "Dispute open in Stripe": "Stripe 爭議處理中",
   "Platform purchase help cases from buyers. Card disputes (chargebacks) are handled by the creator in their Stripe account and show as Disputed under Sales.": "此處顯示買家向平台發起的購買求助案件。銀行卡爭議（拒付）由創作者在其 Stripe 帳戶中處理，並在「銷售記錄」中顯示為「有爭議」。",
-  "A buyer has a checkout in progress on this selling account. Wait for it to finish or expire before changing countries.": "有買家正在此收款商戶帳戶上進行結帳。請等待其完成或過期後再更改國家/地區。"
+  "A buyer has a checkout in progress on this selling account. Wait for it to finish or expire before changing countries.": "有買家正在此收款商戶帳戶上進行結帳。請等待其完成或過期後再更改國家/地區。",
+  "Interactive toys": "互動小玩具",
+  "Drop toys again": "重新掉落玩具"
 }

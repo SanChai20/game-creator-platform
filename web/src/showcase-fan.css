@@ -1,0 +1,478 @@
+/* ==========================================================================
+   HearthCade Fanned Card Showcase & Physics Toy Tray (showcase-fan.css)
+   - Wider than Pillowfort to fit HearthCade's 1440px wrap and 16:9 covers.
+   - Zero box borders, zero accent bars, zero violet.
+   - Explicit stacking isolation keeps internal z-index (40..110) safely below
+     .pl-top (50), .pl-dock (50), search popovers, and modals (120).
+   ========================================================================== */
+
+.pl-shell { position: relative; }
+
+.pl-showcase {
+  position: relative;
+  isolation: isolate;
+  z-index: 2;
+  width: 100%;
+  container: showcase / inline-size;
+  padding: clamp(12px, 1.8vw, 22px) 0 4px;
+  overflow: visible;
+}
+
+.pl-fan-stage {
+  --fan-w: min(620px, 46cqi);
+  --fan-pad: 16px;
+  --fan-pad-b: 20px;
+  --fan-r: 28px;
+  --fan-media-r: 18px;
+  position: relative;
+  width: 100%;
+  padding-block: clamp(14px, 2vw, 28px) clamp(12px, 1.8vw, 22px);
+  touch-action: pan-y;
+  outline: none;
+  cursor: grab;
+  overflow: visible;
+}
+.pl-fan-stage.is-dragging { cursor: grabbing; }
+.pl-fan-stage:focus-visible .pl-fan-card.is-front {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 5px;
+}
+
+.pl-fan-deck {
+  position: relative;
+  width: 100%;
+  min-height: 320px;
+}
+
+/* Invisible flow spacer matching the front card's exact geometry & fixed 2-line title height. */
+.pl-fan-spacer {
+  visibility: hidden;
+  pointer-events: none;
+  width: var(--fan-w);
+  margin-inline: auto;
+  padding: var(--fan-pad) var(--fan-pad) var(--fan-pad-b);
+  border-radius: var(--fan-r);
+  box-sizing: border-box;
+}
+
+/* Individual fanned card (inline transform, z-index, opacity driven by rAF spring). */
+.pl-fan-card {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: var(--fan-w);
+  margin-left: calc(var(--fan-w) / -2);
+  padding: var(--fan-pad) var(--fan-pad) var(--fan-pad-b);
+  border-radius: var(--fan-r);
+  background: var(--key);
+  color: var(--on-key);
+  box-shadow: var(--shadow-2);
+  transform-origin: 50% 50%;
+  will-change: transform, opacity;
+  user-select: none;
+  -webkit-user-drag: none;
+  overflow: hidden;
+  cursor: pointer;
+}
+.pl-fan-card.is-front {
+  box-shadow: var(--shadow-3);
+  cursor: grab;
+}
+.pl-fan-stage.is-dragging .pl-fan-card { cursor: grabbing; }
+
+/* Non-front cards capture clicks on the card wrapper so clicking always rotates that card forward. */
+.pl-fan-card.is-side .pl-fan-media,
+.pl-fan-card.is-side .pl-fan-acts,
+.pl-fan-card.is-side .pl-fan-acts a,
+.pl-fan-card.is-side .pl-fan-acts button {
+  pointer-events: none;
+}
+
+/* Dimming scrim overlay driven by the same spring loop (0 on front & hovered side card). */
+.pl-fan-scrim {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: #000000;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 4;
+}
+
+/* ---- 16:9 Media frame ---- */
+.pl-fan-media-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.pl-fan-media {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--fan-media-r);
+  overflow: hidden;
+  background: rgb(0 0 0 / .16);
+}
+.pl-fan-media img,
+.pl-fan-media video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.pl-fan-badges {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.pl-fan-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: rgb(0 0 0 / .56);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 650;
+  line-height: 1;
+  white-space: nowrap;
+}
+.pl-fan-pill.is-live i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ff5a4a;
+  animation: hc-pulse 1.8s ease-in-out infinite;
+}
+
+/* ---- Card footer: full-width title + tagline/actions row ---- */
+.pl-fan-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 4px 0;
+  min-width: 0;
+  container-type: inline-size;
+}
+
+.pl-fan-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  overflow: hidden;
+  min-height: 26px;
+}
+.pl-fan-meta span {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: rgb(0 0 0 / .15);
+  color: var(--on-key);
+  font-size: 12.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  flex: none;
+}
+
+/* Full-width title with dynamic scaling and fixed 2-line min-height so every card is identical height. */
+.pl-fan-title {
+  margin: 0;
+  width: 100%;
+  font-family: var(--font-display);
+  font-stretch: var(--wdth-display);
+  font-weight: 850;
+  letter-spacing: -.028em;
+  line-height: 1.18;
+  font-size: clamp(18px, min(32px, calc(94cqi / var(--title-em, 8)), calc(176cqi / var(--title-len, 10))), 32px);
+  min-height: calc(2 * 1.18em);
+  padding-bottom: .12em;
+  margin-bottom: -.12em;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: break-word;
+  color: var(--on-key);
+}
+:lang(zh) .pl-fan-title,
+:lang(ja) .pl-fan-title,
+:lang(ko) .pl-fan-title {
+  font-size: clamp(18px, min(30px, calc(94cqi / var(--title-em, 6)), calc(170cqi / var(--title-len, 10))), 30px);
+}
+
+.pl-fan-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  min-width: 0;
+  padding-top: 2px;
+}
+
+.pl-fan-blurb {
+  margin: 0;
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  color: var(--on-key);
+  opacity: .88;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pl-fan-acts {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+
+/* Match HearthCade Key Colour button tokens from .pl-stage */
+.pl-fan-card .hc-btn--onkey {
+  --b-bg: var(--on-key);
+  --b-fg: var(--key);
+  --b-hover: rgb(255 255 255 / .9);
+}
+.pl-fan-card .hc-btn--tint {
+  --b-bg: rgb(0 0 0 / .16);
+  --b-fg: var(--on-key);
+  --b-hover: rgb(0 0 0 / .24);
+}
+:is(.pl-fan-card, .pl-fan-spacer) .hc-btn {
+  height: 46px;
+  padding-inline: 18px;
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+}
+
+/* ---- Below-stack controls: prev / See all / next + dots ---- */
+.pl-fan-controls {
+  position: relative;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: clamp(14px, 1.8vw, 22px);
+}
+
+.pl-fan-nav {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  background: var(--fill);
+  color: var(--text);
+  transition: background-color var(--dur-fast), transform var(--dur) var(--ease-spring);
+}
+.pl-fan-nav:hover { background: var(--fill-2); }
+.pl-fan-nav:active { transform: scale(.92); }
+.pl-fan-nav.is-prev svg { transform: scaleX(-1); }
+.pl-fan-nav svg { width: 18px; height: 18px; }
+
+.pl-fan-all {
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
+}
+.pl-fan-all:hover { background: var(--rise); }
+
+/* ---- Interactive 2D Physics Toy Layer (full .pl-shell portal, zero middle barrier) ---- */
+.pl-toys-arena {
+  position: absolute;
+  inset: 0;
+  z-index: 25;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+/* Keep Home cards anchored to exact layout bounds during scroll (opacity-only entry, zero Y-translate/scale)
+   so resting physics toys never float above or sink into cards when scrolling up and down. */
+@supports (animation-timeline: view()) {
+  :root[data-site="play"] .pl-shell.pl-has-toys .pl-main > .route > .pl-sec > :is(.pl-rail, .pl-rank, .pl-tiles) > * {
+    animation-name: pl-sec-in;
+    translate: none;
+    scale: none;
+  }
+}
+
+.pl-toy {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-drag: none;
+  transform-origin: 50% 50%;
+  will-change: transform;
+  filter: drop-shadow(0 8px 14px rgb(0 0 0 / .34));
+  transition: filter var(--dur-fast);
+}
+.pl-toy:hover {
+  filter: drop-shadow(0 12px 20px rgb(0 0 0 / .42)) brightness(1.04);
+}
+.pl-toy.is-grabbed {
+  cursor: grabbing;
+  z-index: 5;
+  filter: drop-shadow(0 18px 28px rgb(0 0 0 / .5)) brightness(1.06);
+}
+.pl-toy img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+  transition: transform 90ms var(--ease-spring);
+}
+.pl-toy.is-grabbed img {
+  transform: scale(1.06);
+}
+
+.pl-toys-reset {
+  position: fixed;
+  right: 18px;
+  bottom: max(22px, env(safe-area-inset-bottom, 0px));
+  z-index: 40;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  background: var(--surface);
+  color: var(--text-2);
+  opacity: .78;
+  pointer-events: auto;
+  box-shadow: var(--shadow-2);
+  transition: opacity var(--dur-fast), color var(--dur-fast), background-color var(--dur-fast), transform var(--dur) var(--ease-spring);
+}
+.pl-toys-reset:hover {
+  opacity: 1;
+  color: var(--text);
+  background: var(--rise);
+}
+.pl-toys-reset:active { transform: scale(.9) rotate(-35deg); }
+
+/* ---- Skeleton state matching the fanned deck geometry ---- */
+.pl-showcase.is-sk {
+  padding-bottom: clamp(48px, 6vw, 72px);
+}
+.pl-fan-sk-card {
+  position: relative;
+  width: var(--fan-w);
+  margin-inline: auto;
+  padding: var(--fan-pad) var(--fan-pad) var(--fan-pad-b);
+  border-radius: var(--fan-r);
+  background: var(--fill);
+}
+.pl-fan-sk-side {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: var(--fan-w);
+  height: 100%;
+  margin-left: calc(var(--fan-w) / -2);
+  border-radius: var(--fan-r);
+  background: var(--fill);
+  opacity: .55;
+  pointer-events: none;
+}
+.pl-fan-sk-side.l1 { transform: translate3d(-41%, -1.5%, 0) rotate(-11deg) scale(.78); z-index: 2; }
+.pl-fan-sk-side.r1 { transform: translate3d(41%, -1.5%, 0) rotate(11deg) scale(.78); z-index: 2; }
+.pl-fan-sk-side.l2 { transform: translate3d(-69%, -3%, 0) rotate(13deg) scale(.6); z-index: 1; opacity: .34; }
+.pl-fan-sk-side.r2 { transform: translate3d(69%, -3%, 0) rotate(-13deg) scale(.6); z-index: 1; opacity: .34; }
+.pl-fan-sk-card.is-front { z-index: 4; }
+
+/* ---- Responsive container queries ---- */
+@container showcase (max-width: 1040px) {
+  .pl-fan-stage {
+    --fan-w: min(560px, 62cqi);
+  }
+  .pl-fan-sk-side.l1 { transform: translate3d(-36%, -1.5%, 0) rotate(-10deg) scale(.78); }
+  .pl-fan-sk-side.r1 { transform: translate3d(36%, -1.5%, 0) rotate(10deg) scale(.78); }
+  .pl-fan-sk-side.l2 { transform: translate3d(-62%, -3%, 0) rotate(12deg) scale(.6); }
+  .pl-fan-sk-side.r2 { transform: translate3d(62%, -3%, 0) rotate(-12deg) scale(.6); }
+}
+
+@container showcase (max-width: 720px) {
+  .pl-fan-stage {
+    --fan-w: min(440px, 84cqi);
+    --fan-pad: 12px;
+    --fan-pad-b: 16px;
+    --fan-r: 22px;
+    --fan-media-r: 14px;
+  }
+  .pl-fan-title {
+    font-size: clamp(18px, min(26px, calc(96cqi / var(--title-em, 8)), calc(176cqi / var(--title-len, 10))), 26px);
+  }
+  :is(.pl-fan-card, .pl-fan-spacer) .hc-btn {
+    height: 42px;
+    padding-inline: 14px;
+  }
+  .pl-fan-sk-side.l1 { transform: translate3d(-26%, -1.5%, 0) rotate(-8deg) scale(.8); }
+  .pl-fan-sk-side.r1 { transform: translate3d(26%, -1.5%, 0) rotate(8deg) scale(.8); }
+  .pl-fan-sk-side.l2 { transform: translate3d(-46%, -3%, 0) rotate(10deg) scale(.62); }
+  .pl-fan-sk-side.r2 { transform: translate3d(46%, -3%, 0) rotate(-10deg) scale(.62); }
+}
+
+@media (max-width: 720px) {
+  .pl-showcase {
+    padding-bottom: 4px;
+  }
+  .pl-toys-reset {
+    right: 12px;
+    bottom: calc(var(--dock-h) + 28px + env(safe-area-inset-bottom, 0px));
+    width: 36px;
+    height: 36px;
+  }
+}
+
+@container showcase (max-width: 560px) {
+  .pl-fan-blurb { display: none; }
+  .pl-fan-acts {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  :is(.pl-fan-card, .pl-fan-spacer) .hc-btn {
+    width: 100%;
+    justify-content: center;
+    padding-inline: 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pl-fan-card,
+  .pl-toy,
+  .pl-toy img,
+  .pl-fan-nav {
+    transition: none;
+  }
+  .pl-fan-pill.is-live i {
+    animation: none;
+  }
+}
