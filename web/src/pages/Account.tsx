@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import qrcode from 'qrcode-generator';
 import { announceAuth } from '../account-sync';
-import { ago, api, navigate, t, useApp, useData } from '../lib';
+import { ago, api, navigate, t, useApp, useData, useLocation } from '../lib';
 import { ask } from '../ask';
 import { Badge, Button, Field, Icon, Input, ListPager, Notice, Segmented, keyStyle, useClientPage, type IconKind } from '../ui';
 import { Sk, Skeleton, SkBtn, SkLines, SkT, SkText } from '../ui/skeleton';
@@ -204,8 +204,31 @@ export const AccountSkeleton = ({ tfa }: { tfa?: boolean }) => {
 /** The signed-in person's own account: how they sign in, where they are signed in, notifications, privacy, deleting it. */
 export function Account() {
   const { user } = useApp(), { data, reload } = useData<AccountData>('/account');
+  const loc = useLocation();
   const gate = useConfirmGate(!!data?.passkeys.length, reload);
   const [on, setOn] = useSpy(useMemo(() => SECTIONS.map(([id]) => id), []));
+  const ready = !!user && !!data;
+  useEffect(() => {
+    if (!ready) return;
+    const syncHash = (behavior: ScrollBehavior) => {
+      const h = typeof location !== 'undefined' ? location.hash : '';
+      if (!h.startsWith('#acct-')) return;
+      const id = h.slice('#acct-'.length);
+      if (!SECTIONS.some(([s]) => s === id)) return;
+      setOn(id);
+      requestAnimationFrame(() => {
+        document.getElementById('acct-' + id)?.scrollIntoView({ behavior, block: 'start' });
+      });
+    };
+    syncHash('auto');
+    const onHash = () => syncHash('smooth');
+    window.addEventListener('hashchange', onHash);
+    window.addEventListener('popstate', onHash);
+    return () => {
+      window.removeEventListener('hashchange', onHash);
+      window.removeEventListener('popstate', onHash);
+    };
+  }, [ready, loc]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!user || !data) return <AccountSkeleton tfa={user?.two_factor} />;
   const site = currentSite();
   const tfa = data.two_factor.enabled, keys = data.passkeys.length;

@@ -499,16 +499,17 @@ function tokenCookie(token, base, secure, maxAge) {
 // Import maps are frozen with the platform origin of the day they were built. When the platform moved (its old
 // workers.dev address is switched off), platform-hosted modules (/vendor/, /kits/) must follow it or the game never loads.
 const PLATFORM_PATH = /^\/(vendor|kits)\//;
-function rehome(imports, platform) {
-  let p;
+function rehome(imports, platform, target = platform) {
+  let p, t;
   try { p = new URL(platform); } catch { return imports; }
+  try { t = new URL(target); } catch { t = p; }
   const out = {};
   for (const [k, v] of Object.entries(imports || {})) {
     let u = null;
     try { u = typeof v === 'string' ? new URL(v) : null; } catch { /* relative or bare: leave it */ }
-    const old = u && u.origin !== p.origin && PLATFORM_PATH.test(u.pathname)
-      && (/^game-creator-platform\.[a-z0-9-]+\.workers\.dev$/i.test(u.hostname) || u.hostname === 'www.' + p.hostname);
-    out[k] = old ? p.origin + u.pathname + u.search : v;
+    const platformHosted = u && PLATFORM_PATH.test(u.pathname)
+      && (u.origin === p.origin || /^game-creator-platform\.[a-z0-9-]+\.workers\.dev$/i.test(u.hostname) || u.hostname === 'www.' + p.hostname);
+    out[k] = platformHosted && u.origin !== t.origin ? t.origin + u.pathname + u.search : v;
   }
   return out;
 }
@@ -549,12 +550,13 @@ export function adapterScripts(engine, platform) {
 /** The folder of a page path, with its slashes: '/index.html' → '/', '/sub/game.html' → '/sub/'. */
 function dirOf(path) { const p = String(path || '/'); return p.slice(0, p.lastIndexOf('/') + 1) || '/'; }
 
-function inject(html, env, auth, token, base, page = '/') {
+function inject(html, env, auth, token, base, page = '/', reqOrigin = '') {
+  const plat = env.PLATFORM_SAME_ORIGIN === '1' && reqOrigin ? reqOrigin : env.PLATFORM;
   const manifest = JSON.parse(env.MANIFEST || '{}');
-  if (manifest.imports) manifest.imports = rehome(manifest.imports, env.PLATFORM);
+  if (manifest.imports) manifest.imports = rehome(manifest.imports, env.PLATFORM, plat);
   const isVerify = auth.k === 'verify';
   const cfg = {
-    api: env.PLATFORM, sites: framers(env), token, gameId: env.GAME_ID, slug: env.SLUG, title: env.TITLE, version: Number(env.VERSION), env: env.ENV, base,
+    api: plat, sites: framers(env), token, gameId: env.GAME_ID, slug: env.SLUG, title: env.TITLE, version: Number(env.VERSION), env: env.ENV, base,
     player: { id: auth.u, name: auth.n, guest: String(auth.u).startsWith('guest_') }, kind: isVerify ? 'player' : auth.k, session: auth.s,
   };
   // An engine export sees its address without the play token (the SDK's stable-url fix); the token path goes in <base>,
@@ -569,8 +571,8 @@ function inject(html, env, auth, token, base, page = '/') {
   if (fonts.length) cfg.fonts = fonts;
   const vCap = isVerify ? Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('') : '';
   let head = (tokenBase ? `<base href="${esc(tokenBase)}">` : '') + fonts.map((h) => `<link rel="preload" as="font" href="${esc(h)}" crossorigin data-gcp-font>`).join('')
-    + `<script>window.__GCP_CONFIG=${JSON.stringify(cfg).replace(/</g, '\\u003c')}${vCap ? `;window.__GCP_V=${JSON.stringify(vCap)}` : ''}</script><script src="${env.PLATFORM}/sdk/gcp.js"${vCap ? ` data-v="${vCap}"` : ''}></script>`
-    + adapterScripts(manifest.engine, env.PLATFORM);
+    + `<script>window.__GCP_CONFIG=${JSON.stringify(cfg).replace(/</g, '\\u003c')}${vCap ? `;window.__GCP_V=${JSON.stringify(vCap)}` : ''}</script><script src="${plat}/sdk/gcp.js"${vCap ? ` data-v="${vCap}"` : ''}></script>`
+    + adapterScripts(manifest.engine, plat);
   // One import map for the whole page. If the game wrote its own, leave it alone (browsers only honour the first).
   if (manifest.imports && Object.keys(manifest.imports).length && !/<script[^>]+type=["']importmap["']/i.test(html)) {
     head += `<script type="importmap">${JSON.stringify({ imports: manifest.imports }).replace(/</g, '\\u003c')}</script>`;
@@ -796,7 +798,7 @@ export async function handle(request, env, ctx, base = '') {
       'referrer-policy': 'strict-origin-when-cross-origin',
       ...isolationHeaders(env, true),
     });
-    return new Response(inject(await obj.text(), env, auth, token, base, encodeURI(path)), { headers });
+    return new Response(inject(await obj.text(), env, auth, token, base, encodeURI(path), url.origin), { headers });
   }
 
   // Every other file needs the same play token as the page (the page's cookie comes along with its own requests), so a

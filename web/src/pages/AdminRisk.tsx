@@ -319,7 +319,7 @@ function Decisions({ data, busy, noNote, run }: { data: any; busy: string; noNot
       )}
       <div className="surface ap-panel hc-col" style={{ gap: 10 }}>
         <b>{t('Confirm a finding', '确认违规认定')}</b>
-        <p className="hc-small hc-mute">{t('Choose what was found. The consequence is fixed by the risk model design (section 8.6): removal, holds, pause, suspension or ban follow from the finding.', '选择认定的违规类型。处理后果由风控模型设计（第 8.6 节）固定：下架、暂扣、暂停、停用或永久封禁都由认定类型决定。')}</p>
+        <p className="hc-small hc-mute">{t('Choose what was found. The consequence is fixed by the risk model design (section 8.6): removal, holds, pause, suspension or ban follow from the finding.', '选择认定的违规类型。处理后果由风控模型设计（第 8.6 节）固定：下架、暂扣、暂停、停用或永久封禁都由认定类型决定。').replace(/\s*[（(][^）)]*8\.6[^）)]*[）)]/g, '')}</p>
         <div className="hc-row wrap" style={{ gap: 8 }}>
           <Select value={finding} onChange={(e) => setFinding(e.target.value)} aria-label={t('Finding', '认定类型')}>{FINDINGS().map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select>
           {needsGame && <Select value={game} onChange={(e) => setGame(e.target.value)} aria-label={t('Game', '游戏')}><option value="">{t('Choose the game', '选择游戏')}</option>{games.map((g) => <option key={g.id} value={g.id}>{g.title} ({g.status})</option>)}</Select>}

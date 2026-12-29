@@ -94,7 +94,7 @@ export function ContinueRow({ onEmpty }: { onEmpty?: () => void }) {
       <div className="pl-continue" style={!rest.length ? { gridTemplateColumns: '1fr' } : undefined}>
         <Link to={lp.owned ? `/g/${lead.slug}?play=1` : `/g/${lead.slug}`} className="main" style={keyStyle(lead.slug)}>
           {lead.cover && <CoverImg g={lead} src={lead.cover} />}
-          <small>{whereLeft(lp)} · {ago(lp.last_played)}</small>
+          <small>{whereLeft(lp)} · {playTime(lp.seconds)}</small>
           <h2 className="hc-display">{lead.title}</h2>
           {lpct !== null && <div className="hc-meter"><i style={{ '--w': `${lpct}%` } as CSSProperties} /></div>}
         </Link>

@@ -10,7 +10,7 @@
 .pl-shell > .hc-wrap { flex: 1 0 auto; display: flex; flex-direction: column; }
 .pl-main { flex: 1 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--section-gap); padding-top: 8px; }
 .pl-main > * { min-width: 0; }
-.pl-main.tight { gap: min(48px, var(--section-gap)); }
+.pl-main.tight { gap: min(20px, var(--section-gap)); }
 .pl-loading-sections { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--section-gap); }
 .pl-sk-row-note { display: none; }
 @media (max-width: 860px) { .pl-sk-row-note { display: block; } }
@@ -352,7 +352,7 @@
 
 /* Page hero & filters */
 .pl-hero { display: grid; gap: 24px; padding-top: clamp(24px, 4vw, 56px); }
-.pl-hero h1 { font-size: min(var(--fs-5xl), 14vw); overflow-wrap: break-word; }
+.pl-hero h1 { font-size: min(var(--fs-5xl), 14vw); overflow-wrap: anywhere; min-width: 0; }
 .pl-hero p { font-size: var(--fs-lg); color: var(--text-2); max-width: 58ch; }
 .pl-hero .hc-row { margin-top: 8px; }
 .pl-filters { display: flex; align-items: center; gap: 12px 16px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
@@ -394,6 +394,10 @@
 /* A running game keeps small corners: the large card radius would cut off what a game draws in its corners. */
 .pl-gh .shot.is-playing .stage:not(.filled):not(:fullscreen) { border-radius: 10px; }
 .pl-gh .shot:not(.is-playing)::before { content: ""; display: block; aspect-ratio: 16 / 10; }
+@media (min-width: 961px) {
+  .pl-gh .shot:not(.is-playing),
+  .pl-gh .shot:not(.is-playing)::before { max-height: 520px; }
+}
 .pl-gh .shot img { width: 100%; height: 100%; object-fit: cover; }
 /* The poster starts at its natural height and fills the row if the information needs more room. */
 .pl-gh .shot:not(.is-playing) .stage:not(.filled):not(.immersive):not(:fullscreen) {
@@ -450,7 +454,7 @@
 .pl-gh.is-wide { scroll-margin-top: 92px; }
 @media (max-width: 960px) { .pl-gh > .buy .buy-fold, .pl-gh > .buy-rail { display: none; } .pl-gh.is-wide > .buy { display: grid; } }
 
-.pl-gtabs { position: sticky; top: 12px; z-index: var(--z-sticky); display: flex; flex-wrap: wrap; gap: 4px; padding: 6px; width: max-content; max-width: 100%; border-radius: 999px; background: var(--surface); box-shadow: var(--shadow-2); }
+.pl-gtabs { position: sticky; top: 12px; z-index: var(--z-sticky); display: flex; flex-wrap: wrap; gap: 4px; padding: 6px; margin-inline: auto; width: max-content; max-width: 100%; border-radius: 999px; background: var(--surface); box-shadow: var(--shadow-2); }
 .pl-gtabs a, .pl-gtabs button { flex: none; display: inline-flex; align-items: center; gap: 8px; height: 48px; padding: 0 22px; border-radius: 999px; color: var(--text-2); font-weight: 650; white-space: nowrap; }
 .pl-gtabs a:hover, .pl-gtabs button:hover { color: var(--text); background: var(--fill); }
 .pl-gtabs a[aria-current="true"], .pl-gtabs button[aria-selected="true"] { background: var(--text); color: var(--on-text); }
@@ -917,6 +921,7 @@ button.pl-receipt:hover, button.pl-receipt[aria-current="true"] { background: va
 .pl-foot .hc-spacer { min-width: 0; }
 @media (721px <= width <= 1100px) {
   /* Tablets: brand on its own line, then one row of links with the copyright at its end. */
+  .pl-foot { gap: 14px 24px; }
   .pl-foot > .hc-mark { flex-basis: 100%; }
   .pl-foot > .hc-spacer { display: none; }
   .pl-foot > span:last-child { margin-left: auto; }
@@ -929,7 +934,7 @@ button.pl-receipt:hover, button.pl-receipt[aria-current="true"] { background: va
 }
 
 /* Compat / Achievements / Devlog / Metadata cards on Play Game page */
-#about, #reviews, #community, #more, #at-a-glance, #compatibility, #languages { scroll-margin-top: 92px; }
+#about, #reviews, #community, #more, #at-a-glance, #compatibility, #languages { scroll-margin-top: calc(164px + env(safe-area-inset-top, 0px)); }
 .compat-list { display: grid; gap: 12px; }
 .compat-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-radius: 16px; background: var(--surface); }
 .compat-head { display: flex; align-items: center; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap; }
@@ -1008,6 +1013,9 @@ button.pl-receipt:hover, button.pl-receipt[aria-current="true"] { background: va
 /* Phones: the jam's big entry count is decoration only (aria-hidden); the hero stays one tight card. */
 @media (max-width: 720px) { .pl-jam-media.is-count { display: none; } }
 
+.pl-purchases.is-empty .pl-hero { padding-top: clamp(12px, 2vw, 24px); gap: 16px; }
+.pl-purchases.is-empty .hc-empty { padding: clamp(32px, 4vw, 44px) 24px; }
+
 /* The footer is a band that reaches the bottom of every page; the floating dock sits over its lower padding, so the
    footer never floats above empty space. Short pages still push it down (the shell is a min-height column). */
 .pl-shell { padding-bottom: 0; }
@@ -1015,7 +1023,7 @@ button.pl-receipt:hover, button.pl-receipt[aria-current="true"] { background: va
 .pl-foot {
   margin-top: 0;
   padding-top: 28px;
-  padding-bottom: calc(var(--dock-h) + 48px + env(safe-area-inset-bottom, 0px));
+  padding-bottom: calc(var(--dock-h) + 68px + env(safe-area-inset-bottom, 0px));
   background: transparent;
   border-top: 0;
 }

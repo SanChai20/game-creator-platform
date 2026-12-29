@@ -455,9 +455,9 @@ function Settings() {
                       {(d.options || []).map((o: string) => <option key={o} value={o}>{tr(o)}</option>)}
                     </Select>
                   ) : (
-                    <div className="hc-row" style={{ gap: 8 }}>
+                    <div className={d.type === 'text' ? 'hc-row adm-set-text' : 'hc-row'} style={{ gap: 8 }}>
                       {d.type === 'cents' && <span className="hc-mute">£</span>}
-                      <Input style={{ width: d.type === 'text' ? 'min(280px, 60vw)' : 160 }} mono={d.type !== 'text'} inputMode={d.type === 'text' ? 'text' : 'decimal'} value={v as string} onChange={(e) => setDraft({ ...draft, [k]: e.target.value })} />
+                      <Input style={{ width: d.type === 'text' ? '100%' : 160 }} mono={d.type !== 'text'} inputMode={d.type === 'text' ? 'text' : 'decimal'} value={v as string} onChange={(e) => setDraft({ ...draft, [k]: e.target.value })} />
                       {d.type === 'bytes' && <span className="hc-mute">MB</span>}
                     </div>
                   )}
@@ -867,7 +867,7 @@ function GameList() {
       <div style={{ maxWidth: 420 }}><SearchInput placeholder={GAMES_SEARCH()} value={q} onChange={(e) => setQ(e.target.value)} /></div>
       {error && !data ? <Fail error={error} retry={reload} /> : loading && !data ? <GamesTableSkeleton /> : (
         <>
-          <Table dense stickyEnd>
+          <Table dense stickyEnd className="adm-games-tbl">
             <thead><tr><th>{t('Game', '游戏')}</th><th>{t('Status', '状态')}</th><th className="n">{t('Price', '价格')}</th><th className="n">{t('Plays', '游玩')}</th><th className="n">{t('7 days', '近 7 天')}</th><th className="n">{t('Time', '时长')}</th><th className="n">{t('Rating', '评分')}</th><th className="n">{t('Sales', '销量')}</th><th className="n">{t('Fees', '平台分成')}</th><th className="n">{t('Errors', '错误')}</th><th className="n">{t('Storage', '存储空间')}</th><th /></tr></thead>
             <tbody>{data.games.map((g: any) => (
               <tr key={g.id}>
@@ -975,17 +975,18 @@ function MoneyRefunds({ stamp, bump }: { stamp: number; bump: () => void }) {
         : loading && !data ? <TableSk h={HEADS.refunds} />
         : data?.refunds?.length ? (
           <>
-            <Table stickyEnd>
+            <Table dense stickyEnd className="adm-money-tbl adm-refunds-tbl">
               <thead><tr><th>{t('Game', '游戏')}</th><th>{t('Buyer', '买家')}</th><th className="n">{t('Price', '价格')}</th><th>{t('Played', '已游玩')}</th><th>{t('Asked', '申请时间')}</th><th>{t('Status', '状态')}</th><th>{t('Books', '账目')}</th><th /></tr></thead>
               <tbody>{data.refunds.map((r: any) => <tr key={r.id}>
-                <td><Link className="hc-link" to={`/g/${r.slug}`}>{r.title}</Link>{r.note && <div className="hc-small" style={{ maxWidth: 280, whiteSpace: 'pre-wrap' }}>“{r.note}”</div>}</td>
+                <td><Link className="hc-link" to={`/g/${r.slug}`}>{r.title}</Link>{r.note && <div className="hc-small" style={{ whiteSpace: 'pre-wrap' }}>“{r.note}”</div>}</td>
                 <td className="hc-mute">{r.buyer || '—'}{r.buyer_review_at && <div><Badge dot={false} tone="accent">{t('no self-service', '无自助退款')}</Badge></div>}</td>
                 <td className="n">{money(r.price_cents, r.currency)}</td>
-                <td className="hc-small">{t('{n} min', '{n} 分钟', { n: Math.floor((r.played_seconds || 0) / 60) })} · {t('bought {when}', '购买于 {when}', { when: dateTime(r.bought_at) })}</td>
+                <td className="hc-small"><div>{t('{n} min', '{n} 分钟', { n: Math.floor((r.played_seconds || 0) / 60) })}</div><div className="hc-mute">{t('bought {when}', '购买于 {when}', { when: dateTime(r.bought_at) })}</div></td>
                 <td className="hc-small">{dateTime(r.created_at)}</td>
                 <td><StatusBadge status={r.status} />{r.review_reason && REVIEW[r.review_reason] && <div className="hc-small">{REVIEW[r.review_reason]()}</div>}{r.decided_by && !(r.review_reason === 'admin' && r.decided_by.startsWith('admin:')) && !(r.review_reason === 'creator' && r.decided_by.startsWith('creator:')) && <div className="hc-small">{r.decided_by === 'auto' ? t('automatic', '自动') : r.decided_by.startsWith('admin:') ? t('by an admin', '由管理员') : r.decided_by.startsWith('creator:') ? t('by the creator', '由创作者') : t('from Stripe', '来自 Stripe')}</div>}{r.decision_note && <div className="hc-small">{r.decision_note}</div>}</td>
                 <td className="hc-small">{r.status === 'refunded' && r.creator_net_cents != null ? <>
-                  {t('Creator −{amount}', '创作者 −{amount}', { amount: gbp(r.creator_net_cents) })} · {t('Platform fee −{amount}', '平台抽成 −{amount}', { amount: gbp(r.platform_fee_cents || 0) })}
+                  <div>{t('Creator −{amount}', '创作者 −{amount}', { amount: gbp(r.creator_net_cents) })}</div>
+                  <div className="hc-mute">{t('Platform fee −{amount}', '平台抽成 −{amount}', { amount: gbp(r.platform_fee_cents || 0) })}</div>
                   {r.stripe_refund_status && r.stripe_refund_status !== 'succeeded' && <div style={r.stripe_refund_status === 'failed' ? { color: 'var(--bad)' } : undefined}>{r.stripe_refund_status === 'failed' ? t('Stripe refund failed: {why}. Follow up in the Stripe Dashboard.', 'Stripe 退款失败：{why}。请在 Stripe 后台跟进。', { why: r.failure_reason || '—' }) : t('Stripe refund {status}: waiting for the creator\'s balance', 'Stripe 退款状态 {status}：等待创作者余额', { status: r.stripe_refund_status })}</div>}
                 </> : '—'}</td>
                 <td className="n">{r.status === 'pending' ? <div className="hc-row" style={{ justifyContent: 'flex-end' }}><Button size="sm" variant="primary" disabled={busy === r.id} onClick={() => decide(r, 'approve')}>{t('Refund', '退款')}</Button><Button size="sm" variant="danger" disabled={busy === r.id} onClick={() => decide(r, 'deny')}>{t('Decline', '拒绝')}</Button></div>
@@ -1012,7 +1013,7 @@ function MoneySales({ stamp, bump }: { stamp: number; bump: () => void }) {
         : loading && !data ? <TableSk h={HEADS.sales} />
         : data?.purchases?.length ? (
           <>
-            <Table stickyEnd>
+            <Table dense stickyEnd className="adm-money-tbl adm-sales-tbl">
               <thead><tr><th>{t('Game', '游戏')}</th><th>{t('Buyer', '买家')}</th><th>{t('Creator', '创作者')}</th><th className="n">{t('Price', '价格')}</th><th className="n">{t('Platform', '平台')}</th><th className="n">{t('Creator', '创作者')}</th><th>{t('Status', '状态')}</th><th>{t('When', '时间')}</th><th /></tr></thead>
               <tbody>{data.purchases.map((x: any) => <tr key={x.id}>
                 <td>{x.item === 'skill' ? <><Link className="hc-link" to={`/creator-store/${x.slug}`}>{x.title}</Link> <Badge dot={false} tone="accent">{t('skill', '技能')}</Badge></> : <Link className="hc-link" to={`/g/${x.slug}`}>{x.title}</Link>}</td>
@@ -1041,7 +1042,7 @@ function MoneyPayments({ stamp }: { stamp: number }) {
         : loading && !data ? <TableSk h={HEADS.pay} />
         : data?.payments?.length ? (
           <>
-            <Table>
+            <Table dense className="adm-money-tbl adm-pay-tbl">
               <thead><tr><th>{t('User', '用户')}</th><th className="n">{t('Amount', '金额')}</th><th>{t('Source', '来源')}</th><th>{t('When', '时间')}</th></tr></thead>
               <tbody>{data.payments.map((y: any) => <tr key={y.id}><td>{y.email}</td><td className="n">{money(y.amount_cents, y.currency)}</td><td className="hc-mute">{y.provider}</td><td className="hc-small">{dateTime(y.created_at)}</td></tr>)}</tbody>
             </Table>
@@ -1699,8 +1700,8 @@ function AiUsage() {
   return (
     <section className="ap-sec">
       <header><h2>{t('AI usage, last 7 days', 'AI 用量（近 7 天）')}</h2><span className="hc-spacer" /><span className="hc-small">{t('Total {c}', '合计 {c}', { c: cost(total) })}</span></header>
-      <Table dense>
-        <thead><tr><th>{t('Task', '任务')}</th><th>{t('Models, in order', '模型（按顺序）')}</th><th>{t('Calls', '调用')}</th><th>{t('Failed', '失败')}</th><th>{t('Fallbacks', '回退')}</th><th>{t('Avg time', '平均耗时')}</th><th>{t('Cost', '成本')}</th></tr></thead>
+      <Table dense className="adm-ai-usage">
+        <thead><tr><th>{t('Task', '任务')}</th><th>{t('Models, in order', '模型（按顺序）')}</th><th className="n">{t('Calls', '调用')}</th><th className="n">{t('Failed', '失败')}</th><th className="n">{t('Fallbacks', '回退')}</th><th className="n">{t('Avg time', '平均耗时')}</th><th className="n">{t('Cost', '成本')}</th></tr></thead>
         <tbody>{data.tasks.map((task: any) => {
           const rows = data.rows.filter((r: any) => r.task === task.id), calls = rows.reduce((a: number, r: any) => a + Number(r.calls), 0);
           const ok = rows.reduce((a: number, r: any) => a + Number(r.ok), 0), fb = rows.reduce((a: number, r: any) => a + Number(r.fallbacks), 0);
@@ -1708,8 +1709,18 @@ function AiUsage() {
           return (
             <tr key={task.id}>
               <td><b>{getLang().startsWith('zh') && task.about_zh ? task.about_zh : task.about}</b><div className="hc-small hc-mute">{task.id}</div></td>
-              <td className="hc-small">{task.models.join(' → ')}{task.overridden && <> <Badge dot={false} tone="info">{t('set in Settings', '已在设置中修改')}</Badge></>}</td>
-              <td>{num(calls)}</td><td>{num(calls - ok)}</td><td>{num(fb)}</td><td>{calls ? `${ms} ms` : '—'}</td><td>{cost(rows.reduce((a: number, r: any) => a + Number(r.cost_micro || 0), 0))}</td>
+              <td className="hc-small">
+                <div className="adm-model-chain">
+                  {task.models.map((m: string, idx: number) => (
+                    <span key={m + idx} className="adm-model-step">
+                      {idx > 0 && <span className="hc-mute" aria-hidden="true">→</span>}
+                      <span className="adm-model-chip hc-code" title={m}>{m.split('/').pop() || m}</span>
+                    </span>
+                  ))}
+                  {task.overridden && <Badge dot={false} tone="info">{t('set in Settings', '已在设置中修改')}</Badge>}
+                </div>
+              </td>
+              <td className="n">{num(calls)}</td><td className="n">{num(calls - ok)}</td><td className="n">{num(fb)}</td><td className="n">{calls ? `${ms} ms` : '—'}</td><td className="n">{cost(rows.reduce((a: number, r: any) => a + Number(r.cost_micro || 0), 0))}</td>
             </tr>
           );
         })}</tbody>
@@ -1865,13 +1876,13 @@ function AdminJamSettings() {
       <header>
         <h3>{t('Official jam prizes', '官方活动奖品')}</h3>
         <span className="hc-spacer" />
-        <Badge tone={cash ? 'good' : 'neutral'} dot={false}>{cash ? t('Phase 2 cash ON', 'Phase 2 现金已开启') : t('Phase 2 cash OFF', 'Phase 2 现金关闭')}</Badge>
-        <Badge tone={promos ? 'good' : 'neutral'} dot={false}>{promos ? t('Phase 1B promos ON', 'Phase 1B 商业凭证已开启') : t('Phase 1B promos OFF', 'Phase 1B 商业凭证关闭')}</Badge>
+        <Badge tone={cash ? 'good' : 'neutral'} dot={false}>{(cash ? t('Phase 2 cash ON', 'Phase 2 现金已开启') : t('Phase 2 cash OFF', 'Phase 2 现金关闭')).replace(/^(?:Phase|Fase)\s+(?:2|1B)\s+/i, '').replace(/^cash\b/i, 'Cash prizes').replace(/^[a-z]/, (c) => c.toUpperCase())}</Badge>
+        <Badge tone={promos ? 'good' : 'neutral'} dot={false}>{(promos ? t('Phase 1B promos ON', 'Phase 1B 商业凭证已开启') : t('Phase 1B promos OFF', 'Phase 1B 商业凭证关闭')).replace(/^(?:Phase|Fase)\s+(?:2|1B)\s+/i, '').replace(/^[a-z]/, (c) => c.toUpperCase())}</Badge>
       </header>
       <div className="hc-col" style={{ gap: 10 }}>
         <label className="hc-row hc-small" style={{ gap: 10 }}>
           <Switch checked={promos} onChange={(e) => { setPromos(e.target.checked); setDirty(true); }} />
-          <span>{t('Allow activating official jam commercial promos (Phase 1B; also requires GBP prices confirmed)', '允许激活官方活动商业加速凭证（Phase 1B；还需已确认 GBP 价格）')}</span>
+          <span>{t('Allow activating official jam commercial promos (commission discounts and platform-funded sales subsidies; also requires GBP prices confirmed)', '允许激活官方创作节商业加速凭证（限时抽成减免与平台出资销售补贴；同时需已确认 GBP 价格）')}</span>
         </label>
         <label className="hc-row hc-small" style={{ gap: 10 }}>
           <Switch checked={cash} onChange={(e) => { setCash(e.target.checked); setDirty(true); }} />

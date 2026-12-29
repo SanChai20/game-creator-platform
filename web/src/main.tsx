@@ -885,7 +885,7 @@ function AppWorkspaceShell({ site, user, brand, onLogout, pending, children }: {
           )}
           <div className="ap-me-tools">
             <ThemeSwitch />
-            <LangPicker short up portal={site === 'creator'} />
+            <LangPicker short up portal />
           </div>
         </div>
       </aside>
@@ -1090,9 +1090,11 @@ function CreatorRoutes({ user }: { user: Me | null }) {
   const needsLicense = !!user && !hasEarn && !allowEarnings && (path === '/console/earnings' || path === '/console/messages');
   // old addresses: /team was the list of shared projects (now on All projects), /team/:id a project's development
   // page, and invitation emails sent before stage 2 link to /projects
-  const moved = path === '/team' || path === '/projects' ? '/console' : path.match(/^\/team\/([^/]+)$/) ? `/console/p/${path.slice(6)}/dev` : null;
+  const moved = path === '/team' || path === '/projects' ? '/console' : path === '/console/oauth' ? '/docs' : path.match(/^\/team\/([^/]+)$/) ? `/console/p/${path.slice(6)}/dev` : null;
+  const toPlayJams = path === '/console/jams' || path.startsWith('/console/jams/');
   const needUser = needsSignIn('creator', path);
   useEffect(() => {
+    if (toPlayJams) { location.replace(siteUrl('play', '/jams')); return; }
     if (needUser && !user) navigate(loginUrl(), true);
     else if (needsLicense) navigate('/license', true);
     else if (moved) navigate(moved, true);
@@ -1102,7 +1104,8 @@ function CreatorRoutes({ user }: { user: Me | null }) {
       if (code) location.replace(siteUrl('play', `/device?code=${encodeURIComponent(code)}`));
       else navigate('/console/workbench', true);
     }
-  }, [toConsole, legacyDevice, needsLicense, moved, needUser, user, loc]);
+  }, [toPlayJams, toConsole, legacyDevice, needsLicense, moved, needUser, user, loc]);
+  if (toPlayJams) return null;
   if (needUser && !user) return toSignIn('creator');
   if (legacyDevice) return null;
   if (needsLicense) return <RouteSkeleton path="/license" site="creator" user={user} />;

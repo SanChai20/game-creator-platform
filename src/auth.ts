@@ -86,20 +86,24 @@ export async function createSessionCookies(env: Env, req: Request, userId: strin
 
 const USER_COLS = 'u.id, u.email, u.name, u.role, u.status, u.creator, u.creator_since, u.creator_plan, u.creator_until, EXISTS (SELECT 1 FROM payout_profiles pp WHERE pp.user_id = u.id) AS payout_ready, u.created_at, u.totp_enabled_at, u.step_up, u.lang, u.theme';
 
+const activeLoginMap = new WeakMap<Request, string | null>();
+
 export async function userFromRequest(env: Env, req: Request, site?: Site): Promise<User | null> {
   const sites = resolveSiteOrigins(env, new URL(req.url));
   const rootDomain = sites.split ? sites.rootDomain : undefined;
   const t = sessionToken(req, site, rootDomain);
-  if (!t) return null;
+  if (!t) { activeLoginMap.set(req, null); return null; }
   const sessionSite = site === 'admin' ? 'admin' : 'app';
+  const sid = await sha256(t);
   const u = await env.DB.prepare(`SELECT ${USER_COLS} FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ? AND s.expires_at > ? AND s.site = ?`)
-    .bind(await sha256(t), now(), sessionSite).first<User>();
-  if (!u || u.status !== 'active') return null;
+    .bind(sid, now(), sessionSite).first<User>();
+  if (!u || u.status !== 'active') { activeLoginMap.set(req, null); return null; }
   if (site === 'admin' && u.role !== 'admin') {
     // Allow first-time bootstrap only on /api/claim-admin or /api/v1/claim-admin; all other Admin requests reject non-admin accounts.
     const p = new URL(req.url).pathname;
-    if (p !== '/api/claim-admin' && p !== '/api/v1/claim-admin') return null;
+    if (p !== '/api/claim-admin' && p !== '/api/v1/claim-admin') { activeLoginMap.set(req, null); return null; }
   }
+  activeLoginMap.set(req, sid);
   return withLicense(u);
 }
 export async function userById(env: Env, id: string): Promise<User | null> {
@@ -142,6 +146,23 @@ export async function guestIdentity(env: Env, req: Request): Promise<{ id: strin
 export async function loginIdOf(req: Request, site?: Site, rootDomain?: string | null): Promise<string | null> {
   const t = sessionToken(req, site, rootDomain);
   return t ? sha256(t) : null;
+}
+/** The active, unexpired sign-in (sessions.id) for this request, or null when no matching sessions row exists. */
+export async function activeLoginId(env: Env, req: Request, site?: Site, rootDomain?: string | null): Promise<string | null> {
+  if (activeLoginMap.has(req)) return activeLoginMap.get(req) ?? null;
+  const rd = rootDomain !== undefined ? rootDomain : (() => { const s = resolveSiteOrigins(env, new URL(req.url)); return s.split ? s.rootDomain : undefined; })();
+  const t = sessionToken(req, site, rd);
+  if (!t) {
+    activeLoginMap.set(req, null);
+    return null;
+  }
+  const sid = await sha256(t);
+  const sessionSite = site === 'admin' ? 'admin' : 'app';
+  const row = await env.DB.prepare('SELECT id FROM sessions WHERE id = ? AND expires_at > ? AND site = ?')
+    .bind(sid, now(), sessionSite).first<{ id: string }>();
+  const id = row?.id ?? null;
+  activeLoginMap.set(req, id);
+  return id;
 }
 /** Ends the sign-in this browser had before (signing in again, maybe as someone else): games and workbench pages still open on it stop. */
 export async function endPreviousLogin(env: Env, req: Request, site?: Site): Promise<void> {

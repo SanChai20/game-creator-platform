@@ -908,3 +908,41 @@ html.app body::before { content: ''; position: fixed; top: 0; left: 0; right: 0;
 }
 /* a read-only area for a team member: the cards stay, their controls are disabled (a fieldset leaves no box of its own) */
 fieldset.ap-readonly { display: contents; border: 0; margin: 0; padding: 0; min-width: 0; }
+
+/* ---- Admin Money, AI Usage & Settings responsive table / input polish --------------------------- */
+.adm-money-tbl.dense .hc-table :is(th, td) { padding-inline: 10px; line-height: 1.35; }
+.adm-money-tbl .hc-table td { white-space: normal; overflow-wrap: anywhere; }
+.adm-money-tbl .hc-table td.n { white-space: nowrap; }
+.adm-sales-tbl .hc-table td:nth-child(1) { min-width: 112px; max-width: 220px; }
+.adm-sales-tbl .hc-table td:nth-child(2),
+.adm-sales-tbl .hc-table td:nth-child(3) { min-width: 120px; max-width: 190px; }
+.adm-sales-tbl .hc-table td:nth-child(7) { min-width: 96px; max-width: 165px; }
+.adm-sales-tbl .hc-table td:nth-child(8) { white-space: nowrap; }
+:root .adm-sales-tbl.sticky-end .hc-table tr > :last-child { white-space: normal; max-width: 132px; }
+.adm-refunds-tbl .hc-table td:nth-child(1) { min-width: 120px; max-width: 220px; }
+.adm-refunds-tbl .hc-table td:nth-child(2) { min-width: 120px; max-width: 185px; }
+.adm-refunds-tbl .hc-table td:nth-child(4) { min-width: 116px; }
+.adm-refunds-tbl .hc-table td:nth-child(5) { white-space: nowrap; }
+.adm-refunds-tbl .hc-table td:nth-child(6) { min-width: 110px; max-width: 180px; }
+.adm-refunds-tbl .hc-table td:nth-child(7) { min-width: 130px; max-width: 210px; }
+.adm-pay-tbl .hc-table td:nth-child(1) { min-width: 140px; }
+.adm-pay-tbl .hc-table td:nth-child(4) { white-space: nowrap; }
+
+.adm-games-tbl.dense .hc-table :is(th, td) { padding-inline: 9px; line-height: 1.35; }
+.adm-games-tbl .hc-table td.n { white-space: nowrap; }
+.adm-games-tbl .hc-table td:nth-child(1) { white-space: normal; overflow-wrap: anywhere; min-width: 140px; max-width: 240px; }
+.adm-games-tbl .hc-table td:nth-child(2) { white-space: normal; max-width: 150px; }
+.adm-games-tbl .hc-table td:nth-child(11) { white-space: normal; min-width: 96px; max-width: 150px; }
+
+.adm-ai-usage.dense .hc-table :is(th, td) { padding-inline: 12px; line-height: 1.4; }
+.adm-ai-usage .hc-table td:nth-child(1) { white-space: normal; min-width: 220px; max-width: 380px; }
+.adm-ai-usage .hc-table td:nth-child(2) { white-space: normal; min-width: 260px; max-width: 440px; }
+.adm-ai-usage .hc-table td.n { white-space: nowrap; }
+.adm-model-chain { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.adm-model-step { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.adm-model-chip { display: inline-block; padding: 2px 7px; border-radius: 6px; background: var(--fill); font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; }
+
+.adm-set-text { flex: 0 1 min(440px, 54%); min-width: 240px; }
+@media (max-width: 720px) {
+  .adm-set-text { flex: none; width: 100%; min-width: 0; }
+}

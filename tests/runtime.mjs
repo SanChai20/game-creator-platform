@@ -280,3 +280,44 @@ test('service-worker-guard: an engine\'s own service worker is never installed',
   await new Promise((r) => setImmediate(r));
   assert.equal(settled, false);
 });
+
+test('stable-url: withToken leaves same-origin /api/rt/*, /sdk/*, /kits/*, /vendor/*, and base URL unprefixed while prefixing game routes', async () => {
+  const base = '/~t/TOKEN123456789012';
+  const origin = 'https://game.example';
+  const before = [
+    'var __seen = [];',
+    `location.origin = ${JSON.stringify(origin)};`,
+    `location.href = ${JSON.stringify(origin + base + '/index.html')};`,
+    `history.replaceState = (_s, _t, u) => { window.location.pathname = u.split('?')[0]; window.location.href = ${JSON.stringify(origin)} + u; };`,
+    `document.baseURI = ${JSON.stringify(origin + base + '/')};`,
+    `document.querySelector = (q) => (q === 'base[href]' ? { getAttribute: () => ${JSON.stringify(base + '/')} } : null);`,
+    'fetch = window.fetch = (u) => { __seen.push(String(u)); return Promise.resolve({}); };',
+  ].join(' ');
+  const { win, GCP } = load({ config: { api: origin, base, engine: 'unity' }, path: base + '/index.html', before });
+  assert.ok(GCP.runtime.fixes.includes('stable-url'));
+
+  // Platform assets, runtime APIs, and bare base URL must NOT be prefixed with /~t/<token>
+  const unchanged = [
+    `${origin}/api/rt/beat`,
+    `${origin}/api/v1/rt/save`,
+    `${origin}/kits/v1/core.js`,
+    `${origin}/sdk/gcp.js`,
+    `${origin}/vendor/three.js`,
+    `${origin}${base}`,
+    `${origin}${base}/index.html`,
+  ];
+  for (const u of unchanged) await win.fetch(u);
+
+  // Game root-relative paths ARE prefixed with /~t/<token>; relative paths stay relative to <base href="/~t/<token>/">
+  await win.fetch('/api/score');
+  await win.fetch('/assets/data.json');
+  await win.fetch('assets/data.json');
+
+  const seen = vm.runInContext('__seen', win);
+  assert.deepEqual([...seen], [
+    ...unchanged,
+    `${origin}${base}/api/score`,
+    `${origin}${base}/assets/data.json`,
+    'assets/data.json',
+  ]);
+});

@@ -54,7 +54,7 @@ interface Contact {
   pen: number;
 }
 
-const STATIC_SELECTOR = '.pl-card, .pl-poster, .pl-rank > a, .pl-tile, .pl-lrow, .hc-surface';
+const STATIC_SELECTOR = '.pl-card, .pl-poster, .pl-rank > a, .pl-tile, .pl-lrow, .hc-surface, .pl-head > a, .pl-head > button, .pl-head > .hc-seg, .pl-head > .pl-arrows';
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const dot = (ax: number, ay: number, bx: number, by: number) => ax * bx + ay * by;
@@ -324,8 +324,9 @@ function scanStaticColliders(shell: HTMLElement): { boxes: StaticBox[]; sig: num
   for (let i = 0; i < nodes.length; i++) {
     const el = nodes[i];
     if (el.closest('.pl-showcase, .pl-top, .pl-dock, .pl-foot-band, .pl-toys-arena')) continue;
+    const isHeadCtrl = !!el.closest('.pl-head');
     const r = layoutRectInShell(el, shell, shellDoc);
-    if (r.width < 32 || r.height < 24) continue;
+    if (r.width < (isHeadCtrl ? 28 : 32) || r.height < (isHeadCtrl ? 16 : 24)) continue;
 
     // Skip cards currently scrolled completely out of view inside a horizontal rail.
     const rail = el.closest<HTMLElement>('.pl-rail');
@@ -339,10 +340,11 @@ function scanStaticColliders(shell: HTMLElement): { boxes: StaticBox[]; sig: num
       if (r.right <= rr.left + 4 || r.left >= rr.right - 4) continue;
     }
 
-    const hw = r.width * 0.5;
-    const hh = r.height * 0.5;
-    const cx = r.left + hw;
-    const cy = r.top + hh;
+    const pad = isHeadCtrl ? 4 : 0;
+    const hw = r.width * 0.5 + pad;
+    const hh = r.height * 0.5 + pad;
+    const cx = r.left + r.width * 0.5;
+    const cy = r.top + r.height * 0.5;
     const radiusPx = parseFloat(getComputedStyle(el).borderTopLeftRadius) || 14;
     boxes.push({
       x: cx,
@@ -351,6 +353,38 @@ function scanStaticColliders(shell: HTMLElement): { boxes: StaticBox[]; sig: num
       hh,
       boundR: Math.hypot(hw, hh),
       localVerts: makeRoundedRectVerts(hw, hh, radiusPx),
+    });
+    sig += Math.round(cx * 3 + cy * 7 + hw * 11 + hh * 13);
+  }
+
+  // Tight rendered-text colliders for section headings so stickers never cover titles
+  // while still tumbling freely through the empty space between a heading and its right-hand controls.
+  const headings = main.querySelectorAll<HTMLElement>('.pl-head > h2');
+  for (let i = 0; i < headings.length; i++) {
+    const h2 = headings[i];
+    if (h2.closest('.pl-showcase, .pl-top, .pl-dock, .pl-foot-band, .pl-toys-arena')) continue;
+    const r = layoutRectInShell(h2, shell, shellDoc);
+    if (r.width < 28 || r.height < 16) continue;
+    let textW = 0;
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(h2);
+      const tr = range.getBoundingClientRect();
+      if (tr.width > 0) textW = Math.ceil(tr.width) + 12;
+    } catch { /* ignore */ }
+    const boxW = Math.min(r.width, textW > 0 ? textW : Math.min(r.width, 320));
+    const pad = 4;
+    const hw = boxW * 0.5 + pad;
+    const hh = r.height * 0.5 + pad;
+    const cx = r.left + boxW * 0.5;
+    const cy = r.top + r.height * 0.5;
+    boxes.push({
+      x: cx,
+      y: cy,
+      hw,
+      hh,
+      boundR: Math.hypot(hw, hh),
+      localVerts: makeRoundedRectVerts(hw, hh, 10),
     });
     sig += Math.round(cx * 3 + cy * 7 + hw * 11 + hh * 13);
   }

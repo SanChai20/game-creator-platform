@@ -160,9 +160,9 @@
         if (a == null || (typeof a !== 'string' && !(a instanceof URL))) return a;
         var u = new URL(String(a), document.baseURI);
         if (u.protocol !== 'http:' && u.protocol !== 'https:') return a;   // blob:, data: and the like are not files of the game's site
-        if (u.origin !== location.origin || u.pathname.indexOf(base + '/') === 0) return a;
+        if (u.origin !== location.origin || u.pathname === base || u.pathname.indexOf(base + '/') === 0) return a;
         var rest = root && u.pathname.indexOf(root + '/') === 0 ? u.pathname.slice(root.length) : u.pathname;
-        if (/^\/~t\//.test(rest)) return a;
+        if (/^\/(?:~t(?:\/|$)|(?:sdk|kits|vendor)\/|api\/(?:v1\/)?rt\/)/.test(rest)) return a;
         u.pathname = base + rest;
         return u.href;
       } catch (e) { return a; }

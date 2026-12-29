@@ -22,7 +22,7 @@ import { auditFiles } from '../audit';
 import { disableTwoFactor } from '../two-factor';
 import { dbSize } from '../db-guard';
 import { enqueue } from '../pipeline';
-import { hostId, hostingProblems } from '../hosting';
+import { hostId, hostKind, hostingProblems } from '../hosting';
 import { decideRequest, setGameStorage, MB } from '../storage';
 import { addDays, dayOf, now, parseJson, rid } from '../util';
 import { currentPicks, JOBS } from '../rankings';
@@ -172,7 +172,7 @@ admin.get('/overview', async (c) => {
     jobs, picks: picks.map((p) => ({ id: p.id, slug: p.slug, title: p.title, reason: p.pick })),
     health: {
       payments: stripeReady(c.env), stripe_mode: keyMode(c.env), webhook: !!c.env.STRIPE_WEBHOOK_SECRET,
-      deploy: (!!(c.env.CF_API_TOKEN && c.env.CF_ACCOUNT_ID) && !hostingProblems(c.env).length) || c.env.DEPLOY_DRIVER === 'local',
+      deploy: hostKind(c.env) === 'local' || (!hostingProblems(c.env).length && (hostKind(c.env) === 'shared' || !!(c.env.CF_API_TOKEN && c.env.CF_ACCOUNT_ID))),
       hosting: hostId(c.env), hosting_problems: hostingProblems(c.env), browser: !!c.env.BROWSER || !!(c.env as any).VERIFIER_URL,
       driver: c.env.DEPLOY_DRIVER, db_bytes: await dbSize(c.env),
       email_binding_ok: !!c.env.EMAIL,

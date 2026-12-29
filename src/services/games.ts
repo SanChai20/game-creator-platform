@@ -1,7 +1,7 @@
 // Layer 2 Games, Storefront, Play Sessions, Analytics & Console Projects Domain Service.
 import { AppError, notFound, type Env, type Project, type User } from '../env';
 import type { Ctx } from '../auth';
-import { clientNet, isGuestId, loginIdOf } from '../auth';
+import { activeLoginId, clientNet, isGuestId } from '../auth';
 import { getSettings } from '../settings';
 import { normalizeStoredTags, tagGroup } from '../contracts/game';
 import {
@@ -400,7 +400,8 @@ export async function startPlay(
   const t = trialBind?.startedAt ?? now();
   const trial = trialSeconds !== undefined;
   const trialUntil = trial ? trialBind?.trialUntil ?? t + trialSeconds * 1000 : null;
-  const login = isGuestId(u.id) ? null : await loginIdOf(c.req.raw);
+  const sites = c.get('sites');
+  const login = isGuestId(u.id) ? null : await activeLoginId(c.env, c.req.raw, c.get('site'), sites?.split ? sites.rootDomain : undefined);
   const ua = (c.req.header('user-agent') || '').slice(0, 200) || null;
   const insertSql = trialBind?.playId
     ? 'INSERT OR IGNORE INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at, trial, trial_until, login_id, ua) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'

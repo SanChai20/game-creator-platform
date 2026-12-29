@@ -298,7 +298,9 @@ export class SocialHub extends DurableObject<Env> {
     if (pages.length && t - lastCheck >= CHECK_MS - 1000) {
       await this.ctx.storage.put('checked', t);
       for (const { ws, p } of pages) {
-        const ok = await this.env.DB.prepare("SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ? AND s.user_id = ? AND s.expires_at > ? AND u.status = 'active'").bind(p.login, p.uid, t).first().catch(() => true);
+        const ok = p.login
+          ? await this.env.DB.prepare("SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ? AND s.user_id = ? AND s.expires_at > ? AND u.status = 'active'").bind(p.login, p.uid, t).first().catch(() => true)
+          : await this.env.DB.prepare("SELECT 1 FROM users WHERE id = ? AND status = 'active'").bind(p.uid).first().catch(() => true);
         if (!ok) { ws.serializeAttachment(null); try { ws.close(4001, 'Signed out'); } catch { /* closed */ } }
       }
     }

@@ -2,7 +2,7 @@
 // (presence, delivery) is the SocialHub (src/social.ts). Games reach the same through /api/rt/friends (src/routes/rt.ts).
 import { Hono } from 'hono';
 import { AppError, bad, type Env, type User } from '../env';
-import { loginIdOf, rateLimit, requireUser, type AppVariables } from '../auth';
+import { activeLoginId, rateLimit, requireUser, type AppVariables } from '../auth';
 import type {} from '../sandbox/stage';
 import { getSettings, type Settings } from '../settings';
 import { readLobby } from '../lobby';
@@ -69,7 +69,7 @@ social.get('/ws', async (c) => {
   if (!c.env.SOCIAL) throw new AppError(501, 'Live updates are not available here.', 'unavailable');
   const hub = socialHub(c.env, u.id);
   const prof = await hubProfile(c.env, u);
-  const login = (await loginIdOf(c.req.raw, c.get('site'), sites?.split ? sites.rootDomain : undefined)) || '';
+  const login = (await activeLoginId(c.env, c.req.raw, c.get('site'), sites?.split ? sites.rootDomain : undefined)) || '';
   const ts = Date.now();
   const ticket = c.env.SESSION_SECRET ? await hmacHex(c.env.SESSION_SECRET, `social-ws|${u.id}|${login}|${ts}|${o}`) : '';
   const url = new URL(c.req.url);

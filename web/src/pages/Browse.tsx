@@ -16,7 +16,9 @@ export function Catalogue({ pinned, base = '/browse', genres: own, head, pending
 }) {
   const loc = useLocation(), q = query(), all = useGenres(), genres = own || all || [];
   const sort = q.get('sort') || 'trending', priceF = q.get('price') || '', search = q.get('q') || '', since = q.get('since') || '', rating = q.get('rating') || '';
-  const shelf = q.get('shelf') === 'new' ? 'new' : '', by = q.get('by') || '', who = q.get('who') || '', view = q.get('view') === 'list' ? 'list' : 'grid', page = Math.max(1, Number(q.get('page')) || 1);
+  const shelfParam = q.get('shelf');
+  const shelf = shelfParam === 'new' || shelfParam === 'all' || shelfParam === 'main' ? shelfParam : (sort === 'new' ? 'all' : '');
+  const by = q.get('by') || '', who = q.get('who') || '', view = q.get('view') === 'list' ? 'list' : 'grid', page = Math.max(1, Number(q.get('page')) || 1);
   const tags = (q.get('tag') || '').split(',').map((x) => x.trim()).filter(Boolean);
 
   const href = (patch: Record<string, string | null>, keepPage = false) => {
