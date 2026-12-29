@@ -5,6 +5,7 @@ import { knownSellerAccount, syncSeller } from '../../sellers';
 import { isAccountId, verifyWebhook } from '../../stripe';
 import { eventMatchesKey } from '../../stripe-sandbox';
 import { inboxStripeEvent, processStripeEvent, retryStripeEvents } from '../../services/orders';
+import { verifyGameJuryWebhookSignature } from '../../gamejury';
 import { readCapped } from '../../util';
 import { createRouter } from './shared';
 import type {} from '../../sandbox/stage';
@@ -66,11 +67,44 @@ async function handleStripeWebhook(c: Ctx) {
   return c.json({ received: true });
 }
 
+/**
+ * GameJury zero-asset webhook receiver (`/webhooks/gamejury` & `/api/webhooks/gamejury`).
+ * Enforces capped body reading, constant-time HMAC-SHA256 `X-Funnel-Signature: v1=<hex>` verification,
+ * and `<= 300s` replay-window protection (`X-Funnel-Timestamp`). Callers fetch full reports back from
+ * `GET /v1/reviews/{review_id}` rather than trusting inline assets.
+ */
+async function handleGameJuryWebhook(c: Ctx) {
+  const body = await readWebhookText(c);
+  if (body === null) return c.json({ error: 'Webhook payload too large.', code: 'too_large' }, 413);
+  const secret = String(c.env.GAMEJURY_WEBHOOK_SECRET || '').trim();
+  if (!secret) {
+    return c.json({ error: 'GameJury webhook signing secret is not configured.', code: 'webhook_unconfigured' }, 503);
+  }
+  const verified = await verifyGameJuryWebhookSignature({
+    rawBody: body,
+    headers: c.req.raw.headers,
+    webhookSecret: secret,
+  });
+  if (!verified.ok || !verified.envelope) {
+    return c.json({ error: 'Invalid GameJury webhook signature.', code: verified.reason || 'invalid_signature' }, 401);
+  }
+  const reviewId = typeof verified.envelope.data?.review_id === 'string' ? verified.envelope.data.review_id : null;
+  return c.json({
+    received: true,
+    event_id: verified.eventId,
+    delivery_id: verified.deliveryId,
+    event_type: verified.envelope.event_type,
+    review_id: reviewId,
+  });
+}
+
 // Canonical mounted router at /webhooks
 export const webhooks = createRouter();
 webhooks.post('/stripe', handleStripeWebhook);
+webhooks.post('/gamejury', handleGameJuryWebhook);
 webhooks.all('*', (c) => c.json({ error: 'Not found', code: 'not_found' }, 404));
 
 // Legacy compatibility paths mounted inside /api (and /api/v1)
 export const legacyWebhookRoutes = createRouter();
 legacyWebhookRoutes.post('/stripe/webhook', handleStripeWebhook);
+legacyWebhookRoutes.post('/webhooks/gamejury', handleGameJuryWebhook);

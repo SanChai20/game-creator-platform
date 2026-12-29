@@ -326,8 +326,18 @@ export async function enforceSandboxEntryGate(req: Request, env: Partial<Env>): 
     return null;
   }
 
-  // 2. Stripe HMAC-SHA256 verified webhook endpoints
-  if (method === 'POST' && (path === '/webhooks/stripe' || path === '/api/stripe/webhook' || path === '/api/v1/stripe/webhook')) {
+  // 2. Cryptographically HMAC-SHA256 verified webhook endpoints (Stripe & GameJury)
+  if (
+    method === 'POST'
+    && (
+      path === '/webhooks/stripe'
+      || path === '/api/stripe/webhook'
+      || path === '/api/v1/stripe/webhook'
+      || path === '/webhooks/gamejury'
+      || path === '/api/webhooks/gamejury'
+      || path === '/api/v1/webhooks/gamejury'
+    )
+  ) {
     return null;
   }
 

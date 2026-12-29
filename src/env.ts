@@ -79,6 +79,17 @@ export interface Env {
   ADMIN_EMAILS?: string;
   /** Optional Cloudflare Access Service Token Client ID (`common_name` claim in service-token JWTs). */
   CF_ACCESS_SERVICE_CLIENT_ID?: string;
+  /** Optional GameJury API base URL (defaults to GameJury Sandbox console proxy when omitted). */
+  GAMEJURY_API_BASE_URL?: string;
+  /** Optional Cloudflare Access Service Token headers for server-to-server GameJury calls (injected via secrets). */
+  GAMEJURY_CF_ACCESS_CLIENT_ID?: string;
+  GAMEJURY_CF_ACCESS_CLIENT_SECRET?: string;
+  /** Optional GameJury Sandbox outer admin gate secret (`X-GameJury-Sandbox-Admin`, injected via secrets). */
+  GAMEJURY_SANDBOX_ADMIN_SECRET?: string;
+  /** Optional GameJury tenant Bearer API key (`fk_live_*`, injected via secrets). */
+  GAMEJURY_API_KEY?: string;
+  /** Optional GameJury Webhook HMAC-SHA256 signing secret for `X-Funnel-Signature` verification. */
+  GAMEJURY_WEBHOOK_SECRET?: string;
 }
 
 export interface User {
