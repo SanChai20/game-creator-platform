@@ -54,7 +54,7 @@ interface Contact {
   pen: number;
 }
 
-const STATIC_SELECTOR = '.pl-card, .pl-poster, .pl-rank > a, .pl-tile, .pl-jam, .pl-lrow, .hc-surface';
+const STATIC_SELECTOR = '.pl-card, .pl-poster, .pl-rank > a, .pl-tile, .pl-lrow, .hc-surface';
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const dot = (ax: number, ay: number, bx: number, by: number) => ax * bx + ay * by;
