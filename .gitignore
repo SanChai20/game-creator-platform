@@ -22,3 +22,6 @@ paytest/out/
 web/src/i18n/sites/
 mcp-key.*
 *.pem
+target/
+cli/**/*.exe
+cli/*.exe

@@ -1308,8 +1308,8 @@ export class GameOutbound extends WorkerEntrypoint<Env, OutboundParams> {
  * timeout (src/rankings.ts JOBS), so it does not run out under a run that is still going; after an overrun it is left to
  * run out, so the next tick skips the lane and the one after runs it again.
  */
-export const MONEY_LANE_LEASE = 'lane:money';
-export const MONEY_LANE_LEASE_MS = 15 * 60_000;
+const MONEY_LANE_LEASE = 'lane:money';
+const MONEY_LANE_LEASE_MS = 15 * 60_000;
 
 /** Positive event.cron dispatcher across the 5 staggered lanes (wrangler.jsonc, src/rankings.ts). */
 export async function dispatchScheduledCron(cron: string, env: Env): Promise<void> {

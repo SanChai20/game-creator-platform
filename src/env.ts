@@ -23,6 +23,7 @@ export interface Env {
   // Cloudflare Email Service (send_email binding): emails to players, creators and admins (src/mail.ts)
   EMAIL?: { send(m: { from: { email: string; name: string }; to: string; subject: string; text: string; html: string; replyTo?: string; headers?: Record<string, string> }): Promise<{ messageId: string }> };
   ASSISTANT?: Fetcher;              // the creator assistant Worker (assistant/), reached only through src/assistant.ts
+  COMPUTE?: Fetcher;                // isolated Wasm compute Worker (compute/), reached through src/compute-client.js
   AI?: Ai;                          // Workers AI: plain-language summaries of open implementations
   AI_GATEWAY_ID?: string;           // the AI Gateway every Workers AI call goes through; empty: straight to Workers AI (src/ai-gateway.ts)
   OAUTH_PROVIDER: OAuthHelpers;

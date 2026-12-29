@@ -7411,5 +7411,7 @@
   "Dispute open in Stripe": "Stripe で異議申し立て中",
   "Platform purchase help cases from buyers. Card disputes (chargebacks) are handled by the creator in their Stripe account and show as Disputed under Sales.": "購入者からプラットフォームに寄せられた購入サポート案件です。カードの異議申し立て（チャージバック）はクリエイターが自身の Stripe アカウントで対応し、「販売」タブに「異議申し立て中」と表示されます。",
   "A buyer has a checkout in progress on this selling account. Wait for it to finish or expire before changing countries.": "この販売アカウントで現在購入手続きを進めている購入者がいます。国・地域を変更する前に、手続きが完了するか期限切れになるまでお待ちください。",
-  "Interactive toys": "インタラクティブなおもちゃ"
+  "Interactive toys": "インタラクティブなおもちゃ",
+  "Upload worker failed to initialize.": "アップロードワーカーの初期化に失敗しました。",
+  "Upload worker received an unreadable response.": "アップロードワーカーが読み取れない応答を受け取りました。"
 }

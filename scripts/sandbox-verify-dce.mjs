@@ -52,6 +52,8 @@ const FORBIDDEN_IN_PROD = [
   'sandbox_real_ai_cap_reached',
   'sandbox_real_ai_misconfigured',
   '/__sandbox/real-ai',
+  '/__sandbox/compute-bench',
+  '/__sandbox/sanctions-screen',
   '_sbx_real_ai_used:',
   'function assertSandboxStripe',
   'function assertSandboxStripeEvent',
@@ -83,12 +85,33 @@ const REQUIRED_IN_SANDBOX_PLATFORM = [
   'sandbox_real_ai_cap_reached',
 ];
 
+const FORBIDDEN_IN_PLATFORM_PARSERS = [
+  'node_modules/terser',
+  'node_modules/acorn',
+  'node_modules/parse5',
+  'parse5/dist',
+  'SourceMapGenerator',
+  '// node_modules/terser',
+  '// node_modules/acorn',
+  '// node_modules/parse5',
+];
+
 function walkJsFiles(dir, out = []) {
   for (const name of readdirSync(dir)) {
     const p = join(dir, name);
     const st = statSync(p);
     if (st.isDirectory()) walkJsFiles(p, out);
     else if (/\.(?:m?js|cjs)$/.test(name)) out.push(p);
+  }
+  return out;
+}
+
+function walkWasmFiles(dir, out = []) {
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    const st = statSync(p);
+    if (st.isDirectory()) walkWasmFiles(p, out);
+    else if (/\.wasm$/i.test(name)) out.push(p);
   }
   return out;
 }
@@ -134,8 +157,10 @@ try {
   const prodAssistantCfg = readJsoncFile(join(root, 'assistant/wrangler.jsonc'));
   const sbxPlatformCfg = readJsoncFile(join(root, 'wrangler.sandbox.jsonc'));
   const sbxAssistantCfg = readJsoncFile(join(root, 'assistant/wrangler.sandbox.jsonc'));
+  const sbxComputeCfg = readJsoncFile(join(root, 'compute/wrangler.sandbox.jsonc'));
   assertSandboxConfig(sbxPlatformCfg, 'wrangler.sandbox.jsonc');
   assertSandboxConfig(sbxAssistantCfg, 'assistant/wrangler.sandbox.jsonc');
+  assertSandboxConfig(sbxComputeCfg, 'compute/wrangler.sandbox.jsonc');
   for (const [label, cfg, prodCfg] of [
     ['wrangler.sandbox.jsonc', sbxPlatformCfg, prodPlatformCfg],
     ['assistant/wrangler.sandbox.jsonc', sbxAssistantCfg, prodAssistantCfg],
@@ -157,16 +182,27 @@ try {
   }
   console.log('[PASS] Sandbox cost-controlled AI config invariants verified (ai paired with hearthcade-sandbox, 0 browser, 0 send_email, 0 assistant crons).');
 
-  // 1. Production platform Worker bundle: ZERO sandbox/mock/paytest tokens
+  // 1. Production platform Worker bundle: ZERO sandbox/mock/paytest tokens and ZERO .wasm files
   const prodPlatformDir = join(tmpRoot, 'prod-platform');
   const prodPlatformFiles = dryRunBuild('wrangler.jsonc', prodPlatformDir);
+  const prodPlatformWasm = walkWasmFiles(prodPlatformDir);
+  if (prodPlatformWasm.length) {
+    console.error(`[FAIL] Production platform bundle must emit 0 .wasm files, found: ${prodPlatformWasm.map((f) => relative(prodPlatformDir, f)).join(', ')}`);
+    process.exit(1);
+  }
   const prodPlatformHits = scanFiles(prodPlatformFiles, FORBIDDEN_IN_PROD, prodPlatformDir);
   if (prodPlatformHits.length) {
     console.error('[FAIL] Production platform bundle leaked sandbox/paytest symbols:');
     for (const h of prodPlatformHits) console.error(`  - ${h.token} in ${h.file}`);
     process.exit(1);
   }
-  console.log(`[PASS] wrangler.jsonc DCE verified: 0/${FORBIDDEN_IN_PROD.length} sandbox/paytest symbols in ${prodPlatformFiles.length} emitted file(s).`);
+  const prodParserHits = scanFiles(prodPlatformFiles, FORBIDDEN_IN_PLATFORM_PARSERS, prodPlatformDir);
+  if (prodParserHits.length) {
+    console.error('[FAIL] Production platform bundle leaked terser/acorn/parse5 parser markers:');
+    for (const h of prodParserHits) console.error(`  - ${h.token} in ${h.file}`);
+    process.exit(1);
+  }
+  console.log(`[PASS] wrangler.jsonc DCE verified: 0/${FORBIDDEN_IN_PROD.length} sandbox/paytest symbols, 0 parser markers, 0 .wasm files in ${prodPlatformFiles.length} emitted file(s).`);
 
   // 2. Production assistant Worker bundle: ZERO sandbox/mock/paytest tokens
   const prodAssistantDir = join(tmpRoot, 'prod-assistant');
@@ -179,23 +215,44 @@ try {
   }
   console.log(`[PASS] assistant/wrangler.jsonc DCE verified: 0/${FORBIDDEN_IN_PROD.length} sandbox/paytest symbols in ${prodAssistantFiles.length} emitted file(s).`);
 
-  // 3. Sandbox platform Worker bundle: compiles cleanly AND retains sandbox control plane + mocks + paytest
+  // 3. Sandbox platform Worker bundle: compiles cleanly, emits ZERO .wasm files, AND retains sandbox control plane + mocks + paytest
   const sbxPlatformDir = join(tmpRoot, 'sbx-platform');
   const sbxPlatformFiles = dryRunBuild('wrangler.sandbox.jsonc', sbxPlatformDir);
+  const sbxPlatformWasm = walkWasmFiles(sbxPlatformDir);
+  if (sbxPlatformWasm.length) {
+    console.error(`[FAIL] Sandbox platform bundle must emit 0 .wasm files, found: ${sbxPlatformWasm.map((f) => relative(sbxPlatformDir, f)).join(', ')}`);
+    process.exit(1);
+  }
   const sbxPlatformHits = new Set(scanFiles(sbxPlatformFiles, REQUIRED_IN_SANDBOX_PLATFORM, sbxPlatformDir).map((h) => h.token));
   const missingInSbx = REQUIRED_IN_SANDBOX_PLATFORM.filter((tok) => !sbxPlatformHits.has(tok));
   if (missingInSbx.length) {
     console.error(`[FAIL] Sandbox platform bundle is missing expected sandbox symbols: ${missingInSbx.join(', ')}`);
     process.exit(1);
   }
-  console.log(`[PASS] wrangler.sandbox.jsonc dry-run verified: ${sbxPlatformHits.size}/${REQUIRED_IN_SANDBOX_PLATFORM.length} sandbox symbols present.`);
+  const sbxParserHits = scanFiles(sbxPlatformFiles, FORBIDDEN_IN_PLATFORM_PARSERS, sbxPlatformDir);
+  if (sbxParserHits.length) {
+    console.error('[FAIL] Sandbox platform bundle leaked terser/acorn/parse5 parser markers:');
+    for (const h of sbxParserHits) console.error(`  - ${h.token} in ${h.file}`);
+    process.exit(1);
+  }
+  console.log(`[PASS] wrangler.sandbox.jsonc dry-run verified: ${sbxPlatformHits.size}/${REQUIRED_IN_SANDBOX_PLATFORM.length} sandbox symbols present, 0 parser markers, 0 .wasm files.`);
 
   // 4. Sandbox assistant Worker bundle: compiles cleanly
   const sbxAssistantDir = join(tmpRoot, 'sbx-assistant');
   const sbxAssistantFiles = dryRunBuild('assistant/wrangler.sandbox.jsonc', sbxAssistantDir);
   console.log(`[PASS] assistant/wrangler.sandbox.jsonc dry-run verified (${sbxAssistantFiles.length} emitted file(s)).`);
 
-  console.log('ALL 4 CONFIGS & BUILD-TIME DCE VERIFIED CLEANLY.');
+  // 5. Sandbox compute Worker bundle: compiles cleanly with compiled Wasm module
+  const sbxComputeDir = join(tmpRoot, 'sbx-compute');
+  const sbxComputeFiles = dryRunBuild('compute/wrangler.sandbox.jsonc', sbxComputeDir);
+  const sbxComputeWasm = walkWasmFiles(sbxComputeDir);
+  if (!sbxComputeWasm.length) {
+    console.error('[FAIL] compute/wrangler.sandbox.jsonc dry-run must include hc_compute_wasm.wasm.');
+    process.exit(1);
+  }
+  console.log(`[PASS] compute/wrangler.sandbox.jsonc dry-run verified (${sbxComputeFiles.length} JS file(s), ${sbxComputeWasm.length} .wasm file(s)).`);
+
+  console.log('ALL 5 CONFIGS & BUILD-TIME DCE VERIFIED CLEANLY.');
 } finally {
   rmSync(tmpRoot, { recursive: true, force: true });
 }

@@ -1,6 +1,5 @@
 // Projects, workspace files, static checks and version snapshots. Used by the MCP tools and the console API.
 import { guardListing, reindexTitle, shouldModerateListing } from './originality-check';
-import { parse } from 'acorn';
 import { AppError, bad, forbidden, notFound, type Env, type Project, type User, type Version } from './env';
 import { requireSeller } from './earnings';
 import { requireMonetizationLicense } from './license';
@@ -28,9 +27,11 @@ import { parseLeaderboards, parseServices } from './server-services.js';
 // @ts-ignore plain JS module
 import { parseFunnel } from './events.js';
 // @ts-ignore plain JS module shared with the tests
-import { apiFindings, deviceIssues, syntaxFindings } from './device-checks.js';
-import { inlineCode, resolveRef, scanHtml, scriptKind } from './html-scan.js';
+import { deviceIssues } from './device-checks.js';
+import { resolveRef, scanHtml, scriptKind } from './html-scan.js';
 import { bytesOf, isDebugMap, isSourceMapText, MAX_SCAN_FILE, OTHER_MAP, planPlayerCopies, textKind, wantsMinify } from './player-build.js';
+// @ts-ignore plain JS module
+import { computeCheckBundle, computeScanHtml } from './compute-client.js';
 import {
   buildCompat,
   buildControls,
@@ -345,7 +346,7 @@ export async function putFile(env: Env, p: Project, rawPath: string, bytes: Uint
   const path = cleanPath(rawPath);
   if (!path) throw bad(`Path not allowed: "${rawPath}".`, `Use relative paths like "index.html" or "src/game.js" with a web file extension (html, js, css, json, png, jpg, webp, svg, mp3, ogg, wav, glb, wasm, woff2, data, pck, …). ${WEB_ONLY_HINT}`);
   // the start of the file says what it is (also inside .gz and .br); a disk image is known by how it ends
-  const what = await nonWebUpload(bytes.subarray(0, UPLOAD_HEAD), path, bytes.byteLength <= UPLOAD_HEAD) || (bytes.byteLength > UPLOAD_HEAD ? nonWebTail(bytes.subarray(-512)) : null);
+  const what = await nonWebUpload(bytes.subarray(0, UPLOAD_HEAD), path, bytes.byteLength <= UPLOAD_HEAD, { compute: env.COMPUTE }) || (bytes.byteLength > UPLOAD_HEAD ? nonWebTail(bytes.subarray(-512)) : null);
   if (what) throw bad(`${path} is ${what}, not a web file. This platform hosts web games only.`, WEB_ONLY_HINT);
   if (!budgetChecked) assertFits(s, p, await listFiles(env, ws), [{ path, size: bytes.byteLength }]);
   const prev = await env.DB.prepare('SELECT obj_key FROM files WHERE project_id = ? AND path = ?').bind(ws, path).first<{ obj_key: string | null }>();
@@ -611,29 +612,6 @@ export interface Issue { level: 'error' | 'warning'; file?: string; line?: numbe
 export interface StandardFinding { standard: string; level: 'warning' | 'note'; message: string; fix: string; check?: string; lang?: string; files?: string[] }
 export interface CheckResult { ok: boolean; errors: Issue[]; warnings: Issue[]; files: number; bytes: number; manifest: Manifest; compatIssues: CompatIssue[]; metaIssues: MetaIssue[]; standards: StandardFinding[] }
 
-function frameOf(src: string, line: number, col: number): string {
-  const l = src.split('\n')[line - 1] ?? '';
-  const start = Math.max(0, col - 60);
-  return `${l.slice(start, start + 140)}\n${' '.repeat(Math.min(col, 60))}^`;
-}
-
-const NODE_BUILTIN = /^(node:.+|fs|fs\/promises|path|module|url|crypto|os|util|ws|worker_threads|child_process|perf_hooks|vm|stream|buffer|events|process|http|https|zlib|readline|tty|net)$/;
-
-function collectImports(ast: unknown, out: { spec: string; line: number }[]) {
-  const visit = (n: any) => {
-    if (!n || typeof n !== 'object') return;
-    if (Array.isArray(n)) { for (const x of n) visit(x); return; }
-    if (typeof n.type === 'string') {
-      if ((n.type === 'ImportDeclaration' || n.type === 'ExportNamedDeclaration' || n.type === 'ExportAllDeclaration') && n.source && typeof n.source.value === 'string') out.push({ spec: n.source.value, line: n.loc?.start.line || 0 });
-      // Emscripten glue (Unity 6, Godot 4, Defold, Bevy, raylib…) imports Node's modules only when it runs under Node
-      // (if (ENVIRONMENT_IS_NODE) await import('fs')): never in a browser, so not an import the page needs
-      if (n.type === 'ImportExpression' && n.source?.type === 'Literal' && typeof n.source.value === 'string' && !NODE_BUILTIN.test(n.source.value)) out.push({ spec: n.source.value, line: n.loc?.start.line || 0 });
-    }
-    for (const k in n) { if (k !== 'loc' && k !== 'start' && k !== 'end') { const v = n[k]; if (v && typeof v === 'object') visit(v); } }
-  };
-  visit(ast);
-}
-
 function resolveRel(from: string, spec: string): string {
   const parts = from.split('/').slice(0, -1);
   for (const seg of spec.split(/[?#]/)[0].split('/')) {
@@ -669,7 +647,7 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   const texts = new Map<string, string>();
   // each page read once by the HTML parser (src/html-scan.js), for every check that needs its elements
   const parsedPages = new Map<string, ReturnType<typeof scanHtml>>();
-  const pageOf = (file: string, src: string) => { let p = parsedPages.get(file); if (!p) { p = scanHtml(src); parsedPages.set(file, p); } return p; };
+  const pageOf = (file: string, src: string) => { let pg = parsedPages.get(file); if (!pg) { pg = scanHtml(src); parsedPages.set(file, pg); } return pg; };
   // Code and markup uploaded precompressed (game.js.br, game.js.gz) reaches the browser as the script it holds, so it
   // is read and checked like any other: compressing a file is not a way around the checks.
   const byPath = new Map(files.map((f) => [f.path, f]));
@@ -678,7 +656,7 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
     const obj = await env.FILES.get(f ? fileObjectKey(ws, f) : wsKey(ws, path)); if (!obj) return;
     const enc = encodingOf(path);
     if (!enc) { into.set(path, await obj.text()); return; }
-    const text = await inflateText(new Uint8Array(await obj.arrayBuffer()), enc, 6 * 1024 * 1024) as string | null;
+    const text = await inflateText(new Uint8Array(await obj.arrayBuffer()), enc, 6 * 1024 * 1024, { compute: env.COMPUTE }) as string | null;
     if (text !== null) into.set(path, text);
   };
   const ZIPPED_CODE = new Set(['html', 'htm', 'js', 'mjs', 'cjs', 'css']);
@@ -754,40 +732,16 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   const pauseSeen = { esc: '', menu: false, contract: false };   // a pause menu of the game's own on Esc, and whether it uses the pause contract
   const deviceFiles: { file: string; syntax: unknown[]; apis: unknown[]; lineOffset: number }[] = [];   // what the game's code uses, for the iPhone and iPad checks (findings only: syntax trees are not kept)
 
-  const checkJs = (file: string, src: string, kind: 'module' | 'script', lineOffset: number, extraMap: string[], page?: ReturnType<typeof scanHtml>): void => {
-    if (/\bGCP\s*\.\s*ready\s*\(/.test(src) || /\bGCP\b/.test(src) && /\.\s*ready\s*\(\s*[^)]{0,80}\)/.test(src)) sawReady = true; // also matches an alias: const G = window.GCP; G.ready()
-    if (/@gcp\/craft(2d)?(\.js|\/stage\.js)/.test(src) && /\.\s*run\s*\(/.test(src) && !/ready\s*:\s*false/.test(src)) sawReady = true;   // stage.run() from the craft blocks calls GCP.ready() after the first frames
-    if (/navigator\s*\.\s*gpu\b|three\/webgpu|WebGPURenderer/.test(src)) usesGPU = true;
-    if (!/(^|\/)(vendor|libs?|node_modules)\/|\.min\.m?js$/.test(file)) {
-      if (!pauseSeen.esc && /["'`]Esc(ape)?["'`]|keyCode\s*===?\s*27\b/.test(src)) pauseSeen.esc = file;
-      if (/\b(open|show|toggle)_?Pause\w*\s*\(|\bpause_?(Menu|Screen|Overlay|Panel|Modal)\b/i.test(src)) pauseSeen.menu = true;
-      if (/\.\s*(pauseMenu|setPaused)\s*\(|@gcp\/play(\.js)?['"`]/.test(src)) pauseSeen.contract = true;
+  // Pre-scan HTML pages via env.COMPUTE when bound so pageOf() stays synchronous without local Wasm in Workers.
+  if (env.COMPUTE) {
+    const htmlEntries = [...texts].filter(([file]) => kindOfText(file) === 'html');
+    if (htmlEntries.length) {
+      const scanned = await Promise.all(htmlEntries.map(([, src]) => computeScanHtml(env.COMPUTE, src)));
+      for (let i = 0; i < htmlEntries.length; i++) {
+        parsedPages.set(htmlEntries[i][0], scanned[i]);
+      }
     }
-    let ast: unknown;
-    try { ast = parse(src, { ecmaVersion: 'latest', sourceType: kind, locations: true, allowHashBang: true, allowAwaitOutsideFunction: kind === 'module', allowReturnOutsideFunction: kind === 'script' }); }
-    catch (e) {
-      // a guess of "script" was wrong: the file uses import/export mid-line (minified ES modules such as pixi.min.mjs)
-      if (kind === 'script' && /sourceType: ?module/.test((e as Error).message)) return checkJs(file, src, 'module', lineOffset, extraMap, page);
-      const loc = (e as { loc?: { line: number; column: number } }).loc;
-      err({ file, line: loc ? loc.line + lineOffset : undefined, col: loc?.column, message: `JavaScript syntax error: ${(e as Error).message.replace(/\s*\(\d+:\d+\)$/, '')}`, frame: loc ? frameOf(src, loc.line, loc.column) : undefined,
-        hint: kind === 'script' && /\b(import|export)\b/.test(src) ? 'This file uses import/export. Load it with <script type="module">.' : 'Fix the syntax at the marked position, upload the file again, then deploy again.' });
-      return;
-    }
-    deviceFiles.push({ file, syntax: syntaxFindings(ast), apis: apiFindings(src), lineOffset });
-    const imps: { spec: string; line: number }[] = [];
-    collectImports(ast, imps);
-    for (const im of imps) {
-      if (/^(https?:)?\/\//.test(im.spec)) { if (!im.spec.startsWith(origin)) warn({ file, line: im.line + lineOffset, message: `Imports from an external URL: ${im.spec}`, hint: 'External hosts can go down or block players. Prefer the platform-hosted modules ("three", "three/addons/…", "@gcp/…") or ship the file in the bundle.' }); continue; }
-      if (im.spec.startsWith('data:') || im.spec.startsWith('blob:')) continue;
-      if (im.spec.startsWith('.') || im.spec.startsWith('/')) {
-        // a page's own module resolves from the document's address, its <base href> included (src/html-scan.js)
-        const target = page ? resolveRef(file, page, im.spec) : im.spec.startsWith('/') ? im.spec.slice(1).split(/[?#]/)[0] : resolveRel(file, im.spec);
-        if (target != null && !paths.has(target)) err({ file, line: im.line + lineOffset, message: `Import not found: "${im.spec}" resolves to "${target}", which is not in the bundle.`, hint: 'Upload that file, or fix the path. Imports need the full file name including ".js".' });
-      } else if (!mapped(im.spec, extraMap)) {
-        err({ file, line: im.line + lineOffset, message: `Bare import "${im.spec}" is not in the import map.`, hint: `Browsers cannot resolve bare names without an import map. Available by default: ${importKeys.join(', ')}. Add others under "imports" in gcp.json, or import a relative file.` });
-      } else bareImports = true;
-    }
-  };
+  }
 
   // Files the page loads with <script type="module" src>, and every file those import, are modules whatever they look like.
   const moduleFiles = new Set<string>();
@@ -810,6 +764,29 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
         queue.push(m[1].startsWith('/') ? m[1].slice(1).split(/[?#]/)[0] : resolveRel(f, m[1]));
     }
   }
+
+  type JsTask = {
+    role: 'client' | 'srv-entry' | 'srv-mod';
+    file: string;
+    src: string;
+    kind: 'module' | 'script';
+    lineOffset: number;
+    extraMap: string[];
+    page?: ReturnType<typeof scanHtml>;
+    needs?: string;
+  };
+  const jsTasks: JsTask[] = [];
+  const queueClientJs = (file: string, src: string, kind: 'module' | 'script', lineOffset: number, extraMap: string[], page?: ReturnType<typeof scanHtml>): void => {
+    if (/\bGCP\s*\.\s*ready\s*\(/.test(src) || /\bGCP\b/.test(src) && /\.\s*ready\s*\(\s*[^)]{0,80}\)/.test(src)) sawReady = true; // also matches an alias: const G = window.GCP; G.ready()
+    if (/@gcp\/craft(2d)?(\.js|\/stage\.js)/.test(src) && /\.\s*run\s*\(/.test(src) && !/ready\s*:\s*false/.test(src)) sawReady = true;   // stage.run() from the craft blocks calls GCP.ready() after the first frames
+    if (/navigator\s*\.\s*gpu\b|three\/webgpu|WebGPURenderer/.test(src)) usesGPU = true;
+    if (!/(^|\/)(vendor|libs?|node_modules)\/|\.min\.m?js$/.test(file)) {
+      if (!pauseSeen.esc && /["'`]Esc(ape)?["'`]|keyCode\s*===?\s*27\b/.test(src)) pauseSeen.esc = file;
+      if (/\b(open|show|toggle)_?Pause\w*\s*\(|\bpause_?(Menu|Screen|Overlay|Panel|Modal)\b/i.test(src)) pauseSeen.menu = true;
+      if (/\.\s*(pauseMenu|setPaused)\s*\(|@gcp\/play(\.js)?['"`]/.test(src)) pauseSeen.contract = true;
+    }
+    jsTasks.push({ role: 'client', file, src, kind, lineOffset, extraMap, page });
+  };
 
   for (const [file, src] of texts) {
     const ext = kindOfText(file);   // what the browser gets: "js" for game.js and for game.js.br
@@ -841,7 +818,7 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
     if (ext === 'js' || ext === 'mjs') {
       // A file is a module if anything imports it or it uses import/export; parse as module first.
       const isModule = moduleFiles.has(file) || /^\s*(import|export)\b/m.test(src);
-      checkJs(file, src, isModule ? 'module' : 'script', 0, systemMap);
+      queueClientJs(file, src, isModule ? 'module' : 'script', 0, systemMap);
     } else if (ext === 'json' && file !== 'gcp.json') {
       try { JSON.parse(src); } catch (e) { err({ file, message: `Invalid JSON: ${(e as Error).message}` }); }
     } else if (ext === 'html') {
@@ -868,7 +845,7 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
         if (!body.trim()) continue;
         // the line the script's text starts on, so a syntax error points into the page
         const bodyLine = e.body ? src.slice(0, e.body.start).split('\n').length - 1 : line;
-        checkJs(file, body, kind === 'module' ? 'module' : 'script', bodyLine, [...inlineMap, ...systemMap], page);
+        queueClientJs(file, body, kind === 'module' ? 'module' : 'script', bodyLine, [...inlineMap, ...systemMap], page);
       }
       for (const e of page) {
         if (!e.html) continue;
@@ -887,6 +864,88 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
     }
   }
 
+  const server = files.filter((f) => f.path.startsWith('server/'));
+  // server/bot.js (and what it imports) is not server code: it runs only in the test bots' sandbox (src/bots.ts), so a
+  // room game with no server of its own ships one too, whatever the server-code setting
+  const botOnly = !paths.has('server/index.js') && !paths.has('server/match.js') && paths.has('server/bot.js');
+  const serverChecksEnabled = server.length > 0 && (s.allow_server_code || botOnly) && (paths.has('server/index.js') || paths.has('server/match.js') || paths.has('server/bot.js'));
+  const serverBlockedByMatches = serverChecksEnabled && paths.has('server/match.js') && !s.allow_matches;
+
+  if (serverChecksEnabled) {
+    for (const [entry, needs] of [['server/index.js', 'a fetch(request, env, ctx) method'], ['server/match.js', 'init(ctx), tick(state, ctx) and usually input(state, player, input, ctx) (get_started {topic: "matches"})'], ['server/bot.js', 'the test-bot hooks: think, actions, room or invite (get_started {topic: "bots"})']] as const) {
+      if (!paths.has(entry)) continue;
+      jsTasks.push({ role: 'srv-entry', file: entry, src: texts.get(entry) || '', kind: 'module', lineOffset: 0, extraMap: [], needs });
+    }
+    for (const f of files) {
+      if (!/^(server|shared)\//.test(f.path) || !/\.m?js$/.test(f.path) || f.path.startsWith('shared/') && !server.length) continue;
+      const src = texts.get(f.path); if (src == null) continue;
+      jsTasks.push({ role: 'srv-mod', file: f.path, src, kind: 'module', lineOffset: 0, extraMap: [] });
+    }
+  }
+
+  // Run all JS parsing, AST syntax/device checks, and import extraction in batched Rust/Wasm call(s).
+  const jsResults: any[] = [];
+  if (jsTasks.length) {
+    const BATCH_MAX_BYTES = 6 * 1024 * 1024;
+    let cur: JsTask[] = [];
+    let curBytes = 0;
+    const flushBundle = async () => {
+      if (!cur.length) return;
+      const res = await computeCheckBundle(env.COMPUTE, {
+        origin,
+        files: cur.map((t, idx) => ({
+          path: `${t.role}:${idx}:${t.file}`,
+          text: t.src,
+          kind: t.kind === 'module' ? 'mjs' : 'js',
+          sourceType: t.kind,
+        })),
+        allPaths: [],
+      });
+      jsResults.push(...((res && res.jsResults) || []));
+      cur = [];
+      curBytes = 0;
+    };
+    for (const t of jsTasks) {
+      const sz = t.src.length;
+      if (cur.length && curBytes + sz > BATCH_MAX_BYTES) await flushBundle();
+      cur.push(t);
+      curBytes += sz;
+    }
+    await flushBundle();
+  }
+
+  // Apply client JS task results (before pauseSeen / engine / server errors, preserving error ordering).
+  for (let i = 0; i < jsTasks.length; i++) {
+    const t = jsTasks[i];
+    if (t.role !== 'client') continue;
+    const r = jsResults[i];
+    if (!r || !r.parsed) {
+      const se = r?.syntaxError;
+      err({
+        file: t.file,
+        line: se ? se.line + t.lineOffset : undefined,
+        col: se?.col,
+        message: `JavaScript syntax error: ${se ? se.message : 'Syntax error'}`,
+        frame: se?.frame,
+        hint: t.kind === 'script' && se?.hasImportExport ? 'This file uses import/export. Load it with <script type="module">.' : 'Fix the syntax at the marked position, upload the file again, then deploy again.',
+      });
+      continue;
+    }
+    deviceFiles.push({ file: t.file, syntax: r.syntaxFindings || [], apis: r.apiFindings || [], lineOffset: t.lineOffset });
+    for (const im of (r.imports || [])) {
+      if (im.isNodeBuiltin) continue;
+      if (/^(https?:)?\/\//.test(im.spec)) { if (!im.spec.startsWith(origin)) warn({ file: t.file, line: im.line + t.lineOffset, message: `Imports from an external URL: ${im.spec}`, hint: 'External hosts can go down or block players. Prefer the platform-hosted modules ("three", "three/addons/…", "@gcp/…") or ship the file in the bundle.' }); continue; }
+      if (im.spec.startsWith('data:') || im.spec.startsWith('blob:')) continue;
+      if (im.spec.startsWith('.') || im.spec.startsWith('/')) {
+        // a page's own module resolves from the document's address, its <base href> included (src/html-scan.js)
+        const target = t.page ? resolveRef(t.file, t.page, im.spec) : im.spec.startsWith('/') ? im.spec.slice(1).split(/[?#]/)[0] : resolveRel(t.file, im.spec);
+        if (target != null && !paths.has(target)) err({ file: t.file, line: im.line + t.lineOffset, message: `Import not found: "${im.spec}" resolves to "${target}", which is not in the bundle.`, hint: 'Upload that file, or fix the path. Imports need the full file name including ".js".' });
+      } else if (!mapped(im.spec, t.extraMap)) {
+        err({ file: t.file, line: im.line + t.lineOffset, message: `Bare import "${im.spec}" is not in the import map.`, hint: `Browsers cannot resolve bare names without an import map. Available by default: ${importKeys.join(', ')}. Add others under "imports" in gcp.json, or import a relative file.` });
+      } else bareImports = true;
+    }
+  }
+
   if (pauseSeen.esc && pauseSeen.menu && !pauseSeen.contract) warn({ file: pauseSeen.esc, message: 'The game seems to open a pause menu of its own on Esc, but never tells the platform (GCP.pauseMenu, GCP.setPaused). In fullscreen, players can then get two menus at once, and the platform\'s Resume can run the game under its own menu.', hint: 'At boot call GCP.pauseMenu(() => openPause()); call GCP.setPaused(true) when your pause menu opens and GCP.setPaused(false) when it closes; freeze the game on GCP.onPause / GCP.paused, never open your menu from it. See the input guide, "One pause owner".' });
   // An engine export (or any WebGL/WASM page) that does not call GCP.ready() is started by the runtime's adapter for
   // its engine (/sdk/adapters/<engine>.js), which calls GCP.ready() once the first frames are drawn.
@@ -897,32 +956,29 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   for (const d of engine.diagnostics) warn({ message: `${d.level === 'info' ? 'NOTE: ' : ''}${engine.name}: ${d.message}`, hint: d.hint });
   if (files.length && !sawReady && !autoAdapt) err({ message: 'The game never calls GCP.ready().', hint: 'Call GCP.ready() once, right after the first playable frame is drawn (stage.run() from @gcp/craft.js or @gcp/craft2d.js does it for you, unless you pass { ready: false }). An engine export can call it from its index.html or a small JS plugin once the first scene is running. The platform uses it to know the game booted. See get_started {topic: "contract"}.' });
 
-  const server = files.filter((f) => f.path.startsWith('server/'));
-  // server/bot.js (and what it imports) is not server code: it runs only in the test bots' sandbox (src/bots.ts), so a
-  // room game with no server of its own ships one too, whatever the server-code setting
-  const botOnly = !paths.has('server/index.js') && !paths.has('server/match.js') && paths.has('server/bot.js');
   if (server.length) {
     if (!s.allow_server_code && !botOnly) err({ message: 'Server code is disabled on this platform.', hint: 'Remove the server/ folder (server/bot.js, for test bots, may stay). Use GCP.save, GCP.leaderboard and GCP.room for data and multiplayer.' });
     else if (!paths.has('server/index.js') && !paths.has('server/match.js') && !paths.has('server/bot.js')) err({ message: 'server/ exists but has none of server/index.js, server/match.js or server/bot.js.', hint: 'server/index.js must `export default { async fetch(request, env, ctx) { … } }` (server code); server/match.js must `export default { init, input, tick }` (server-run matches); server/bot.js is what test bots do (get_started {topic: "bots"}).' });
     else {
-      for (const [entry, needs] of [['server/index.js', 'a fetch(request, env, ctx) method'], ['server/match.js', 'init(ctx), tick(state, ctx) and usually input(state, player, input, ctx) (get_started {topic: "matches"})'], ['server/bot.js', 'the test-bot hooks: think, actions, room or invite (get_started {topic: "bots"})']] as const) {
-        if (!paths.has(entry)) continue;
-        const src = texts.get(entry) || '';
-        try { parse(src, { ecmaVersion: 'latest', sourceType: 'module' }); if (!/export\s+default/.test(src)) err({ file: entry, message: `${entry} must have a default export with ${needs}.` }); }
-        catch (e) { err({ file: entry, message: `JavaScript syntax error: ${(e as Error).message}` }); }
+      for (let i = 0; i < jsTasks.length; i++) {
+        const t = jsTasks[i];
+        if (t.role !== 'srv-entry') continue;
+        const r = jsResults[i];
+        if (!r || !r.parsed) err({ file: t.file, message: `JavaScript syntax error: ${r?.syntaxError?.message || 'Syntax error'}` });
+        else if (!r.hasDefaultExport) err({ file: t.file, message: `${t.file} must have a default export with ${t.needs}.` });
       }
-      if (paths.has('server/match.js') && !s.allow_matches) err({ file: 'server/match.js', message: 'Server-run matches are switched off on this platform.', hint: 'Remove server/match.js and use GCP.room (host-authoritative rooms) instead.' });
+      if (serverBlockedByMatches) err({ file: 'server/match.js', message: 'Server-run matches are switched off on this platform.', hint: 'Remove server/match.js and use GCP.room (host-authoritative rooms) instead.' });
       // Server modules run in the game's Worker, where only server/ and shared/ modules are uploaded and there is no import map.
-      for (const f of files) {
-        if (!/^(server|shared)\//.test(f.path) || !/\.m?js$/.test(f.path) || f.path.startsWith('shared/') && !server.length) continue;
-        const src = texts.get(f.path); if (src == null) continue;
-        let ast; try { ast = parse(src, { ecmaVersion: 'latest', sourceType: 'module', locations: true }); } catch (e) { if (f.path.startsWith('server/')) err({ file: f.path, message: `JavaScript syntax error: ${(e as Error).message}` }); continue; }
-        const imps: { spec: string; line: number }[] = [];
-        collectImports(ast, imps);
-        for (const im of imps) {
+      for (let i = 0; i < jsTasks.length; i++) {
+        const t = jsTasks[i];
+        if (t.role !== 'srv-mod') continue;
+        const r = jsResults[i];
+        if (!r || !r.parsed) { if (t.file.startsWith('server/')) err({ file: t.file, message: `JavaScript syntax error: ${r?.syntaxError?.message || 'Syntax error'}` }); continue; }
+        for (const im of (r.imports || [])) {
+          if (im.isNodeBuiltin) continue;
           if (im.spec.startsWith('cloudflare:')) continue;
-          const target = im.spec.startsWith('.') ? resolveRel(f.path, im.spec) : null;
-          if (!target || !/^(server|shared)\/.+\.m?js$/.test(target) || !paths.has(target)) err({ file: f.path, line: im.line, message: `Server modules can only import other .js files under server/ or shared/ by relative path ("${im.spec}").`, hint: 'Put the rules the client and the server share (movement, hit rules) in shared/ and import them as "../shared/rules.js". Bundle any library you need into those folders.' });
+          const target = im.spec.startsWith('.') ? resolveRel(t.file, im.spec) : null;
+          if (!target || !/^(server|shared)\/.+\.m?js$/.test(target) || !paths.has(target)) err({ file: t.file, line: im.line, message: `Server modules can only import other .js files under server/ or shared/ by relative path ("${im.spec}").`, hint: 'Put the rules the client and the server share (movement, hit rules) in shared/ and import them as "../shared/rules.js". Bundle any library you need into those folders.' });
         }
       }
       if (!botOnly) manifest.hasServer = true;
@@ -993,7 +1049,7 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
     const obj = await env.FILES.get(fileObjectKey(ws, f), packed ? undefined : { range: { offset: 0, length: 65536 } });
     if (!obj) continue;
     const raw = new Uint8Array(await obj.arrayBuffer());
-    const head = packed ? await inflateStart(raw, /\.br$/i.test(f.path) ? 'br' : 'gzip', { want: 65536, step: 16384 }).then((r: { bytes: Uint8Array; full: boolean; error: unknown }) => (r.error && !r.full ? null : r.bytes), () => null) : raw;
+    const head = packed ? await inflateStart(raw, /\.br$/i.test(f.path) ? 'br' : 'gzip', { want: 65536, step: 16384, compute: env.COMPUTE }).then((r: { bytes: Uint8Array; full: boolean; error: unknown }) => (r.error && !r.full ? null : r.bytes), () => null) : raw;
     if (head && isSourceMapText(new TextDecoder().decode(head))) otherMaps.push(f.path);
   }
   if (otherMaps.length) { manifest.debugMaps = otherMaps; maps.push(...otherMaps); }
@@ -1017,8 +1073,8 @@ export async function checkProject(env: Env, p: Project, origin: string, ws: str
   const plan = await planPlayerCopies(files, async (path: string, cap?: number) => {
     const f = byPath.get(path);
     const obj = f ? await env.FILES.get(fileObjectKey(ws, f)) : null;
-    return obj ? bytesOf(path, new Uint8Array(await obj.arrayBuffer()), cap) : null;
-  }, { minify: wantsMinify(manifest), keep: manifest.keep || null });
+    return obj ? bytesOf(path, new Uint8Array(await obj.arrayBuffer()), cap, { compute: env.COMPUTE }) : null;
+  }, { minify: wantsMinify(manifest), keep: manifest.keep || null, compute: env.COMPUTE });
   const firstFive = (xs: string[]) => `${xs.slice(0, 5).join(', ')}${xs.length > 5 ? ` … (${xs.length} in all)` : ''}`;
   if (plan.keepUnmatched.length) err({ file: 'gcp.json', message: `publish.keep ${plan.keepUnmatched.length === 1 ? 'pattern' : 'patterns'} ${plan.keepUnmatched.map((g: string) => JSON.stringify(g)).join(', ')} ${plan.keepUnmatched.length === 1 ? 'matches' : 'match'} no file in the bundle, so keep cannot be trusted to name the files a loader pins.`, hint: 'Fix the pattern or remove it. Patterns go from the bundle root: "*" is any part of one name, "**" any number of folders, none included ("levels/**/*.js" matches levels/1.js and levels/a/1.js).' });
   if (plan.unread.length) warn({ file: plan.unread[0], message: `${firstFive(plan.unread)} ${plan.unreadWhy} for the integrity hashes ${plan.unread.length === 1 ? 'it declares' : 'they declare'}, so players get every script, stylesheet and page exactly as uploaded: none is minified and inline source maps stay in.`, hint: 'Move large level data out of the page into its own file (fetch it at boot), keep iframe srcdoc pages shallow, or build without inline source maps.' });

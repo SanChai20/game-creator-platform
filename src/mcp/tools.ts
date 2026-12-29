@@ -1,8 +1,9 @@
 // The tools an external agent uses to deploy, verify, publish and manage web games, and to use the platform's services.
 // The platform hosts games; it does not tell agents how to make them. Engines, renderers, art and asset
 // pipelines are the agent's business. Descriptions say when to call a tool and what comes next.
-import { unzipSync } from 'fflate';
 import { AppError, bad, forbidden, type Env, type User } from '../env';
+// @ts-ignore plain JS module
+import { computeZipExtract, computeZipInspect, zipExtractLocalSync, zipInspectLocalSync } from '../compute-client.js';
 import { freeSkillShared, keptNetSql, splitSale, splitSkillSale } from '../earnings';
 import { ENGLISH_FIRST, NO_CODE, SKILL_LANGS, setSkillPrice, skillForAgent, skillGate, storeItem, writeSkill } from '../skills';
 import { enqueue, waitForPublishJob } from '../pipeline';
@@ -75,7 +76,7 @@ interface Tool {
 }
 
 export { WEB_ONLY } from '../web-only.js';
-import { WEB_ONLY } from '../web-only.js';
+import { WEB_ONLY, WEB_ONLY_HINT } from '../web-only.js';
 import { COVER, PORTRAIT, checkCover, checkPortrait, coverRules, portraitRules } from '../cover-spec.js';
 import { MOTION, motionRules, removeCoverVideo, storeCoverVideo } from '../cover-motion';
 import { guardCover, moderateListingBeforeComingSoon, shouldModerateListing } from '../originality-check';
@@ -2261,17 +2262,23 @@ export function zipBatches(names: string[], sizes: Record<string, number>, cap =
 /** Unzips into a workspace: main's (ws = the project id) or a branch's. The caller holds the workspace's lease. */
 export async function importZip(env: Env, p: Project, zip: Uint8Array, clean: boolean, ws: string = p.id) {
   const s = await getSettings(env);
-  // First read only the zip's directory (nothing is unpacked), so a zip that would not fit is refused before it fills memory.
+  // First inspect only the zip's directory (nothing is unpacked), so a zip that would not fit is refused before it fills memory.
   // Each directory entry is recorded on its own: two entries with the exact same raw name would otherwise share one size
   // slot (the last one's), while unpacking allocates every one of them at its own stated size (review 2026-12-15 Z1).
-  const sizes: Record<string, number> = {}, dupes = new Set<string>();
+  let inspected: {
+    entries: { rawName: string; cleanPath: string | null; compressedSize: number; originalSize: number; method: number; crc32: number; localHeaderOffset: number; dataOffset: number | null; isDir?: boolean; skipped?: boolean }[];
+    dupes?: string[];
+  };
   try {
-    unzipSync(zip, { filter: (f) => {
-      if (Object.prototype.hasOwnProperty.call(sizes, f.name)) dupes.add(f.name);
-      sizes[f.name] = f.originalSize;
-      return false;
-    } });
+    inspected = env.COMPUTE ? await computeZipInspect(env.COMPUTE, zip) : zipInspectLocalSync(zip);
   } catch (e) { throw bad(`Not a readable zip file: ${(e as Error).message}`); }
+  const sizes: Record<string, number> = {}, dupes = new Set<string>(inspected.dupes || []);
+  const entryMap = new Map<string, typeof inspected.entries[number] & { name: string }>();
+  for (const e of inspected.entries || []) {
+    if (Object.prototype.hasOwnProperty.call(sizes, e.rawName)) dupes.add(e.rawName);
+    sizes[e.rawName] = e.originalSize;
+    if (!entryMap.has(e.rawName)) entryMap.set(e.rawName, { ...e, name: e.rawName });
+  }
   if (dupes.size) throw bad(`The zip lists ${[...dupes].slice(0, 5).join(', ')} more than once. Keep one of each and zip it again.`);
   const { target, skipped, conflicts } = planZip(Object.keys(sizes));
   if (conflicts.length) throw bad(`The zip has more than one file for ${conflicts.slice(0, 5).join(', ')}${conflicts.length > 5 ? ` and ${conflicts.length - 5} more` : ''}. Keep one of each and zip it again.`);
@@ -2286,19 +2293,49 @@ export async function importZip(env: Env, p: Project, zip: Uint8Array, clean: bo
   const before = target.size && [...target.values()].includes(MANIFEST) && existing.some((f) => f.path === MANIFEST) ? await readFile(env, ws, MANIFEST).then((f) => f.bytes).catch(() => null) : null;
   const written: string[] = [];
   for (const batch of zipBatches([...target.keys()], sizes)) {
-    const want = new Set(batch);
-    let entries: Record<string, Uint8Array>;
+    const entries: Record<string, Uint8Array> = {};
     // each planned entry is unpacked once, at the size the storage check counted: an entry seen twice, or with another
     // stated size, stops the upload before it is allocated
     const taken = new Set<string>();
+    const batchEntries: { rawName: string; cleanPath: string; method: number; originalSize: number; crc32: number; sliceOffset: number; compressedSize: number; checkNonWeb: boolean }[] = [];
+    const sliceParts: Uint8Array[] = [];
+    let sliceOffset = 0;
     try {
-      entries = unzipSync(zip, { filter: (f) => {
-        if (!want.has(f.name)) return false;
+      for (const name of batch) {
+        const f = entryMap.get(name);
+        if (!f || f.dataOffset == null) throw new Error(`Missing zip entry ${name}`);
         if (taken.has(f.name) || f.originalSize !== sizes[f.name]) throw new Error(`${f.name} is listed more than once`);
         taken.add(f.name);
-        return true;
-      } });
-    } catch (e) { throw bad(`Not a readable zip file: ${(e as Error).message}`); }
+        const slice = zip.subarray(f.dataOffset, f.dataOffset + f.compressedSize);
+        batchEntries.push({
+          rawName: f.rawName,
+          cleanPath: target.get(f.rawName)!,
+          method: f.method,
+          originalSize: f.originalSize,
+          crc32: f.crc32,
+          sliceOffset,
+          compressedSize: f.compressedSize,
+          checkNonWeb: true,
+        });
+        sliceParts.push(slice);
+        sliceOffset += slice.byteLength;
+      }
+      const packedSlices = new Uint8Array(sliceOffset);
+      let off = 0;
+      for (const part of sliceParts) { packedSlices.set(part, off); off += part.byteLength; }
+      const extracted = env.COMPUTE
+        ? await computeZipExtract(env.COMPUTE, batchEntries, packedSlices)
+        : zipExtractLocalSync(batchEntries, packedSlices);
+      for (const r of extracted.results) {
+        if (r.bad) throw bad(`${target.get(r.rawName)} is ${r.bad}, not a web file. This platform hosts web games only.`, WEB_ONLY_HINT);
+        entries[r.rawName] = r.bytes;
+      }
+    } catch (e) {
+      if (e instanceof AppError) throw e;
+      const msg = String((e as Error).message || e);
+      if (msg.includes('unpacks to')) throw bad(`${msg}, so the upload stopped.${written.length ? ` Already written: ${written.length} files.` : ''} Zip the folder again.`);
+      throw bad(`Not a readable zip file: ${msg}`);
+    }
     // the directory's sizes are the zip's own claim, which the storage check above relied on: each file must unpack to
     // exactly its stated size, or the upload stops there (what was written before it is listed)
     for (const n of batch) {

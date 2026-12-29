@@ -1,6 +1,5 @@
 // Device checks at deploy: what in a game's code keeps it from running on iPhone and iPad (Safari's engine, which every
-// browser on iOS uses) and that the game runtime (web/public/sdk/gcp.js) cannot fill in for it. Plain JS with no imports,
-// so the Worker's static checks (src/projects.ts) and the tests share it.
+// browser on iOS uses) and that the game runtime (web/public/sdk/gcp.js) cannot fill in for it.
 //
 // The runtime already fills in, for every game: canvas roundRect, at/findLast/hasOwn/structuredClone and the other
 // built-ins listed in docs/game-runtime.md, requestIdleCallback, navigator.vibrate, the fullscreen API, orientation lock,
@@ -8,6 +7,7 @@
 // what no script can add: new syntax an older engine cannot parse (the whole file fails to load), browser features
 // Safari does not have at all, and audio files it cannot play. These are warnings, never errors: the game still runs on
 // every browser that has them, and the creator decides whether older iPhones matter for it.
+import { deviceIssuesLocalSync, hasLocalComputeWasm } from './compute-client.js';
 
 /** Syntax Safari parses only from a given version. The baseline the platform targets is Safari and iOS 15.4. */
 export const SAFARI_BASELINE = 15.4;
@@ -30,7 +30,7 @@ const MISSING = [
 
 const safariName = (v) => (v === Infinity ? 'any version of Safari (every browser on iPhone and iPad)' : `Safari and iOS before ${v}`);
 
-/** Walks an acorn AST and returns the newer syntax it uses: [{ id, line }], the first place of each. */
+/** Walks an ESTree AST and returns the newer syntax it uses: [{ id, line }], the first place of each. */
 export function syntaxFindings(ast) {
   const out = new Map(), mark = (id, node) => { if (!out.has(id)) out.set(id, node && node.loc ? node.loc.start.line : undefined); };
   const stack = [ast];
@@ -65,14 +65,34 @@ export function apiFindings(src) {
 }
 
 /**
- * The warnings for one deploy. files: [{ file, src, ast }] for the game's JavaScript (ast may be null where it did not
- * parse: that is reported elsewhere), paths: every file in the bundle. Returns { issues, minSafari } where minSafari is the
- * oldest Safari that can load all of the code (null when that is the baseline or older).
+ * The warnings for one deploy. files: [{ file, src, ast }] or [{ file, src }] (parsed via Wasm) or [{ file, syntax, apis }],
+ * paths: every file in the bundle. Returns { issues, minSafari } where minSafari is the oldest Safari that can load all of the
+ * code (null when that is the baseline or older).
  */
 export function deviceIssues(files, paths) {   // a file may carry its findings already (syntax, apis) instead of ast and src
+  const list = Array.isArray(files) ? files : [];
+  const needsWasmParse = list.some((f) => f && f.syntax == null && f.apis == null && !('ast' in f) && typeof f.src === 'string');
+  if (needsWasmParse && hasLocalComputeWasm()) {
+    const payload = list.map((f) => {
+      if (f.syntax != null || f.apis != null) {
+        return { file: f.file, syntax: f.syntax || [], apis: f.apis || [], lineOffset: f.lineOffset || 0 };
+      }
+      if ('ast' in f) {
+        return {
+          file: f.file,
+          syntax: f.ast ? syntaxFindings(f.ast) : [],
+          apis: typeof f.src === 'string' ? apiFindings(f.src) : [],
+          lineOffset: f.lineOffset || 0,
+        };
+      }
+      return { file: f.file, src: String(f.src || ''), lineOffset: f.lineOffset || 0 };
+    });
+    return deviceIssuesLocalSync(payload, paths || []);
+  }
+
   const issues = [], seen = new Set();
   let minSafari = null;
-  for (const { file, src, ast, syntax, apis, lineOffset = 0 } of files) {
+  for (const { file, src, ast, syntax, apis, lineOffset = 0 } of list) {
     for (const f of syntax || (ast ? syntaxFindings(ast) : [])) {
       const s = SYNTAX[f.id]; if (!s || s.safari <= SAFARI_BASELINE || seen.has(f.id)) continue;
       seen.add(f.id); minSafari = Math.max(minSafari || 0, s.safari);
@@ -80,7 +100,7 @@ export function deviceIssues(files, paths) {   // a file may carry its findings 
         hint: s.safari === Infinity ? 'Rewrite it without this syntax (try/finally instead of using).' : `Rewrite it with older syntax, or declare requirements.browsers.safari ${Math.ceil(s.safari)} with the compatibility tool so players on older iPhones and iPads are told before they start.` });
     }
     for (const f of apis || (src ? apiFindings(src) : [])) {
-      const m = MISSING.find((x) => x.id === f.id); if (seen.has(f.id)) continue;
+      const m = MISSING.find((x) => x.id === f.id); if (!m || seen.has(f.id)) continue;
       seen.add(f.id);
       issues.push({ file, line: f.line + lineOffset, message: `iPhone and iPad: the code uses ${m.label}, which Safari does not have in any version.`,
         hint: 'Fine if the game only uses it when it is there (check for it first) and plays without it. Otherwise the game cannot be played on iPhone and iPad.' });

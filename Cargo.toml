@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = ["compute", "crates/archive-guard", "crates/archive-guard-wasm", "crates/sanctions-index", "cli"]
+
+[profile.release]
+opt-level = "z"
+lto = true
+panic = "abort"
+strip = "symbols"
+codegen-units = 1
