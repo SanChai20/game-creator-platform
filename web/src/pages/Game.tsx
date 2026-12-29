@@ -506,7 +506,7 @@ export function Game({ slug }: { slug: string }) {
         {String(g.author || '?').slice(0, 1).toUpperCase()}
       </Link>
       <div style={{ minWidth: 0, flex: 1 }}>
-        <Link to={creatorPath(g.owner_id)}><b style={{ display: 'block', overflowWrap: 'anywhere' }}>{g.author}</b></Link>
+        <Link to={creatorPath(g.owner_id)} title={g.author}><b style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{g.author}</b></Link>
         <small className="hc-mute">{t('Creator', '开发者')}</small>
       </div>
       {!data.is_owner && <FollowButton id={g.owner_id} name={g.author} size="sm" quiet />}
