@@ -351,6 +351,15 @@
 .pl-toy.is-grabbed img {
   transform: scale(1.06);
 }
+html[data-theme="day"] .pl-toy {
+  filter: drop-shadow(0 6px 12px rgb(30 22 14 / .18));
+}
+html[data-theme="day"] .pl-toy:hover {
+  filter: drop-shadow(0 10px 18px rgb(30 22 14 / .24)) brightness(1.02);
+}
+html[data-theme="day"] .pl-toy.is-grabbed {
+  filter: drop-shadow(0 16px 24px rgb(30 22 14 / .28)) brightness(1.04);
+}
 
 /* ---- Skeleton state matching the fanned deck geometry ---- */
 .pl-showcase.is-sk {
