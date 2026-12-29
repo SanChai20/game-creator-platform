@@ -12,7 +12,9 @@ import { ForYouShelf } from '../foryou-ui';
 import { JamShelf } from '../jam-ui';
 import { StaffLists } from '../collection-ui';
 import { ChallengesCard } from '../challenge-ui';
-import { Cartridges, lastVisit, PosterRail, QueueBand, Shelf, Since, Spotlight, TabbedLists, type Genre, type StoreStats } from '../store';
+import { Cartridges, lastVisit, PosterRail, QueueBand, Shelf, Since, TabbedLists, type Genre, type StoreStats } from '../store';
+import { ShowcaseFan } from '../showcase-fan';
+import { ShowcaseToys } from '../showcase-toys';
 import { siteUrl, isDefaultTagline } from '../site';
 
 interface HomeData {
@@ -63,15 +65,27 @@ export function Home() {
     );
   }
 
-  const spot = (sh.picks?.length || 0) >= 2 ? sh.picks! : sh.trending.slice(0, 5);
-  const more = sh.trending.filter((g) => !spot.some((x) => x.id === g.id));
+  const spot = (() => {
+    const base = (sh.picks?.length || 0) >= 2 ? sh.picks! : sh.trending;
+    const merged = [...base, ...sh.trending, ...sh.top, ...sh.new];
+    const seen = new Set<string>();
+    const out: GameCard[] = [];
+    for (const g of merged) {
+      if (seen.has(g.id)) continue;
+      seen.add(g.id);
+      out.push(g);
+      if (out.length >= 9) break;
+    }
+    return out;
+  })();
+  const more = sh.trending.filter((g) => !spot.slice(0, 5).some((x) => x.id === g.id));
   const hasTop = sh.top.length > 0;
   const featuredRail = (hasTop ? sh.top : sh.trending).slice(0, 6);
   const pool = [...sh.trending, ...sh.new, ...sh.top].filter((g, i, a) => a.findIndex((x) => x.id === g.id) === i);
 
   return (
     <>
-      <Spotlight games={spot} stats={d.stats} />
+      <ShowcaseFan games={spot} stats={d.stats} />
 
       {user ? <ContinueRow /> : <Since newCount={newCount} since={since} recent />}
       {user && newCount > 0 && <Since newCount={newCount} since={since} recent={false} />}
@@ -123,6 +137,8 @@ export function Home() {
       />
 
       <QueueBand pool={pool} />
+
+      <ShowcaseToys />
     </>
   );
 }

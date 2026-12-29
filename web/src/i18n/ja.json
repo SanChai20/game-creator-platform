@@ -7982,5 +7982,7 @@
   "First payment: your CNY digital wallet sends you a notification. Open it and link a bank card within 72 hours, or the payment is cancelled and the amount returns to your earnings. The wallet provider may also ask for your ID within 24 hours.": "初回の受け取り：人民元デジタルウォレットから通知が届きます。72 時間以内に開いて銀行カードを連携してください。期限を過ぎると送金はキャンセルされ、金額は収益残高に戻ります。また、24 時間以内に本人確認書類の提出を求められる場合があります。",
   "Use Latin letters as on your passport or personal bank account. For CNY digital wallet payouts: in Pinyin as on your ID, surname first, for example ZHANG Xiaoming.": "パスポートまたはご本人名義の銀行口座に記載されたラテン文字で入力してください。人民元デジタルウォレットでの受け取りの場合：身分証と同じ氏名をピンインで、姓を先に入力してください（例：ZHANG Xiaoming）。",
   "The phone number or email you sign in to your CNY digital wallet with": "人民元デジタルウォレットのログインに使う電話番号またはメールアドレス",
-  "Your CNY digital wallet could not confirm your name. Before you enter your wallet details again, check in your wallet app that the name on your account is exactly {name}, in Pinyin with a space between your family name and given names. A payment to a name that does not match is refused and comes back.": "人民元デジタルウォレットで氏名を確認できませんでした。ウォレット情報を再入力する前に、ウォレットアプリ上の氏名が {name} と完全に一致しているか確認してください（ピンイン表記で姓と名の間にスペース）。氏名が一致しない送金は拒否されて返還されます。"
+  "Your CNY digital wallet could not confirm your name. Before you enter your wallet details again, check in your wallet app that the name on your account is exactly {name}, in Pinyin with a space between your family name and given names. A payment to a name that does not match is refused and comes back.": "人民元デジタルウォレットで氏名を確認できませんでした。ウォレット情報を再入力する前に、ウォレットアプリ上の氏名が {name} と完全に一致しているか確認してください（ピンイン表記で姓と名の間にスペース）。氏名が一致しない送金は拒否されて返還されます。",
+  "Interactive toys": "インタラクティブなおもちゃ",
+  "Drop toys again": "おもちゃを落とし直す"
 }

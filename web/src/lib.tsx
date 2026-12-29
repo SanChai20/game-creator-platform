@@ -449,7 +449,7 @@ const COVER_WIDTHS = [160, 320, 480, 640, 960, 1280, 1920];
 const resizable = (src: string) => {
   try {
     const u = new URL(src, location.href), o = siteOrigins();
-    return o.split && (u.origin === location.origin || u.origin === o.play) && /^\/api\/media\/covers\/[^?#]+\.(?:jpe?g|png|webp)$/i.test(u.pathname) && !u.search ? u : null;
+    return o.split && !/^(?:(?:creator|admin)-)?sandbox\./i.test(u.hostname) && (u.origin === location.origin || u.origin === o.play) && /^\/api\/media\/covers\/[^?#]+\.(?:jpe?g|png|webp)$/i.test(u.pathname) && !u.search ? u : null;
   } catch { return null; }
 };
 /** A cover at a width (resized on the cover's own site), or the cover itself where it cannot be resized. */

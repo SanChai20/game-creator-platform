@@ -82,26 +82,31 @@ export const SkHits = ({ n = 3 }: { n?: number }) => (
   </Skeleton>
 );
 
-/** Home Key Colour Stage skeleton. */
+/** Home fanned card showcase skeleton. */
 export const SkSpotlight = () => (
-  <section aria-hidden="true">
-    <div className="pl-stage" style={{ background: 'var(--fill)', color: 'var(--text)' }}>
-      <div className="copy">
-        <div className="kicker"><Sk kind="tag" w={92} h={34} /><Sk kind="tag" w={72} h={34} /><Sk kind="tag" w={52} h={34} /></div>
-        <h1 className="hc-display"><SkT w="min(360px, 80%)" /></h1>
-        <p style={{ width: '100%' }}><SkLines lines={2} /></p>
-        <div className="acts"><SkBtn size="lg" w={150} /><SkBtn size="lg" w={120} /></div>
-      </div>
-      <div className="art sk" />
-    </div>
-    <div className="pl-picks">
-      {times(5).map((i) => (
-        <div key={i} className="pl-pick">
-          <span className="hc-thumb sk" />
-          <span style={{ flex: 1 }}><b><SkT w="70%" /></b><small><SkT w="45%" /></small></span>
+  <section className="pl-showcase is-sk" aria-hidden="true">
+    <div className="pl-fan-stage">
+      <div className="pl-fan-deck">
+        <div className="pl-fan-sk-side l2" />
+        <div className="pl-fan-sk-side r2" />
+        <div className="pl-fan-sk-side l1" />
+        <div className="pl-fan-sk-side r1" />
+        <div className="pl-fan-sk-card is-front">
+          <div className="pl-fan-media-wrap">
+            <div className="pl-fan-media sk" />
+          </div>
+          <div className="pl-fan-body">
+            <div className="pl-fan-meta"><Sk kind="tag" w={68} h={26} /><Sk kind="tag" w={48} h={26} /></div>
+            <div className="pl-fan-title"><SkT w="min(260px, 70%)" /></div>
+            <div className="pl-fan-foot">
+              <p className="pl-fan-blurb"><SkT w="80%" /></p>
+              <div className="pl-fan-acts"><SkBtn w={96} /><SkBtn w={118} /></div>
+            </div>
+          </div>
         </div>
-      ))}
+      </div>
     </div>
+    <div className="pl-fan-controls"><SkBtn size="sm" w={98} /></div>
   </section>
 );
 
