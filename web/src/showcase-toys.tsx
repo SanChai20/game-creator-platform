@@ -12,7 +12,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { t } from './lib';
-import { Icon } from './ui';
 import { TOY_SHAPES, type ToyShapeSpec } from './showcase-toy-shapes';
 
 interface Vec2 { x: number; y: number; }
@@ -377,8 +376,8 @@ const makeStaticTemp = (s: StaticBox, idx: number): Body => ({
 });
 
 function scaleForWidth(w: number): number {
-  if (w <= 640) return 0.66;
-  if (w <= 960) return 0.82;
+  if (w <= 640) return 0.60;
+  if (w <= 960) return 0.80;
   return 1.0;
 }
 
@@ -425,7 +424,7 @@ export function ShowcaseToys() {
     width: number,
     height: number,
     scale: number,
-    mode: 'hero' | 'viewport' | 'static',
+    mode: 'hero' | 'static',
     baseY = 0,
   ) => {
     const bodies: Body[] = [];
@@ -464,11 +463,6 @@ export function ShowcaseToys() {
 
       if (mode === 'static') {
         y = Math.max(60, height - hh - 12);
-      } else if (mode === 'viewport') {
-        y = clamp(baseY + 80 + ((i * 41) % 90), 80, Math.max(120, height - 120));
-        vx = ((i % 2 === 0 ? 1 : -1) * (40 + (i % 4) * 28));
-        vy = 110 + (i % 3) * 55;
-        omega = (i % 2 === 0 ? 1 : -1) * (1.1 + (i % 3) * 0.7);
       } else {
         // Spawn across the lower edge of the showcase so toys land & perch cleanly on cards below or tumble into gutters.
         y = clamp(baseY - 90 + ((i * 31) % 130), 80, Math.max(120, height - 120));
@@ -1059,24 +1053,6 @@ export function ShowcaseToys() {
     try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
   };
 
-  const redrop = () => {
-    if (!shell || sim.current.reduced) return;
-    const st = sim.current;
-    st.grab = null;
-    st.width = shell.clientWidth || window.innerWidth;
-    st.height = shell.offsetHeight || document.documentElement.scrollHeight || 1600;
-    const res = scanStaticColliders(shell);
-    st.statics = res.boxes;
-    st.staticSig = res.sig;
-    const shellRect = shell.getBoundingClientRect();
-    const viewportTopInShell = Math.max(0, -shellRect.top);
-    const isMobile = st.width <= 640;
-    const curSpecs = isMobile ? TOY_SHAPES.filter((x) => x.mobile) : TOY_SHAPES;
-    st.bodies = buildBodies(curSpecs, st.width, st.height, scaleRef.current, 'viewport', viewportTopInShell);
-    renderBodies();
-    ensureLoop();
-  };
-
   if (!shell) return null;
   const scale = scaleRef.current;
 
@@ -1102,15 +1078,6 @@ export function ShowcaseToys() {
           </div>
         );
       })}
-      <button
-        type="button"
-        className="pl-toys-reset"
-        onClick={redrop}
-        aria-label={t('Drop toys again', '重新掉落玩具')}
-        title={t('Drop toys again', '重新掉落玩具')}
-      >
-        <Icon kind="refresh" size={17} />
-      </button>
     </div>,
     shell,
   );

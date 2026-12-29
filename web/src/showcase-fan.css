@@ -352,30 +352,6 @@
   transform: scale(1.06);
 }
 
-.pl-toys-reset {
-  position: fixed;
-  right: 18px;
-  bottom: max(22px, env(safe-area-inset-bottom, 0px));
-  z-index: 40;
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  display: inline-grid;
-  place-items: center;
-  background: var(--surface);
-  color: var(--text-2);
-  opacity: .78;
-  pointer-events: auto;
-  box-shadow: var(--shadow-2);
-  transition: opacity var(--dur-fast), color var(--dur-fast), background-color var(--dur-fast), transform var(--dur) var(--ease-spring);
-}
-.pl-toys-reset:hover {
-  opacity: 1;
-  color: var(--text);
-  background: var(--rise);
-}
-.pl-toys-reset:active { transform: scale(.9) rotate(-35deg); }
-
 /* ---- Skeleton state matching the fanned deck geometry ---- */
 .pl-showcase.is-sk {
   padding-bottom: clamp(48px, 6vw, 72px);
@@ -441,12 +417,6 @@
 @media (max-width: 720px) {
   .pl-showcase {
     padding-bottom: 4px;
-  }
-  .pl-toys-reset {
-    right: 12px;
-    bottom: calc(var(--dock-h) + 28px + env(safe-area-inset-bottom, 0px));
-    width: 36px;
-    height: 36px;
   }
 }
 

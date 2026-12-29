@@ -7410,6 +7410,5 @@
   "Dispute open in Stripe": "Disputa abierta en Stripe",
   "Platform purchase help cases from buyers. Card disputes (chargebacks) are handled by the creator in their Stripe account and show as Disputed under Sales.": "Casos de ayuda con compras enviados por compradores a la plataforma. Las disputas de tarjeta (contracargos) las gestiona el creador en su cuenta de Stripe y aparecen como En disputa en Ventas.",
   "A buyer has a checkout in progress on this selling account. Wait for it to finish or expire before changing countries.": "Hay un comprador con un pago en curso en esta cuenta de vendedor. Espera a que termine o caduque antes de cambiar de país.",
-  "Interactive toys": "Juguetes interactivos",
-  "Drop toys again": "Volver a soltar los juguetes"
+  "Interactive toys": "Juguetes interactivos"
 }
