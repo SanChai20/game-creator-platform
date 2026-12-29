@@ -627,7 +627,7 @@
 .pl-jam { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0; border-radius: var(--r-2xl); overflow: hidden; background: var(--key); color: var(--on-key); }
 .pl-jam > * { min-width: 0; }
 .pl-jam .copy { display: grid; gap: 22px; align-content: center; padding: clamp(28px, 4vw, 64px); container-type: inline-size; }
-.pl-jam h2, .pl-jam h1 { font-size: min(var(--fs-5xl), 11.5cqi, max(22px, calc(96cqi / var(--word-em, 1)))); overflow-wrap: break-word; }
+.pl-jam h2, .pl-jam h1 { font-size: min(var(--fs-5xl), 11.5cqi, max(22px, calc(96cqi / var(--word-em, 1)))); line-height: 1.08; padding-bottom: .12em; margin-bottom: -.12em; overflow-wrap: break-word; }
 .pl-jam:not(:has(> img, > .pl-jam-media)) { grid-template-columns: minmax(0, 1fr); }
 .pl-jam img { width: 100%; height: 100%; object-fit: cover; min-height: 320px; }
 @media (max-width: 860px) { .pl-jam { grid-template-columns: minmax(0, 1fr); } .pl-jam img { min-height: 0; aspect-ratio: 16 / 9; order: -1; } }

@@ -20,6 +20,7 @@ const store = await import('../assistant/src/store.ts');
 const agent = await import('../assistant/src/agent.ts');
 const { assistantRole } = await import('../src/assistant.ts');
 const { SETTING_DEFS } = await import('../src/settings.ts');
+const { CURRENCY } = await import('../src/money.ts');
 
 function d1() {
   const sql = new DatabaseSync(':memory:');
@@ -340,4 +341,36 @@ test('each AI use has a chain of Cloudflare-hosted models that fit it, and each 
   db.sql.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('ai_models', ?, 1)").run(JSON.stringify('assistant=@cf/openai/gpt-oss-20b'));
   assert.deepEqual(await agent.assistantModels({ DB: db }), ['@cf/openai/gpt-oss-20b']);
   assert.deepEqual(await agent.assistantModels({ DB: d1(), ASSISTANT_MODEL: '@cf/x/y' }), ['@cf/x/y', ...A.assistant.models]);
+});
+
+test('assistant system prompts and *_cents tool results ground the site currency for both roles', async () => {
+  const expected = CURRENCY.toLowerCase() === 'gbp'
+    ? { code: 'GBP', sym: '£', ex: '£2.99' }
+    : { code: 'USD', sym: '$', ex: '$2.99' };
+  for (const role of ['player', 'creator']) {
+    const prompt = agent.systemPrompt(caller(role));
+    assert.ok(prompt.includes(expected.code), `${role} prompt includes ${expected.code}`);
+    assert.ok(prompt.includes(expected.sym), `${role} prompt includes ${expected.sym}`);
+    assert.ok(prompt.includes(expected.ex), `${role} prompt includes ${expected.ex}`);
+  }
+  const envPrice = {
+    PLATFORM: {
+      fetch: async () => new Response(JSON.stringify({ games: [{ slug: 'sbx-dustward', title: 'Dustward', price_cents: 299 }] }), { headers: { 'content-type': 'application/json' } }),
+    },
+  };
+  const pPrice = fakePi();
+  agent.hearthcadeExtension(envPrice, caller('player'), 'm', { onTool() {} })(pPrice.api);
+  const priceOut = (await pPrice.tools.get('store').execute('x', { section: 'home' })).content[0].text;
+  assert.ok(priceOut.includes(`default_currency="${expected.code}"`), 'price payload carries default_currency attribute');
+  assert.ok(priceOut.includes(expected.ex), 'price payload explains minor-unit example');
+
+  const envNoPrice = {
+    PLATFORM: {
+      fetch: async () => new Response(JSON.stringify({ ok: true }), { headers: { 'content-type': 'application/json' } }),
+    },
+  };
+  const pNoPrice = fakePi();
+  agent.hearthcadeExtension(envNoPrice, caller('player'), 'm', { onTool() {} })(pNoPrice.api);
+  const noPriceOut = (await pNoPrice.tools.get('store').execute('x', { section: 'home' })).content[0].text;
+  assert.ok(!noPriceOut.includes('default_currency='), 'non-price payload omits default_currency attribute');
 });
