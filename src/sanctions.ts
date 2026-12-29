@@ -24,7 +24,10 @@ import { now, rid, sha256 } from './util';
 import { wiseMode } from './wise';
 import { acquire, release } from './locks';
 import { CslReader, CsvReader, NAME_MIN, cslNames, hasNonLatin, indexList, nameScore, normalize, parseList, screen, toAlpha2, tokens, transliterateToLatin, transliterationVariants, type ListIndex, type ListedName, type Match } from './sanctions-core';
+import { compileSanctionsIndex, screenCreatorsBatch } from './sanctions-screen';
 import type {} from './sandbox/stage';
+
+const sanctionsIndexKey = (version: string) => `sanctions/index-${version}.bin`;
 
 /** trade.gov's Consolidated Screening List file: OFAC's SDN and non-SDN lists merged with other agencies' lists, free and
  *  without a key, updated as the agencies publish. The Treasury's entries and the Commerce Entity List and Denied Persons List are used. First choice, because OFAC's own
@@ -63,23 +66,33 @@ async function download(fetcher: Fetcher, base: string, file: string): Promise<s
   return r.text();
 }
 
-type Fetched = { source: string; hash: string; sdn: number; cons: number; el?: number; dpl?: number; names: ListedName[] };
+type Fetched = { source: string; hash: string; sdn: number; cons: number; el?: number; dpl?: number; names: ListedName[]; rawCsl?: string };
 
 /** The CSL file, read as it arrives (it is large; only the Treasury's rows are kept). */
-async function fetchCsl(fetcher: Fetcher): Promise<Fetched> {
+async function fetchCsl(fetcher: Fetcher, captureRaw = false): Promise<Fetched> {
   const r = await fetcher(CSL_URL);
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   const csv = new CsvReader(), csl = new CslReader();
+  const rawChunks: string[] | null = captureRaw ? [] : null;
   if (r.body) {
     const reader = r.body.pipeThrough(new TextDecoderStream()).getReader();
-    for (;;) { const { done, value } = await reader.read(); if (done) break; csl.rows(csv.push(value)); }
-  } else csl.rows(csv.push(await r.text()));
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (rawChunks) rawChunks.push(value);
+      csl.rows(csv.push(value));
+    }
+  } else {
+    const text = await r.text();
+    if (rawChunks) rawChunks.push(text);
+    csl.rows(csv.push(text));
+  }
   csl.rows(csv.finish());
   const { sdn, cons, el, dpl, names } = cslNames(csl.entries);
   const minEl = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') ? 10 : MIN_EL;
   const minDpl = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') ? 5 : MIN_DPL;
   if (el < minEl || dpl < minDpl) throw new Error(`the download looks incomplete (${el} Entity List and ${dpl} Denied Persons List entries)`);
-  return { source: 'csl', hash: await sha256(JSON.stringify(csl.entries)), sdn, cons, el, dpl, names };
+  return { source: 'csl', hash: await sha256(JSON.stringify(csl.entries)), sdn, cons, el, dpl, names, ...(rawChunks ? { rawCsl: rawChunks.join('') } : {}) };
 }
 
 /** OFAC's six files from the first of its addresses that answers in full. */
@@ -97,11 +110,11 @@ async function fetchOfac(fetcher: Fetcher): Promise<Fetched> {
 }
 
 /** The lists from the first source that answers in full and looks complete. */
-async function fetchLists(fetcher: Fetcher): Promise<Fetched> {
+async function fetchLists(fetcher: Fetcher, captureRawCsl = false): Promise<Fetched> {
   const errors: string[] = [];
   const minSdn = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') ? 20 : MIN_SDN;
   const minCons = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') ? 5 : MIN_CONS;
-  for (const [name, get] of [['csl', fetchCsl], ['ofac', fetchOfac]] as const) {
+  for (const [name, get] of [['csl', (f: Fetcher) => fetchCsl(f, captureRawCsl)], ['ofac', fetchOfac]] as const) {
     try {
       const f = await get(fetcher);
       if (f.sdn < minSdn || f.cons < minCons) throw new Error(`the download looks incomplete (${f.sdn} SDN and ${f.cons} non-SDN entries)`);
@@ -186,7 +199,11 @@ async function store(env: Env, version: string, hash: string, source: string, en
   // the names just stored are the current list: kept in memory as they are, not read back
   cache = { version, index: indexList(names) };
   const old = (await env.DB.prepare('SELECT version FROM sanctions_lists WHERE current = 0').all<{ version: string }>()).results;
-  for (const o of old) { await deleteVersion(env, o.version); await env.DB.prepare('DELETE FROM sanctions_lists WHERE version = ? AND current = 0').bind(o.version).run(); }
+  for (const o of old) {
+    await deleteVersion(env, o.version);
+    await env.DB.prepare('DELETE FROM sanctions_lists WHERE version = ? AND current = 0').bind(o.version).run();
+    if (env.FILES) await env.FILES.delete(sanctionsIndexKey(o.version)).catch(() => {});
+  }
 }
 
 async function deleteVersion(env: Env, version: string): Promise<void> {
@@ -211,7 +228,7 @@ export async function refreshSanctions(env: Env, o: { fetcher?: Fetcher } = {}):
       const defaultFetcher: Fetcher = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
         ? await (await import('./sandbox/mocks')).mockSandboxSanctionsFetcher(env)
         : ((u) => fetch(u, { headers: { accept: 'text/csv,text/plain,*/*' } }));
-      files = await fetchLists(o.fetcher || defaultFetcher);
+      files = await fetchLists(o.fetcher || defaultFetcher, Boolean(env.COMPUTE));
     } catch (e) { return await failed(env, (e as Error).message); }
     const hash = files!.hash, version = hash.slice(0, 16);
     const cur = await env.DB.prepare('SELECT version, hash FROM sanctions_lists WHERE current = 1').first<{ version: string; hash: string }>();
@@ -221,9 +238,17 @@ export async function refreshSanctions(env: Env, o: { fetcher?: Fetcher } = {}):
       return { result: 'unchanged', version, rescreened: await rescreen(env, version, RESCREEN_PER_RUN) };
     }
     await preserveCommerceRows(env, cur?.version, files!);
-    const names = files!.names, source = files!.source, entries = files!.sdn + files!.cons + (files!.el || 0) + (files!.dpl || 0);
+    const names = files!.names, source = files!.source, rawCsl = files!.rawCsl, entries = files!.sdn + files!.cons + (files!.el || 0) + (files!.dpl || 0);
     files = undefined;
     await store(env, version, hash, source, entries, names);
+    if (env.COMPUTE && source === 'csl' && rawCsl) {
+      await compileSanctionsIndex(env, {
+        csv: rawCsl,
+        source: 'csl',
+        storeR2Key: sanctionsIndexKey(version),
+        loadIntoCache: true,
+      }).catch((e) => console.error('sanctions wasm index compile failed', (e as Error).message));
+    }
     await setState(env, { last_ok_at: t, last_error: null });
     return { result: 'changed', version, names: names.length, rescreened: await rescreen(env, version, RESCREEN_PER_RUN) };
   } finally { await release(env, lease).catch(() => {}); }
@@ -394,8 +419,8 @@ export async function screenCreator(
     'SELECT user_id, legal_name, country, recipient_country, recipient_holder, verification_resolved_name, sanctions_status, transliterated_name, name_check_status, name_check_note FROM payout_profiles WHERE user_id = ?',
   ).bind(userId).first<ScreenProfile>();
   if (!p) return { status: 'unscreened', screened: false, matches: [], nameCheckStatus: null };
-  const list = await currentList(env);
-  if (!list) return { status: p.sanctions_status || 'unscreened', screened: false, matches: [], nameCheckStatus: (p.name_check_status as NameCheckStatus | null) ?? null };
+  const curRow = await env.DB.prepare('SELECT version FROM sanctions_lists WHERE current = 1').first<{ version: string }>();
+  if (!curRow) return { status: p.sanctions_status || 'unscreened', screened: false, matches: [], nameCheckStatus: (p.name_check_status as NameCheckStatus | null) ?? null };
 
   const idCheck = await env.DB.prepare(
     "SELECT doc_country, transliterated_doc_name FROM identity_checks WHERE user_id = ? AND status IN ('approved', 'review') ORDER BY created_at DESC LIMIT 1",
@@ -430,7 +455,26 @@ export async function screenCreator(
     if (normDoc) transliteratedNorms.add(normDoc);
   }
 
-  const matches = screen(list.index, { names: screenNames, countries, etype: 'individual' });
+  let listVersion = curRow.version;
+  let matches: Match[] | null = null;
+  if (env.COMPUTE) {
+    try {
+      const wasmRes = await screenCreatorsBatch(
+        env,
+        [{ id: userId, names: screenNames, countries, etype: 'individual' }],
+        { r2Key: sanctionsIndexKey(curRow.version), expandNonLatin: false },
+      );
+      matches = (wasmRes.results?.[0]?.matches || []) as Match[];
+    } catch {
+      matches = null;
+    }
+  }
+  if (!matches) {
+    const list = await currentList(env);
+    if (!list) return { status: p.sanctions_status || 'unscreened', screened: false, matches: [], nameCheckStatus: (p.name_check_status as NameCheckStatus | null) ?? null };
+    listVersion = list.version;
+    matches = screen(list.index, { names: screenNames, countries, etype: 'individual' });
+  }
   const t = now();
   let raised = 0;
   let raisedViaTranslit = false;
@@ -438,7 +482,7 @@ export async function screenCreator(
     const sig = (await sha256([m.name.uid, m.name.norm, m.name.countries, m.screened].join('|'))).slice(0, 32);
     const ins = await env.DB.prepare(`INSERT OR IGNORE INTO sanctions_hits (id, user_id, sig, uid, list, listed_name, primary_name, programs, entry_countries, screened_name, creator_countries, score, level, status, trigger, version, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .bind('sx_' + rid(16), userId, sig, m.name.uid, m.name.list, m.name.name, m.name.primary, m.name.programs, m.name.countries, m.screened, countries.join(','), m.score, m.level, m.level === 'review' ? 'open' : 'logged', trigger, list.version, t).run();
+      .bind('sx_' + rid(16), userId, sig, m.name.uid, m.name.list, m.name.name, m.name.primary, m.name.programs, m.name.countries, m.screened, countries.join(','), m.score, m.level, m.level === 'review' ? 'open' : 'logged', trigger, listVersion, t).run();
     if (ins.meta.changes) {
       if (m.level === 'review') { raised++; if (transliteratedNorms.has(m.screened)) raisedViaTranslit = true; }
       continue;
@@ -446,7 +490,7 @@ export async function screenCreator(
     // the same listed name seen before as a name-only match: the creator's countries now match it, so it is raised
     if (m.level === 'review') {
       const up = await env.DB.prepare("UPDATE sanctions_hits SET level = 'review', status = 'open', creator_countries = ?, trigger = ?, version = ?, created_at = ? WHERE user_id = ? AND sig = ? AND status = 'logged'")
-        .bind(countries.join(','), trigger, list.version, t, userId, sig).run();
+        .bind(countries.join(','), trigger, listVersion, t, userId, sig).run();
       if (up.meta.changes) { raised++; if (transliteratedNorms.has(m.screened)) raisedViaTranslit = true; }
     }
   }
@@ -460,7 +504,7 @@ export async function screenCreator(
     const sig = (await sha256([uid, screenedName, p.legal_name].join('|'))).slice(0, 32);
     const ins = await env.DB.prepare(`INSERT OR IGNORE INTO sanctions_hits (id, user_id, sig, uid, list, listed_name, primary_name, programs, entry_countries, screened_name, creator_countries, score, level, status, trigger, version, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, 0, 'review', 'open', ?, ?, ?)`)
-      .bind('sx_' + rid(16), userId, sig, uid, listCode, listedName, listedName, programs, screenedName, countries.join(','), trigger, list.version, t).run();
+      .bind('sx_' + rid(16), userId, sig, uid, listCode, listedName, listedName, programs, screenedName, countries.join(','), trigger, listVersion, t).run();
     if (ins.meta.changes) {
       await notifyAdmins(env, {
         category: 'money', kind: `sanctions_${uid}`, subject, lines,
@@ -552,7 +596,7 @@ export async function screenCreator(
 
   const status = await statusFrom(env, userId);
   await env.DB.prepare('UPDATE payout_profiles SET sanctions_status = ?, sanctions_version = ?, sanctions_at = ?, transliterated_name = ?, name_check_status = ?, name_check_note = ? WHERE user_id = ?')
-    .bind(status, list.version, t, transliteratedName, nameCheckStatus, nameCheckNote, userId).run();
+    .bind(status, listVersion, t, transliteratedName, nameCheckStatus, nameCheckNote, userId).run();
   if (raised) {
     const top = matches.find((m) => m.level === 'review')!;
     if (raisedViaTranslit || hasNonLatin(p.legal_name) || hasNonLatin(p.verification_resolved_name)) {

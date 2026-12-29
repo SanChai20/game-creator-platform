@@ -19,6 +19,25 @@ import {
 } from './faults';
 import { sandboxNoruloBenchJs } from './mocks';
 import { handlePaytestRequest, type PlatformHooks } from '../../paytest/harness';
+import { unb64 } from '../util';
+// @ts-ignore plain JS module
+import {
+  computeCheckBundle,
+  computeFingerprintBundle,
+  computeImageSize,
+  computeInflate,
+  computeM3CompileIndex,
+  computeM3LoadIndex,
+  computeM3ScreenBatch,
+  computeMinifyClean,
+  computeNonWebUpload,
+  computePngAnalyze,
+  computePngMotion,
+  computePngProbes,
+  computeSriScan,
+  computeZipExtract,
+  computeZipInspect,
+} from '../compute-client.js';
 
 function validCrons(): string[] {
   return [CRON_MINUTE, CRON_MONEY, CRON_AI, CRON_ANALYTICS, CRON_DAILY];
@@ -354,6 +373,341 @@ export async function handleSandboxRoute(
       return json(out);
     }
     return json({ error: 'Method not allowed.' }, 405);
+  }
+
+  // POST /__sandbox/compute-bench — live Sandbox Service Binding (`env.COMPUTE`) benchmark & op runner
+  if (sub === 'compute-bench') {
+    if (req.method !== 'POST') return json({ error: 'Method not allowed.' }, 405);
+    if (!env.COMPUTE) {
+      return json({ error: 'COMPUTE service binding is not configured.', code: 'compute_unavailable' }, 503);
+    }
+    const b = await req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+    const iters = Math.max(1, Math.min(50, Number(b.iters) || 1));
+    const summarizeTimes = (times: number[]) => {
+      const sorted = [...times].sort((a, z) => a - z);
+      const pct = (q: number) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(q * sorted.length) - 1))] ?? 0;
+      const round = (n: number) => Math.round(n * 1000) / 1000;
+      const sum = times.reduce((a, z) => a + z, 0);
+      return {
+        iterations: times.length,
+        p50Ms: round(pct(0.5)),
+        p95Ms: round(pct(0.95)),
+        p99Ms: round(pct(0.99)),
+        meanMs: round(sum / Math.max(1, times.length)),
+        minMs: round(sorted[0] ?? 0),
+        maxMs: round(sorted[sorted.length - 1] ?? 0),
+      };
+    };
+    const benchOp = async <T>(n: number, fn: () => Promise<T>): Promise<{ timing: ReturnType<typeof summarizeTimes>; result: T }> => {
+      await fn(); // 1 warmup
+      const times: number[] = [];
+      let last!: T;
+      for (let i = 0; i < n; i++) {
+        const t0 = performance.now();
+        last = await fn();
+        times.push(performance.now() - t0);
+      }
+      return { timing: summarizeTimes(times), result: last };
+    };
+    try {
+      const op = typeof b.op === 'string' ? b.op.trim() : '';
+      if (op === 'png-analyze') {
+        const pngB64 = String(b.pngB64 || b.png || '');
+        if (!pngB64) return json({ error: 'pngB64 required for png-analyze.', code: 'bad_request' }, 400);
+        const pngBytes = unb64(pngB64);
+        const mode = typeof b.mode === 'string' ? b.mode : 'all';
+        const strict = Boolean(b.strict ?? b.strict_8bit_rgb_rgba);
+        const { timing, result } = await benchOp(iters, () => computePngAnalyze(env.COMPUTE, pngBytes, { mode, strict_8bit_rgb_rgba: strict }));
+        return json({ ok: true, op, iters, timing, result });
+      }
+      if (op === 'png-motion') {
+        const pngAB64 = String(b.pngAB64 || '');
+        const pngBB64 = String(b.pngBB64 || '');
+        if (!pngAB64 || !pngBB64) return json({ error: 'pngAB64 and pngBB64 required for png-motion.', code: 'bad_request' }, 400);
+        const pngA = unb64(pngAB64);
+        const pngB = unb64(pngBB64);
+        const { timing, result } = await benchOp(iters, () => computePngMotion(env.COMPUTE, pngA, pngB));
+        return json({ ok: true, op, iters, timing, result });
+      }
+      if (op === 'png-probes') {
+        const mode = typeof b.mode === 'string' ? b.mode : 'novelty';
+        const pngsB64 = Array.isArray(b.pngsB64) ? b.pngsB64.map(String) : [];
+        if (!pngsB64.length) return json({ error: 'pngsB64 required for png-probes.', code: 'bad_request' }, 400);
+        const pngs = pngsB64.map((s) => (s ? unb64(s) : new Uint8Array(0)));
+        const probeOpts = {
+          ...(b.cell !== undefined ? { cell: Number(b.cell) } : {}),
+          ...(b.moved !== undefined ? { moved: Number(b.moved) } : {}),
+          ...(b.same !== undefined ? { same: Number(b.same) } : {}),
+          ...(b.differ !== undefined ? { differ: Number(b.differ) } : {}),
+          asCount: Number(b.asCount ?? b.aCount ?? 0),
+        };
+        const { timing, result } = await benchOp(iters, () => computePngProbes(env.COMPUTE, mode, pngs, probeOpts));
+        return json({ ok: true, op, iters, timing, result });
+      }
+      if (op === 'image-size') {
+        const bytesB64 = String(b.bytesB64 || b.pngB64 || '');
+        if (!bytesB64) return json({ error: 'bytesB64 required for image-size.', code: 'bad_request' }, 400);
+        const bytes = unb64(bytesB64);
+        const { timing, result } = await benchOp(iters, () => computeImageSize(env.COMPUTE, bytes));
+        return json({ ok: true, op, iters, timing, result });
+      }
+      if (op === 'check-bundle') {
+        const files = Array.isArray(b.files) ? b.files : [];
+        if (!files.length) return json({ error: 'files required for check-bundle.', code: 'bad_request' }, 400);
+        const reqObj = {
+          origin: typeof b.origin === 'string' ? b.origin : 'https://sandbox.hearthcade.com',
+          files,
+          allPaths: Array.isArray(b.allPaths) ? b.allPaths : [],
+        };
+        const { timing, result } = await benchOp(iters, () => computeCheckBundle(env.COMPUTE, reqObj));
+        return json({ ok: true, op, iters, timing, result });
+      }
+      if (op === 'minify-clean') {
+        const files = Array.isArray(b.files) ? b.files : [];
+        if (!files.length) return json({ error: 'files required for minify-clean.', code: 'bad_request' }, 400);
+        const { timing, result } = await benchOp(iters, () => computeMinifyClean(env.COMPUTE, { files }));
+        return json({ ok: true, op, iters, timing, result });
+      }
+      if (op === 'sri-scan') {
+        const digests = Array.isArray(b.digests) ? b.digests.map(String) : [];
+        const rawFiles = Array.isArray(b.files) ? b.files : [];
+        if (!rawFiles.length) return json({ error: 'files required for sri-scan.', code: 'bad_request' }, 400);
+        const te = new TextEncoder();
+        const sriFiles = rawFiles.map((f: any) => ({
+          path: String(f?.path || ''),
+          bytes: typeof f?.b64 === 'string' ? unb64(f.b64) : te.encode(String(f?.text || '')),
+        }));
+        const budget = typeof b.depthBudgetBytes === 'number' ? b.depthBudgetBytes : undefined;
+        const { timing, result } = await benchOp(iters, () => computeSriScan(env.COMPUTE, digests, sriFiles, budget));
+        return json({ ok: true, op, iters, timing, result });
+      }
+      if (op === 'fingerprint-bundle') {
+        const texts = Array.isArray(b.texts) ? b.texts : [];
+        if (!texts.length) return json({ error: 'texts required for fingerprint-bundle.', code: 'bad_request' }, 400);
+        const reqObj = {
+          texts,
+          baselinePrints: Array.isArray(b.baselinePrints) ? b.baselinePrints : [],
+          baselineNames: Array.isArray(b.baselineNames) ? b.baselineNames : [],
+          computeNames: b.computeNames !== false,
+        };
+        const { timing, result } = await benchOp(iters, () => computeFingerprintBundle(env.COMPUTE, reqObj));
+        return json({ ok: true, op, iters, timing, result });
+      }
+      if (op === 'non-web-upload') {
+        const headB64 = String(b.headB64 || b.bytesB64 || '');
+        const path = String(b.path || '');
+        if (!headB64 || !path) return json({ error: 'headB64 and path required for non-web-upload.', code: 'bad_request' }, 400);
+        const head = unb64(headB64);
+        const whole = b.whole !== undefined ? Boolean(b.whole) : head.byteLength < 65536;
+        const { timing, result } = await benchOp(iters, () => computeNonWebUpload(env.COMPUTE, head, path, whole));
+        return json({ ok: true, op, iters, timing, result: { bad: result } });
+      }
+      if (op === 'inflate') {
+        const bytesB64 = String(b.bytesB64 || '');
+        const encoding = String(b.encoding || b.kind || 'gzip');
+        if (!bytesB64) return json({ error: 'bytesB64 required for inflate.', code: 'bad_request' }, 400);
+        const bytes = unb64(bytesB64);
+        const want = b.want !== undefined ? Number(b.want) : 512;
+        const whole = b.whole !== undefined ? Boolean(b.whole) : true;
+        const step = b.step !== undefined ? Number(b.step) : 256;
+        const { timing, result } = await benchOp(iters, () => computeInflate(env.COMPUTE, bytes, encoding, { want, whole, step }));
+        return json({
+          ok: true,
+          op,
+          iters,
+          timing,
+          result: {
+            full: result.full,
+            ended: result.ended,
+            error: result.error,
+            bytesLen: result.bytes.byteLength,
+          },
+        });
+      }
+      if (op === 'zip-inspect') {
+        const zipB64 = String(b.zipB64 || '');
+        if (!zipB64) return json({ error: 'zipB64 required for zip-inspect.', code: 'bad_request' }, 400);
+        const zip = unb64(zipB64);
+        const { timing, result } = await benchOp(iters, () => computeZipInspect(env.COMPUTE, zip));
+        return json({ ok: true, op, iters, timing, result });
+      }
+      if (op === 'zip-extract') {
+        const batchEntries = Array.isArray(b.batchEntries) ? b.batchEntries : [];
+        const slicesB64 = String(b.slicesB64 || '');
+        if (!batchEntries.length) return json({ error: 'batchEntries required for zip-extract.', code: 'bad_request' }, 400);
+        const slices = slicesB64 ? unb64(slicesB64) : new Uint8Array(0);
+        const { timing, result } = await benchOp(iters, () => computeZipExtract(env.COMPUTE, batchEntries, slices));
+        return json({
+          ok: true,
+          op,
+          iters,
+          timing,
+          result: {
+            results: result.results.map((r: any) => ({
+              rawName: r.rawName,
+              size: r.size,
+              len: r.len,
+              sha: r.sha,
+              bad: r.bad,
+            })),
+            totalBytes: result.payload.byteLength,
+          },
+        });
+      }
+      if (op) {
+        return json({ error: `Unknown compute-bench op "${op}".`, code: 'bad_request' }, 400);
+      }
+
+      const suiteIters = Math.max(1, Math.min(30, Number(b.iters) || 10));
+      const m1a: Record<string, unknown> = {};
+      if (typeof b.m1aSampleB64 === 'string' && b.m1aSampleB64) {
+        const sample = unb64(b.m1aSampleB64);
+        const a = await benchOp(suiteIters, () => computePngAnalyze(env.COMPUTE, sample, { mode: 'all' }));
+        m1a.pngAnalyze_960x540 = a.timing;
+        m1a.pngAnalyze_960x540_digest = a.result;
+        const sz = await benchOp(suiteIters, () => computeImageSize(env.COMPUTE, sample.subarray(0, 64)));
+        m1a.imageSize_header = sz.timing;
+        m1a.imageSize_digest = sz.result;
+      }
+      if (typeof b.m1aPortraitB64 === 'string' && b.m1aPortraitB64) {
+        const portrait = unb64(b.m1aPortraitB64);
+        const p = await benchOp(suiteIters, () => computePngAnalyze(env.COMPUTE, portrait, { mode: 'all' }));
+        m1a.pngAnalyze_1200x1600 = p.timing;
+        m1a.pngAnalyze_1200x1600_digest = p.result;
+      }
+      const m1b: Record<string, unknown> = {};
+      if (typeof b.m1bJs100Kb === 'string' && b.m1bJs100Kb) {
+        const mc = await benchOp(suiteIters, () =>
+          computeMinifyClean(env.COMPUTE, {
+            files: [{ path: 'bundle100kb.js', text: String(b.m1bJs100Kb), kind: 'js', minify: true, cleanInlineMap: true }],
+          }),
+        );
+        m1b.minifyClean_100KB = mc.timing;
+      }
+      if (typeof b.m1bJs1Mb === 'string' && b.m1bJs1Mb) {
+        const mc1 = await benchOp(Math.min(suiteIters, 5), () =>
+          computeMinifyClean(env.COMPUTE, {
+            files: [{ path: 'bundle1mb.js', text: String(b.m1bJs1Mb), kind: 'js', minify: true, cleanInlineMap: true }],
+          }),
+        );
+        m1b.minifyClean_1MB = mc1.timing;
+      }
+      if (typeof b.m1bHtml === 'string' && b.m1bHtml) {
+        const cb = await benchOp(suiteIters, () =>
+          computeCheckBundle(env.COMPUTE, {
+            origin: 'https://sandbox.hearthcade.com',
+            files: [{ path: 'index.html', text: String(b.m1bHtml), kind: 'html' }],
+            allPaths: ['index.html'],
+          }),
+        );
+        m1b.checkBundle_html = cb.timing;
+      }
+      return json({ ok: true, computeBound: true, iters: suiteIters, m1a, ...(Object.keys(m1b).length ? { m1b } : {}) });
+    } catch (e) {
+      const err = e as { message?: string; status?: number; code?: string };
+      return json({ error: String(err?.message || e), code: err?.code || 'compute_bench_error' }, err?.status || 500);
+    }
+  }
+
+  // POST /__sandbox/sanctions-screen — live Sandbox M3 OFAC/BIS Sanctions Index compile, R2 load & zero-alloc screening
+  if (sub === 'sanctions-screen') {
+    if (req.method !== 'POST') return json({ error: 'Method not allowed.' }, 405);
+    if (!env.COMPUTE) {
+      return json({ error: 'COMPUTE service binding is not configured.', code: 'compute_unavailable' }, 503);
+    }
+    const b = await req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+    const action = typeof b.action === 'string' ? b.action.trim() : '';
+    const r2Key = typeof b.r2Key === 'string' && b.r2Key.trim() ? b.r2Key.trim() : 'sanctions/index.bin';
+    try {
+      if (action === 'compile') {
+        const csv = typeof b.csv === 'string' ? b.csv : undefined;
+        const csvB64 = typeof b.csvB64 === 'string' ? b.csvB64 : undefined;
+        if (!csv && !csvB64) {
+          return json({ error: 'csv or csvB64 required for compile.', code: 'bad_request' }, 400);
+        }
+        const store = b.store === false ? undefined : (typeof b.storeR2Key === 'string' ? b.storeR2Key : r2Key);
+        const res = await computeM3CompileIndex(env.COMPUTE, {
+          ...(csv !== undefined ? { csv } : {}),
+          ...(csvB64 !== undefined ? { csvB64 } : {}),
+          source: typeof b.source === 'string' ? b.source : 'csl',
+          loadIntoCache: b.loadIntoCache !== false,
+          ...(store ? { storeR2Key: store } : {}),
+          returnBase64: Boolean(b.returnBase64),
+        });
+        return json({ ok: true, action, ...res });
+      }
+      if (action === 'load') {
+        const res = await computeM3LoadIndex(env.COMPUTE, {
+          r2Key,
+          ...(typeof b.versionHash === 'string' ? { versionHash: b.versionHash } : {}),
+          ...(typeof b.indexB64 === 'string' ? { indexB64: b.indexB64 } : {}),
+        });
+        return json({ ok: true, action, ...res });
+      }
+      if (action === 'screen') {
+        const creators = Array.isArray(b.creators) ? b.creators : [];
+        if (!creators.length) {
+          return json({ error: 'creators array required for screen.', code: 'bad_request' }, 400);
+        }
+        const res = await computeM3ScreenBatch(env.COMPUTE, {
+          creators,
+          r2Key,
+          expandNonLatin: b.expandNonLatin !== false,
+          ...(typeof b.indexB64 === 'string' ? { indexB64: b.indexB64 } : {}),
+        });
+        return json({ ok: true, action, ...res });
+      }
+      if (action === 'bench') {
+        const creators = Array.isArray(b.creators) ? b.creators : [];
+        if (!creators.length) {
+          return json({ error: 'creators array required for bench.', code: 'bad_request' }, 400);
+        }
+        const iters = Math.max(1, Math.min(50, Number(b.iters) || 10));
+        const expandNonLatin = b.expandNonLatin !== false;
+        await computeM3ScreenBatch(env.COMPUTE, { creators, r2Key, expandNonLatin }); // 1 warmup (ensures R2 cached)
+        const times: number[] = [];
+        let last: any = null;
+        for (let i = 0; i < iters; i++) {
+          const t0 = performance.now();
+          last = await computeM3ScreenBatch(env.COMPUTE, { creators, r2Key, expandNonLatin });
+          times.push(performance.now() - t0);
+        }
+        const sorted = [...times].sort((a, z) => a - z);
+        const pct = (q: number) => sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(q * sorted.length) - 1))] ?? 0;
+        const round = (n: number) => Math.round(n * 1000) / 1000;
+        const sum = times.reduce((a, z) => a + z, 0);
+        return json({
+          ok: true,
+          action,
+          iters,
+          timing: {
+            iterations: times.length,
+            p50Ms: round(pct(0.5)),
+            p95Ms: round(pct(0.95)),
+            p99Ms: round(pct(0.99)),
+            meanMs: round(sum / Math.max(1, times.length)),
+            minMs: round(sorted[0] ?? 0),
+            maxMs: round(sorted[sorted.length - 1] ?? 0),
+          },
+          summary: {
+            versionHash: last?.versionHash,
+            entryCount: last?.entryCount,
+            nameCount: last?.nameCount,
+            screenedCount: last?.screenedCount,
+            hitCreators: last?.hitCreators,
+            reviewCreators: last?.reviewCreators,
+            loggedOnlyCreators: last?.loggedOnlyCreators,
+            totalMatches: last?.totalMatches,
+            wasmMemoryBytes: last?.wasmMemoryBytes,
+          },
+          ...(b.includeResults ? { results: last?.results } : {}),
+        });
+      }
+      return json({ error: `Unknown sanctions-screen action "${action}".`, code: 'bad_request' }, 400);
+    } catch (e) {
+      const err = e as { message?: string; status?: number; code?: string };
+      return json({ error: String(err?.message || e), code: err?.code || 'sanctions_screen_error' }, err?.status || 500);
+    }
   }
 
   return json({ error: 'Unknown sandbox control route.' }, 404);

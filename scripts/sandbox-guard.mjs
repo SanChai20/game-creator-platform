@@ -13,6 +13,7 @@ export const PROD_HOSTS = new Set([
 export const FORBIDDEN_WORKER_NAMES = new Set([
   'game-creator-platform',
   'hearthcade-assistant',
+  'hearthcade-compute',
   'gcp-staging',
   'gcp-games-dispatch',
   'gcp-games-outbound',
@@ -123,6 +124,15 @@ export function assertSandboxConfig(cfg, configLabel = 'wrangler.sandbox.jsonc',
   if (!String(cfg.name || '').endsWith('-sandbox')) issues.push(`worker name "${cfg.name}" must end with "-sandbox"`);
   if (cfg.define?.__HC_STAGE__ !== '"sandbox"') issues.push(`define.__HC_STAGE__ must be '"sandbox"', got ${JSON.stringify(cfg.define?.__HC_STAGE__)}`);
   if (cfg.send_email && cfg.send_email.length) issues.push('send_email binding must be omitted in sandbox');
+  if (String(cfg.name || '').includes('compute') || String(configLabel || '').includes('compute')) {
+    if (cfg.workers_dev !== false) issues.push('compute sandbox config must set workers_dev: false');
+    if (cfg.preview_urls !== false) issues.push('compute sandbox config must set preview_urls: false');
+    if (Array.isArray(cfg.routes) && cfg.routes.length > 0) issues.push('compute sandbox config must have zero routes');
+    if (cfg.ai && (typeof cfg.ai !== 'object' || Object.keys(cfg.ai).length > 0)) issues.push('compute sandbox config must omit ai binding');
+    if (Array.isArray(cfg.triggers?.crons) && cfg.triggers.crons.length > 0) {
+      issues.push(`compute sandbox config must keep triggers.crons empty (got ${JSON.stringify(cfg.triggers.crons)})`);
+    }
+  }
 
   for (const r of cfg.routes || []) {
     const p = String(r.pattern || '').toLowerCase();

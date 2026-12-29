@@ -21,6 +21,8 @@ import { JUDGE_QUESTIONS, PRINTS_VERSION, bundlePrints, compare, CLEF_COPY, FLAS
 // @ts-ignore plain JS module
 import { decodePng } from './craft-review.js';
 // @ts-ignore plain JS module
+import { computeFingerprintBundle, wasmLookOf } from './compute-client.js';
+// @ts-ignore plain JS module
 import { contentCheck, contentRules, MAX_IMAGES, minerWord, spread } from './content-check.js';
 // @ts-ignore plain JS module
 import { inflateText } from './upload-check.js';
@@ -94,7 +96,7 @@ async function readTexts(env: Env, pid: string, n: number, list: { path: string;
   const engine = detectEngine(list, { 'index.html': indexText || '' }) as { id: string; vendorPaths: Set<string> };
   const read = async (path: string, encoding: 'br' | 'gzip' | null, cap: number): Promise<string | null> => {
     const o = await env.FILES.get(verKey(pid, n, path));
-    return !o ? null : encoding ? inflateText(new Uint8Array(await o.arrayBuffer()), encoding, cap) : o.text();
+    return !o ? null : encoding ? inflateText(new Uint8Array(await o.arrayBuffer()), encoding, cap, { compute: env.COMPUTE }) : o.text();
   };
   let budget = 12 * 1024 * 1024, scan = 48 * 1024 * 1024;
   // Prioritize HTML and JS/MJS code (smallest first) before CSS/JSON data files so large non-code blobs never starve code scanning;
@@ -140,13 +142,39 @@ export async function printVersion(env: Env, p: Project, v: Version): Promise<Bu
   const list = parseJson<{ path: string; size: number; sha: string }[]>(v.files, []);
   const texts = await readTexts(env, p.id, v.n, list, true);
   const own = texts.filter((t) => t.text !== null && CODE.test(t.path) && !/^server\//.test(t.path) && !isVendor(t.path, t.text) && !texts.engine.vendorPaths.has(t.path)) as { path: string; text: string }[];
-  const base = await baselineOf(env), prints: number[] = bundlePrints(own, base);
-  // files copied from a template or kit say nothing about copying another creator, so only distinct files count
-  const ownPaths = new Set(own.filter((t) => distinctFile(t.path, t.text, base)).map((t) => t.path));
+  const base = await baselineOf(env);
+  const baseNames = await baseNamesOf(env);
+  let prints: number[];
+  let ownPaths: Set<string>;
+  let names: string[];
+  if (env.COMPUTE) {
+    const fp = await computeFingerprintBundle(env.COMPUTE, {
+      texts: own,
+      baselinePrints: [...base],
+      baselineNames: [...baseNames],
+      computeNames: true,
+    });
+    prints = fp.prints;
+    ownPaths = new Set(fp.distinctFiles);
+    names = fp.names;
+  } else {
+    prints = bundlePrints(own, base);
+    // files copied from a template or kit say nothing about copying another creator, so only distinct files count
+    ownPaths = new Set(own.filter((t) => distinctFile(t.path, t.text, base)).map((t) => t.path));
+    names = contentNames(own, baseNames);
+  }
   const files = list.filter((f) => ownPaths.has(f.path) && f.size > 512).map((f) => f.sha);
   const assets = [...new Set(list.filter((f) => ASSET.test(f.path) && f.size > 2048 && !texts.engine.vendorPaths.has(f.path)).map((f) => f.sha))];
   let look = null, shot: Uint8Array | null = null;
-  if (v.screenshot_key) { const o = await env.FILES.get(v.screenshot_key); if (o) { shot = new Uint8Array(await o.arrayBuffer()); try { look = lookOf(decodePng(shot)); } catch { look = null; } } }
+  if (v.screenshot_key) {
+    const o = await env.FILES.get(v.screenshot_key);
+    if (o) {
+      shot = new Uint8Array(await o.arrayBuffer());
+      try {
+        look = env.COMPUTE ? await wasmLookOf(shot, env.COMPUTE) : lookOf(decodePng(shot));
+      } catch { look = null; }
+    }
+  }
   const keys = [...new Set([...sketchOf(prints), ...assets.slice(0, 30).map((s) => parseInt(s.slice(0, 8), 16) | 0)])];
   await env.DB.batch([
     env.DB.prepare('INSERT OR REPLACE INTO fingerprints (project_id, version, owner_id, prints, files, assets, look, created_at, algo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').bind(p.id, v.n, p.owner_id, JSON.stringify(prints), JSON.stringify(files), JSON.stringify(assets), look ? JSON.stringify(look) : null, now(), PRINTS_VERSION),
@@ -159,7 +187,6 @@ export async function printVersion(env: Env, p: Project, v: Version): Promise<Bu
   const frames: Uint8Array[] = [];
   for (const k of spread(parseJson<{ frames?: string[] }>(v.report, {}).frames || [], MAX_IMAGES)) { const o = await env.FILES.get(k); if (o) frames.push(new Uint8Array(await o.arrayBuffer())); }
   const facts = analyzeBundle(texts, parseJson(v.report, {}));
-  const names = contentNames(own, await baseNamesOf(env));
   return { prints, files, assets, look, facts, names, traits: traitsOf(facts), html: texts.find((t) => t.path === 'index.html')?.text || '', texts: readable, shot, frames };
 }
 
@@ -186,7 +213,11 @@ export async function backfillIdentity(env: Env, max = 10) {
 async function identityOf(env: Env, pid: string, n: number, filesJson: string, reportJson: string | null): Promise<Identity> {
   const texts = await readTexts(env, pid, n, parseJson<{ path: string; size: number }[]>(filesJson, []));
   const own = texts.filter((t) => t.text !== null && CODE.test(t.path) && !/^server\//.test(t.path) && !isVendor(t.path, t.text) && !texts.engine.vendorPaths.has(t.path)) as { path: string; text: string }[];
-  return { names: contentNames(own, await baseNamesOf(env)), traits: traitsOf(analyzeBundle(texts, parseJson(reportJson, {}))) };
+  const baseNames = await baseNamesOf(env);
+  const names = env.COMPUTE
+    ? (await computeFingerprintBundle(env.COMPUTE, { texts: own, baselineNames: [...baseNames], computeNames: true })).names
+    : contentNames(own, baseNames);
+  return { names, traits: traitsOf(analyzeBundle(texts, parseJson(reportJson, {}))) };
 }
 
 const rowPrint = (r: any): Print => ({ prints: parseJson(r.prints, []), files: parseJson(r.files, []), assets: parseJson(r.assets, []), look: parseJson(r.look, null) });

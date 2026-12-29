@@ -66,14 +66,17 @@ async function runWithRetry(cmd, cmdArgs, label, { attempts = 3, allowFail = fal
 
 const platformCfgPath = join(root, 'wrangler.sandbox.jsonc');
 const assistantCfgPath = join(root, 'assistant/wrangler.sandbox.jsonc');
+const computeCfgPath = join(root, 'compute/wrangler.sandbox.jsonc');
 
-const { platformCfg, assistantCfg } = guardOrExit(() => {
+const { platformCfg, assistantCfg, computeCfg } = guardOrExit(() => {
   assertNoLiveSecrets(process.env);
   const p = readJsoncFile(platformCfgPath);
   const a = readJsoncFile(assistantCfgPath);
+  const c = readJsoncFile(computeCfgPath);
   assertSandboxConfig(p, 'wrangler.sandbox.jsonc', { requireProvisionedIds: !dryRun });
   assertSandboxConfig(a, 'assistant/wrangler.sandbox.jsonc', { requireProvisionedIds: !dryRun });
-  return { platformCfg: p, assistantCfg: a };
+  assertSandboxConfig(c, 'compute/wrangler.sandbox.jsonc', { requireProvisionedIds: !dryRun });
+  return { platformCfg: p, assistantCfg: a, computeCfg: c };
 });
 
 const dbName = platformCfg.d1_databases?.[0]?.database_name || 'gcp-sandbox-db';
@@ -87,10 +90,10 @@ if (!skipBuild) {
   run(process.execPath, [join(root, 'node_modules/vite/bin/vite.js'), 'build'], 'Build web app (dist/)');
 }
 
-run(process.execPath, [join(root, 'scripts/sandbox-verify-dce.mjs')], 'Verify build-time DCE & 4-config dry-run');
+run(process.execPath, [join(root, 'scripts/sandbox-verify-dce.mjs')], 'Verify build-time DCE & 6-config dry-run');
 
 if (dryRun) {
-  console.log(`\n[DRY-RUN OK] ${platformCfg.name} & ${assistantCfg.name} validated cleanly with zero Cloudflare mutations.`);
+  console.log(`\n[DRY-RUN OK] ${computeCfg.name}, ${platformCfg.name} & ${assistantCfg.name} validated cleanly with zero Cloudflare mutations.`);
   process.exit(0);
 }
 
@@ -98,6 +101,13 @@ if (!skipMigrations) {
   await runWithRetry(process.execPath, [wranglerBin, 'd1', 'migrations', 'apply', dbName, '--remote', '-c', 'wrangler.sandbox.jsonc'], `Apply D1 migrations to ${dbName}`);
   await runWithRetry(process.execPath, [join(root, 'scripts/check-migrations.mjs'), '--db', dbName, '--config', 'wrangler.sandbox.jsonc'], `Verify migrations on ${dbName}`);
 }
+
+// Deploy isolated Wasm compute Worker FIRST so platform COMPUTE service binding resolves on deploy.
+await runWithRetry(
+  process.execPath,
+  [wranglerBin, 'deploy', '--minify', '-c', 'compute/wrangler.sandbox.jsonc'],
+  `Deploy ${computeCfg.name}`,
+);
 
 // Mutual service bindings (`ASSISTANT` <-> `PLATFORM`):
 // Pass 1 deploys full assistant (`--minify`). If this is a cold-start where `game-creator-platform-sandbox` does not
@@ -139,4 +149,4 @@ if (pass1Assistant.ok) {
   }
 }
 
-console.log(`\n[DONE] Deployed ${platformCfg.name} & ${assistantCfg.name} cleanly.`);
+console.log(`\n[DONE] Deployed ${computeCfg.name}, ${platformCfg.name} & ${assistantCfg.name} cleanly.`);

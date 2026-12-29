@@ -14,8 +14,8 @@ export function rootFiles<T extends { path: string }>(all: T[]): { files: T[]; r
 }
 
 
-/** The largest zip the console opens (it is unpacked in the page's memory), and the most its files may add up to. */
-export const ZIP_MAX_BYTES = 600 * 1024 * 1024;
+/** The largest zip the console opens via streaming Web Worker Wasm, and the most its files may add up to (1 GiB). */
+export const ZIP_MAX_BYTES = 1024 * 1024 * 1024;
 
 /**
  * Which entries of a zip are unpacked: no folders, none of the leftovers above, and never more than the page can hold.

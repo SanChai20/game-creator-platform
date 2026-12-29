@@ -35,7 +35,7 @@ export async function browserVerify(env: Env & { VERIFIER_URL?: string }, url: s
     await page.setViewport({ width: 960, height: 540, deviceScaleFactor: 1 });
     // a game with rooms is opened in two more pages of this browser, which meet in one room (GCP.test.onTwoPlayers)
     const openPage = async () => { const p = await browser!.newPage(); await p.setViewport({ width: 960, height: 540, deviceScaleFactor: 1 }); return p; };
-    const { report, shots, frames } = await verifyPage(page, url, { ...opts, openPage });
+    const { report, shots, frames } = await verifyPage(page, url, { ...opts, openPage, compute: env.COMPUTE });
     // phones and tablets: the same game on an emulated iPhone and iPad, once it passed on the computer (src/verify-core.js)
     if (report.ok && profiles.length && !usesWebGPU) {
       const openDevicePage = async (p: { userAgent: string; deviceScaleFactor: number }, vp: { width: number; height: number }) => {
@@ -44,7 +44,7 @@ export async function browserVerify(env: Env & { VERIFIER_URL?: string }, url: s
         await dp.setViewport({ width: vp.width, height: vp.height, deviceScaleFactor: p.deviceScaleFactor, isMobile: true, hasTouch: true, isLandscape: vp.width > vp.height });
         return dp;
       };
-      try { applyDeviceResults(report, await verifyDevices(openDevicePage, url, { profiles, orientation: device.orientation, readyTimeoutS: readyS })); }
+      try { applyDeviceResults(report, await verifyDevices(openDevicePage, url, { profiles, orientation: device.orientation, readyTimeoutS: readyS, compute: env.COMPUTE })); }
       catch (e) { (report.notes as string[]).push('The phone and tablet check could not run: ' + String((e as Error).message || e).slice(0, 160)); }
     }
     const shot: Uint8Array | null = shots.length ? new Uint8Array(shots[0]) : null;   // the full-quality portrait when there is one, otherwise the first picture of the game in play past its loading screen

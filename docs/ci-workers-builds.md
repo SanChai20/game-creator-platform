@@ -46,7 +46,7 @@ Configure Workers Builds in the Cloudflare Dashboard under **Workers & Pages -> 
 | **Production branch builds** | Enabled for `main` **ONLY** |
 | **Non-production branch builds / Preview URLs** | **DISABLED** (must exclude `feature/stripe-connect-usd` and all PR / non-`main` branches) |
 
-> **Note on `hearthcade-assistant`**: `game-creator-platform` binds the `ASSISTANT` service (`assistant/wrangler.jsonc`). If `hearthcade-assistant` is deployed separately when `assistant/` changes, keep its `workers_dev: false` and `preview_urls: false` settings and deploy it before `game-creator-platform` (`npx wrangler deploy -c assistant/wrangler.jsonc`).
+> **Note on `hearthcade-assistant` and `hearthcade-compute`**: `game-creator-platform` binds `ASSISTANT` (`assistant/wrangler.jsonc`) and `COMPUTE` (`compute/wrangler.jsonc`, isolated Rust/Wasm compute Worker). Deploy both with `workers_dev: false` and `preview_urls: false` before `game-creator-platform` whenever `assistant/` or `compute/` changes (`npx wrangler deploy --minify -c assistant/wrangler.jsonc` and `npm run deploy:compute`).
 
 ### Required Build Environment Variables / Secrets
 

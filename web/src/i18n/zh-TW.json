@@ -8004,5 +8004,7 @@
   "Use Latin letters as on your passport or personal bank account. For CNY digital wallet payouts: in Pinyin as on your ID, surname first, for example ZHANG Xiaoming.": "請使用護照或本人銀行帳戶上的拉丁字母填寫。人民幣電子錢包收款：用拼音填寫，與身分證一致，姓在前，例如 ZHANG Xiaoming。",
   "The phone number or email you sign in to your CNY digital wallet with": "你登入人民幣電子錢包用的手機號碼或電子郵件",
   "Your CNY digital wallet could not confirm your name. Before you enter your wallet details again, check in your wallet app that the name on your account is exactly {name}, in Pinyin with a space between your family name and given names. A payment to a name that does not match is refused and comes back.": "人民幣電子錢包未能確認你的姓名。重新填寫電子錢包資訊前，請在錢包 App 裡確認帳戶上的姓名與 {name} 完全一致：拼音，姓與名之間有空格。姓名不一致的付款會被拒收並退回。",
-  "Interactive toys": "互動小玩具"
+  "Interactive toys": "互動小玩具",
+  "Upload worker failed to initialize.": "上傳工作執行緒初始化失敗。",
+  "Upload worker received an unreadable response.": "上傳工作執行緒收到了無法讀取的回應。"
 }

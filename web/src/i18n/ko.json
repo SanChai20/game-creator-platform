@@ -7983,5 +7983,7 @@
   "Use Latin letters as on your passport or personal bank account. For CNY digital wallet payouts: in Pinyin as on your ID, surname first, for example ZHANG Xiaoming.": "여권이나 본인 명의 은행 계좌에 기재된 라틴 문자로 입력하세요. 위안화 디지털 지갑 정산의 경우: 신분증과 동일한 이름을 병음으로, 성을 먼저 입력하세요(예: ZHANG Xiaoming).",
   "The phone number or email you sign in to your CNY digital wallet with": "위안화 디지털 지갑 로그인에 사용하는 휴대폰 번호 또는 이메일",
   "Your CNY digital wallet could not confirm your name. Before you enter your wallet details again, check in your wallet app that the name on your account is exactly {name}, in Pinyin with a space between your family name and given names. A payment to a name that does not match is refused and comes back.": "위안화 디지털 지갑에서 이름을 확인할 수 없었습니다. 지갑 정보를 다시 입력하기 전에 지갑 앱에 등록된 이름이 {name}과(와) 정확히 일치하는지 확인하세요(성과 이름 사이에 공백이 있는 병음 표기). 이름이 일치하지 않는 지급은 거절되어 반환됩니다.",
-  "Interactive toys": "인터랙티브 장난감"
+  "Interactive toys": "인터랙티브 장난감",
+  "Upload worker failed to initialize.": "업로드 워커를 초기화하지 못했습니다.",
+  "Upload worker received an unreadable response.": "업로드 워커가 읽을 수 없는 응답을 받았습니다."
 }

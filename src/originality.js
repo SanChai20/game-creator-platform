@@ -1,7 +1,13 @@
 // Duplication checks without AI: fingerprints of a game's own code that survive renamed variables and moved
 // whitespace, the files it shares byte for byte, and a perceptual hash of how it looks. Plus a rule-based answer
 // to "is this upload a game at all". Plain JavaScript so node tests can import it directly.
-import { tokenizer } from 'acorn';
+import {
+  fingerprintBundleLocalSync,
+  hasLocalComputeWasm,
+  pngBytesOf,
+  tokensLocalSync,
+  wasmLookOf,
+} from './compute-client.js';
 
 const K = 12, W = 24;                     // k-gram length in tokens and winnowing window
 export const SKETCH = 64;                  // fingerprints per game kept in the candidate index
@@ -10,36 +16,20 @@ export const PRINTS_VERSION = 2;           // bump when tokens() or K change: st
 
 const fnv = (s) => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return h | 0; };
 
-// Tokens a minifier adds, drops or swaps for one another. Leaving them out (and folding the swaps) makes the same code
-// give the same fingerprints before and after minification: esbuild, terser and the like rewrite "if (a) b(); else c();"
-// to "a ? b() : c()", merge declarations, drop braces and semicolons and turn true into !0.
-const DROP = new Set([';', ',', '(', ')', '{', '}', '[', ']', 'var', 'let', 'const', 'else', ':', '!', 'void', '`', '${']);
-const BRANCH = new Set(['if', '?', '&&', '||', '??']);
-
 /** Tokens with names, strings and numbers folded, so renaming variables, changing constants or minifying does not hide a copy. */
 export function tokens(src) {
-  const out = [];
-  const push = (v) => { if (DROP.has(v)) return; out.push(BRANCH.has(v) ? 'if' : v === 'true' || v === 'false' ? 'n' : v); };
-  try {
-    for (const t of tokenizer(src, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true, allowReturnOutsideFunction: true, allowImportExportEverywhere: true, allowAwaitOutsideFunction: true })) {
-      const label = t.type.label;
-      push(label === 'name' ? 'v' : label === 'string' ? 's' : label === 'num' || label === 'bigint' ? 'n' : label === 'template' ? 's' : label === 'regexp' ? 'r' : t.type.keyword || label);
-    }
-    return out;
-  } catch {
-    // not parseable as JavaScript: fall back to a plain word and punctuation split
-    for (const x of src.match(/[A-Za-z_$][\w$]*|\d+(?:\.\d+)?|&&|\|\||\?\?|[^\s\w]/g) || []) push(/^[A-Za-z_$]/.test(x) ? (KEYWORDS.has(x) ? x : 'v') : /^\d/.test(x) ? 'n' : x);
-    return out;
-  }
+  return tokensLocalSync(String(src ?? ''));
 }
-const KEYWORDS = new Set('break case catch class const continue debugger default delete do else export extends finally for function if import in instanceof let new return super switch this throw try typeof var void while with yield async await of'.split(' '));
 
 /** Inline scripts of an HTML page (external ones are separate files). */
 export const inlineScripts = (html) => [...String(html).matchAll(/<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]).filter((s) => s.trim() && !/^\s*\{\s*"imports"/.test(s));
 
 /** Winnowed fingerprints of one source text (a set of 32-bit integers). */
 export function fingerprints(src) {
-  const tk = tokens(src), hashes = [];
+  const s = String(src ?? '');
+  const res = fingerprintBundleLocalSync({ texts: [{ path: 'a.js', text: s }], computeNames: false });
+  if (res.prints.length < MAX_PRINTS) return new Set(res.prints);
+  const tk = tokens(s), hashes = [];
   for (let i = 0; i + K <= tk.length; i++) hashes.push(fnv(tk.slice(i, i + K).join(' ')));
   const out = new Set();
   if (hashes.length <= W) { if (hashes.length) out.add(Math.min(...hashes)); return out; }
@@ -49,19 +39,22 @@ export function fingerprints(src) {
 
 /** Fingerprints of a whole bundle's own code (vendor files are left out by the caller), minus a baseline (templates, kits). */
 export function bundlePrints(texts, baseline) {
-  const all = new Set();
-  for (const { path, text } of texts) {
-    const parts = /\.html?$/i.test(path) ? inlineScripts(text) : [text];
-    for (const p of parts) for (const h of fingerprints(p)) if (!baseline || !baseline.has(h)) all.add(h);
-  }
-  return [...all].sort((a, b) => a - b).slice(0, MAX_PRINTS);
+  const res = fingerprintBundleLocalSync({
+    texts: (texts || []).map((t) => ({ path: String(t.path), text: String(t.text ?? '') })),
+    baselinePrints: baseline ? [...baseline] : [],
+    computeNames: false,
+  });
+  return res.prints;
 }
 
 /** True when a code file is mostly the game's own (not a template or kit file copied in), so an identical copy of it means something. */
 export function distinctFile(path, text, baseline) {
-  let all = 0, own = 0;
-  for (const p of /\.html?$/i.test(path) ? inlineScripts(text) : [text]) for (const h of fingerprints(p)) { all++; if (!baseline || !baseline.has(h)) own++; }
-  return own >= 10 && own >= all / 2;
+  const res = fingerprintBundleLocalSync({
+    texts: [{ path: String(path), text: String(text ?? '') }],
+    baselinePrints: baseline ? [...baseline] : [],
+    computeNames: false,
+  });
+  return res.distinctFiles.includes(String(path));
 }
 
 /** The candidate-index sketch: the smallest fingerprints, which similar sets tend to share. */
@@ -78,7 +71,14 @@ export function containment(a, b) {
 
 /** A 64-bit difference hash (hex) and the dominant coarse colours of a decoded picture { w, h, bpp, stride, px }. */
 export function lookOf(img) {
-  if (!img || !img.w || !img.h) return null;
+  if (!img) return null;
+  if (pngBytesOf(img) && hasLocalComputeWasm()) {
+    try {
+      const res = wasmLookOf(img);
+      if (res) return res;
+    } catch { /* fall back to decoded pixels if available */ }
+  }
+  if (!img.w || !img.h) return null;
   const { w, h, bpp, stride, px } = img, gw = 9, gh = 8, cells = new Float64Array(gw * gh), cn = new Uint32Array(gw * gh), pal = new Map();
   const step = Math.max(1, Math.floor(Math.sqrt((w * h) / 40000)));
   for (let y = 0; y < h; y += step) for (let x = 0; x < w; x += step) {
@@ -142,6 +142,7 @@ const jaccard = (a, b) => { const A = new Set(a), B = new Set(b); if (!A.size &&
 // Words that games show on buttons and menus, not names of what is in a particular game.
 const UI_WORDS = new Set('play start new game continue resume restart retry pause paused menu main options settings sound music volume back next ok cancel close quit exit yes no done loading score best high level stage wave round turn end victory defeat game over you win you lose try again select confirm save load delete reset help how to controls credits language full screen fullscreen on off easy normal hard tutorial skip shop store buy sell gold coins health hp energy mana xp attack defend block run map deck hand draw discard reward rewards rest boss elite enemy player hero heroes cards card records locked unlocked blocked enter escape space tab shift control alt meta backspace delete arrowup arrowdown arrowleft arrowright home page up page down insert'.split(' '));
 const NAME = /^[\p{Lu}][\p{Ll}'’-]+(?: (?:of|the|de|la|le|von|and|[\p{Lu}][\p{Ll}'’-]+)){0,3}$/u;
+const STRING = /(["'`])([^"'`\n\\]{4,40})\1/g;
 /**
  * Names of what is in a game (characters, cards, enemies, places, items): Title Case strings of one to four words in
  * the game's own code. Menu and button words, and names in `baseline` (the templates' and kits'), are left out.
@@ -156,10 +157,9 @@ export function contentNames(texts, baseline) {
     if (n.length < 4 || n.split(' ').every((w) => UI_WORDS.has(w)) || (baseline && baseline.has(n))) return;
     out.add(n);
   };
-  for (const { path, text } of texts) {
-    for (const src of /\.html?$/i.test(path) ? inlineScripts(text) : [text]) {
-      try { for (const t of tokenizer(src, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true, allowReturnOutsideFunction: true, allowImportExportEverywhere: true, allowAwaitOutsideFunction: true })) if (t.type.label === 'string' || t.type.label === 'template') take(t.value); }
-      catch { for (const m of src.matchAll(/(["'`])([^"'`\n\\]{4,40})\1/g)) take(m[2]); }
+  for (const { path, text } of texts || []) {
+    for (const src of /\.html?$/i.test(String(path)) ? inlineScripts(text) : [text]) {
+      for (const m of String(src ?? '').matchAll(STRING)) take(m[2]);
     }
   }
   return [...out].sort().slice(0, 2000);

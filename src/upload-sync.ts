@@ -204,7 +204,7 @@ export async function putStream(env: Env, p: Project, ws: string, rawPath: strin
         const take = Math.min(chunk.byteLength, head.length - headLen); head.set(chunk.subarray(0, take), headLen); headLen += take;
         if (headLen >= head.length || seen >= declared) {
           checked = true;
-          const what = await nonWebUpload(head.subarray(0, headLen), path, seen >= declared && headLen === seen);
+          const what = await nonWebUpload(head.subarray(0, headLen), path, seen >= declared && headLen === seen, { compute: env.COMPUTE });
           if (what) throw new AppError(400, `${path} is ${what}, not a web file. This platform hosts web games only.`, 'not_web');
         }
       }

@@ -3,35 +3,11 @@
 // scores seven things a player notices. Every low score comes with what was measured and a concrete fix.
 // It is engine-agnostic: nothing here knows about Three.js or about the platform's own building blocks,
 // except the fix texts, which name the block that would raise the number.
-import { unzlibSync } from 'fflate';
+import { hasLocalComputeWasm, pngBytesOf, wasmDecodePng, wasmImageMetrics, wasmMotionBetween } from './compute-client.js';
 
 /** Decodes an 8-bit RGB/RGBA PNG to raw pixels. Returns null for anything else. */
 export function decodePng(buf) {
-  const u = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
-  const dv = new DataView(u.buffer, u.byteOffset, u.byteLength);
-  let p = 8, w = 0, h = 0, ctype = 0, depth = 0; const idat = [];
-  while (p < u.length) {
-    const len = dv.getUint32(p), type = String.fromCharCode(u[p + 4], u[p + 5], u[p + 6], u[p + 7]);
-    if (type === 'IHDR') { w = dv.getUint32(p + 8); h = dv.getUint32(p + 12); depth = u[p + 16]; ctype = u[p + 17]; }
-    else if (type === 'IDAT') idat.push(u.subarray(p + 8, p + 8 + len));
-    else if (type === 'IEND') break;
-    p += 12 + len;
-  }
-  if (depth !== 8 || (ctype !== 2 && ctype !== 6) || !w || !h) return null;
-  const bpp = ctype === 6 ? 4 : 3, stride = w * bpp;
-  const all = new Uint8Array(idat.reduce((a, c) => a + c.length, 0)); let o = 0; for (const c of idat) { all.set(c, o); o += c.length; }
-  const raw = unzlibSync(all), px = new Uint8Array(stride * h);
-  for (let y = 0; y < h; y++) {
-    const f = raw[y * (stride + 1)], src = y * (stride + 1) + 1, dst = y * stride;
-    for (let x = 0; x < stride; x++) {
-      const a = x >= bpp ? px[dst + x - bpp] : 0, b = y ? px[dst - stride + x] : 0, c = x >= bpp && y ? px[dst - stride + x - bpp] : 0;
-      let v = raw[src + x];
-      if (f === 1) v += a; else if (f === 2) v += b; else if (f === 3) v += (a + b) >> 1;
-      else if (f === 4) { const pa = Math.abs(b - c), pb = Math.abs(a - c), pc = Math.abs(a + b - 2 * c); v += pa <= pb && pa <= pc ? a : pb <= pc ? b : c; }
-      px[dst + x] = v;
-    }
-  }
-  return { w, h, bpp, stride, px };
+  return wasmDecodePng(buf);
 }
 
 /** Luminance plane (0..255) of a decoded image. */
@@ -53,6 +29,10 @@ function lumaOf(img) {
  *  lum     mean brightness, 0..255
  */
 export function imageMetrics(img) {
+  if (pngBytesOf(img) && hasLocalComputeWasm()) {
+    const m = wasmImageMetrics(img);
+    if (m) return m;
+  }
   const { w, h, bpp, stride, px } = img, L = lumaOf(img), n = w * h;
   const hist = new Uint32Array(256); for (let i = 0; i < n; i++) hist[L[i]]++;
   const pct = (q) => { let acc = 0; for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= n * q) return v; } return 255; };
@@ -80,7 +60,12 @@ export function imageMetrics(img) {
 
 /** Share of 16x16 blocks that changed between two screenshots of the same size. */
 export function motionBetween(a, b) {
-  if (!a || !b || a.w !== b.w || a.h !== b.h) return 0;
+  if (!a || !b) return 0;
+  if (pngBytesOf(a) && pngBytesOf(b) && hasLocalComputeWasm()) {
+    const m = wasmMotionBetween(a, b);
+    if (m != null) return m;
+  }
+  if (a.w !== b.w || a.h !== b.h) return 0;
   const A = lumaOf(a), B = lumaOf(b), { w, h } = a; let moved = 0, blocks = 0;
   for (let by = 0; by + 16 <= h; by += 16) for (let bx = 0; bx + 16 <= w; bx += 16) {
     let d = 0;
