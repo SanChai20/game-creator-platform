@@ -278,13 +278,13 @@ export async function getEarningsSummary(
       ? Promise.resolve({ results: [] as Record<string, any>[] })
       : db
           .prepare(
-            `SELECT p.id, p.title, p.slug, COUNT(*) AS n, SUM(${keptGrossSql('x.')}) AS gross, SUM(${keptFeeSql('x.')}) AS fees, SUM(${keptNetSql('x.')}) AS net FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' AND x.currency = 'usd' AND x.provider != 'kept' GROUP BY x.project_id ORDER BY net DESC LIMIT 10`,
+            `SELECT p.id, p.title, p.slug, COUNT(*) AS n, SUM(${keptGrossSql('x.')}) AS gross, SUM(${keptFeeSql('x.')}) AS fees, SUM(${keptNetSql('x.')}) AS net FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' AND x.currency = 'usd' AND x.provider NOT IN ('kept', 'chargeback_kept') GROUP BY x.project_id ORDER BY net DESC LIMIT 10`,
           )
           .bind(u.id)
           .all<Record<string, any>>(),
     db
       .prepare(
-        `SELECT COUNT(*) AS n, COALESCE(SUM(${keptGrossSql()}), 0) AS gross, COALESCE(SUM(${keptFeeSql()}), 0) AS fees, COALESCE(SUM(${keptNetSql()}), 0) AS net FROM purchases WHERE owner_id = ? AND status = 'paid' AND currency = 'usd' AND provider != 'kept'`,
+        `SELECT COUNT(*) AS n, COALESCE(SUM(${keptGrossSql()}), 0) AS gross, COALESCE(SUM(${keptFeeSql()}), 0) AS fees, COALESCE(SUM(${keptNetSql()}), 0) AS net FROM purchases WHERE owner_id = ? AND status = 'paid' AND currency = 'usd' AND provider NOT IN ('kept', 'chargeback_kept')`,
       )
       .bind(u.id)
       .first(),
@@ -384,7 +384,7 @@ export async function getProjectRevenue(
     by === 'year'
       ? await db
           .prepare(
-            "SELECT MIN(created_at) AS t FROM (SELECT created_at FROM purchases WHERE owner_id = ?1 AND project_id = ?2 AND status = 'paid' AND provider != 'kept' UNION ALL SELECT created_at FROM skill_purchases WHERE owner_id = ?1 AND project_id = ?2 AND status = 'paid')",
+            "SELECT MIN(created_at) AS t FROM (SELECT created_at FROM purchases WHERE owner_id = ?1 AND project_id = ?2 AND status = 'paid' AND provider NOT IN ('kept', 'chargeback_kept') UNION ALL SELECT created_at FROM skill_purchases WHERE owner_id = ?1 AND project_id = ?2 AND status = 'paid')",
           )
           .bind(p.owner_id, p.id)
           .first<{ t: number | null }>()
@@ -403,7 +403,7 @@ export async function getProjectRevenue(
       .prepare(
         `SELECT COUNT(*) AS n, COALESCE(SUM(${keptGrossSql()}), 0) AS gross, COALESCE(SUM(${keptFeeSql()}), 0) AS fees, COALESCE(SUM(${keptNetSql()}), 0) AS net,
         (SELECT COUNT(*) FROM ${table} WHERE owner_id = ?1 AND project_id = ?2 AND provider = 'stripe' AND status != 'paid'${table === 'purchases' ? ' AND duplicate = 0' : ' AND fee_cents + net_cents > 0'}) AS refunded
-      FROM ${table} WHERE owner_id = ?1 AND project_id = ?2 AND status = 'paid' AND provider != 'kept' AND currency = 'usd'`,
+      FROM ${table} WHERE owner_id = ?1 AND project_id = ?2 AND status = 'paid' AND provider NOT IN ('kept', 'chargeback_kept') AND currency = 'usd'`,
       )
       .bind(p.owner_id, p.id)
       .first<{ n: number; gross: number; fees: number; net: number; refunded: number }>();
@@ -411,7 +411,7 @@ export async function getProjectRevenue(
     db
       .prepare(
         `SELECT ${KEY} AS k, COUNT(*) AS n, SUM(${keptGrossSql()}) AS gross, SUM(${keptFeeSql()}) AS fees, SUM(${keptNetSql()}) AS net
-      FROM ${table} WHERE owner_id = ?1 AND project_id = ?2 AND status = 'paid' AND provider != 'kept' AND currency = 'usd' AND created_at >= ?4 GROUP BY k`,
+      FROM ${table} WHERE owner_id = ?1 AND project_id = ?2 AND status = 'paid' AND provider NOT IN ('kept', 'chargeback_kept') AND currency = 'usd' AND created_at >= ?4 GROUP BY k`,
       )
       .bind(p.owner_id, p.id, shift, from)
       .all<{ k: string; n: number; gross: number; fees: number; net: number }>();

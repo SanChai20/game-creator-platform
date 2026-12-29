@@ -26,7 +26,7 @@ function d1() {
   const batch = async (list) => { const out = []; for (const s of list) out.push(await s.run()); return out; };
   return { prepare: (q) => stmt(q), batch, sql };
 }
-const DAY = 86400000, T = Date.parse('2026-12-12T12:00:00Z');
+const DAY = 86400000, T = Date.now();
 function world() {
   const db = d1();
   db.sql.exec("INSERT INTO users (id, email, name, pw_hash, created_at) VALUES ('u1', 'a@x', 'Ann', 'x', 0), ('adm', 'b@x', 'Bo', 'x', 0)");
@@ -67,7 +67,8 @@ test('ask, decline with a reason, wait out the cooldown, ask again, approve: the
   assert.equal(proj(db).shelf, 'new');
   const st = await Q.storeStatus(env, S, proj(db));
   assert.deepEqual([st.request.last.status, st.request.last.answer, st.request.can_ask, st.request.why], ['declined', 'Fix the crash on level 2 first.', false, 'cooldown']);
-  await refused(() => R.askShelf(env, user, proj(db), NOTE, undefined, T + DAY), /declined\. You can ask again from 2026-12-26/);
+  const retryDay = new Date(T + 2 + S.shelf_request_cooldown_days * DAY).toISOString().slice(0, 10);
+  await refused(() => R.askShelf(env, user, proj(db), NOTE, undefined, T + DAY), new RegExp(`declined\\. You can ask again from ${retryDay}`));
   const b = await R.askShelf(env, user, proj(db), NOTE, undefined, T + 15 * DAY);
   await R.decideShelf(env, admin, b.id, true, '', T + 15 * DAY + 1);
   assert.equal(proj(db).shelf, 'main');

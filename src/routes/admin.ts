@@ -23,7 +23,7 @@ import { auditFiles } from '../audit';
 import { disableTwoFactor } from '../two-factor';
 import { dbSize } from '../db-guard';
 import { enqueue } from '../pipeline';
-import { hostId, hostingProblems } from '../hosting';
+import { hostId, hostKind, hostingProblems } from '../hosting';
 import { decideRequest, setGameStorage, MB } from '../storage';
 import { addDays, dayOf, now, parseJson, rid } from '../util';
 import { currentPicks, JOBS } from '../rankings';
@@ -157,11 +157,11 @@ admin.get('/overview', async (c) => {
     db.prepare("SELECT COUNT(*) AS n, SUM(CASE WHEN creator = 1 AND (creator_plan IS NOT 'term' OR creator_until > ?2) THEN 1 ELSE 0 END) AS creators, SUM(CASE WHEN created_at >= ?1 THEN 1 ELSE 0 END) AS new30 FROM users").bind(t30, now()).first<any>(),
     db.prepare("SELECT COUNT(*) AS n, SUM(status = 'live') AS live, SUM(status = 'live' AND price_cents > 0) AS paid, SUM(status = 'draft') AS draft, SUM(status = 'offline') AS offline, SUM(status = 'removed') AS removed FROM projects").first<any>(),
     db.prepare('SELECT COALESCE(SUM(plays), 0) AS plays, COALESCE(SUM(seconds), 0) AS seconds, COALESCE(SUM(sessions), 0) AS sessions FROM game_daily WHERE day >= ?').bind(since).first<any>(),
-    db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(${keptGrossSql()}), 0) AS gross, COALESCE(SUM(${keptFeeSql()}), 0) AS fees, COALESCE(SUM(${keptNetSql()}), 0) AS net, COALESCE(SUM(CASE WHEN created_at >= ?1 THEN ${keptGrossSql()} ELSE 0 END), 0) AS gross30, COALESCE(SUM(CASE WHEN created_at >= ?1 THEN ${keptFeeSql()} ELSE 0 END), 0) AS fees30 FROM purchases WHERE status = 'paid' AND currency = 'usd' AND provider != 'kept'`).bind(t30).first<any>(),
+    db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(${keptGrossSql()}), 0) AS gross, COALESCE(SUM(${keptFeeSql()}), 0) AS fees, COALESCE(SUM(${keptNetSql()}), 0) AS net, COALESCE(SUM(CASE WHEN created_at >= ?1 THEN ${keptGrossSql()} ELSE 0 END), 0) AS gross30, COALESCE(SUM(CASE WHEN created_at >= ?1 THEN ${keptFeeSql()} ELSE 0 END), 0) AS fees30 FROM purchases WHERE status = 'paid' AND currency = 'usd' AND provider NOT IN ('kept', 'chargeback_kept')`).bind(t30).first<any>(),
     db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(amount_cents), 0) AS total, COALESCE(SUM(CASE WHEN created_at >= ? THEN amount_cents ELSE 0 END), 0) AS total30 FROM payments WHERE kind = 'creator_fee' AND status IN ('paid', 'revoked') AND provider = 'stripe' AND currency = 'usd'").bind(t30).first<any>(),
     db.prepare('SELECT day, SUM(sessions) AS sessions, SUM(plays) AS plays, SUM(seconds) AS seconds FROM game_daily WHERE day >= ? GROUP BY day ORDER BY day').bind(since).all(),
     db.prepare("SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') AS day, COUNT(*) AS n FROM users WHERE created_at >= ? GROUP BY day ORDER BY day").bind(t30).all(),
-    db.prepare(`SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') AS day, COUNT(*) AS n, SUM(${keptGrossSql()}) AS gross, SUM(${keptFeeSql()}) AS fees FROM purchases WHERE status = 'paid' AND currency = 'usd' AND provider != 'kept' AND created_at >= ? GROUP BY day ORDER BY day`).bind(t30).all(),
+    db.prepare(`SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') AS day, COUNT(*) AS n, SUM(${keptGrossSql()}) AS gross, SUM(${keptFeeSql()}) AS fees FROM purchases WHERE status = 'paid' AND currency = 'usd' AND provider NOT IN ('kept', 'chargeback_kept') AND created_at >= ? GROUP BY day ORDER BY day`).bind(t30).all(),
     db.prepare("SELECT e.kind, e.detail, e.version, e.created_at, p.id, p.title, p.slug, u.email FROM events e JOIN projects p ON p.id = e.project_id JOIN users u ON u.id = p.owner_id WHERE e.kind IN ('copy_flagged', 'not_game_flagged', 'player_report', 'content_flagged', 'cover_unreviewed', 'listing_changed', 'auto_hidden') ORDER BY e.id DESC LIMIT 30").all(),
     db.prepare("SELECT purpose, SUM(calls) AS calls FROM ai_usage WHERE day >= ? AND purpose NOT LIKE 'acct:%' GROUP BY purpose").bind(since).all(),
     db.prepare('SELECT job, last_run_at, last_ok_at, last_error, last_error_at, runs FROM job_runs').all<Record<string, any>>(),
@@ -179,7 +179,7 @@ admin.get('/overview', async (c) => {
     health: {
       payments: stripeReady(c.env), stripe_mode: keyMode(c.env), webhook: !!c.env.STRIPE_WEBHOOK_SECRET,
       connect_webhook: !!c.env.STRIPE_CONNECT_WEBHOOK_SECRET, accounts_webhook: !!c.env.STRIPE_ACCOUNTS_WEBHOOK_SECRET,
-      deploy: (!!(c.env.CF_API_TOKEN && c.env.CF_ACCOUNT_ID) && !hostingProblems(c.env).length) || c.env.DEPLOY_DRIVER === 'local',
+      deploy: hostKind(c.env) === 'local' || (!hostingProblems(c.env).length && (hostKind(c.env) === 'shared' || !!(c.env.CF_API_TOKEN && c.env.CF_ACCOUNT_ID))),
       hosting: hostId(c.env), hosting_problems: hostingProblems(c.env), browser: !!c.env.BROWSER || !!(c.env as any).VERIFIER_URL,
       driver: c.env.DEPLOY_DRIVER, db_bytes: await dbSize(c.env),
       email_binding_ok: !!c.env.EMAIL,

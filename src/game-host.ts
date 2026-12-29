@@ -13,6 +13,7 @@
 //   - games with server-run matches (server/match.js) keep a standard Worker on a per-script route (src/deploy.ts), which
 //     is more specific than the wildcard, so their requests never get here while that Worker exists.
 import type { Env, Project, Version } from './env';
+import type {} from './sandbox/stage';
 import { gameBindings, runtimeHash } from './deploy';
 import { dispatchGame, type GameRoute, type Namespace } from './dispatch';
 import { GAME_COMPAT_DATE, GAME_COMPAT_FLAGS, GAME_MAIN_MODULE, outboundParams, type GameMatch, type OutboundParams } from './hosting';
@@ -175,7 +176,8 @@ export function sharedNamespace(env: Env, ctx: ExecutionContext, origin: string,
         // pages and files: the runtime in-process, reading this version's files straight from the bucket
         // a game with server-run matches: its /__gcp/match connections go to the platform's SharedMatch (src/shared-match.ts)
         const match = g.matches && env.SHARED_MATCH ? { MATCH: sharedMatchNamespace(env.SHARED_MATCH, route, origin) } : {};
-        return handleGame(req, { FILES: env.FILES, ...g.vars, ...match }, ctx, route.base);
+        const sameOrigin = typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox' ? { PLATFORM_SAME_ORIGIN: '1' } : {};
+        return handleGame(req, { FILES: env.FILES, ...g.vars, ...match, ...sameOrigin }, ctx, route.base);
       },
     }),
   };

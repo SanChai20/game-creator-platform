@@ -1,6 +1,7 @@
 // Layer 3 HTTP Adapter: Authentication, Accounts, Passkeys, Two-Factor & Sessions.
 import { AppError, bad, forbidden, notFound, type User } from '../../env';
 import {
+  activeLoginId,
   clearGuestCookie,
   clientNet,
   ipHash,
@@ -509,7 +510,7 @@ api.post('/auth/handoff', async (c) => {
   const b = await c.req.json<{ to?: unknown }>().catch(() => ({} as { to?: unknown }));
   const to = handoffSite(b.to);
   const sites = c.get('sites');
-  const loginId = await loginIdOf(c.req.raw, site, sites?.split ? sites.rootDomain : undefined);
+  const loginId = await activeLoginId(c.env, c.req.raw, site, sites?.split ? sites.rootDomain : undefined);
   if (!to || site === 'admin' || to === site || !loginId) throw bad('This sign-in cannot be carried there.');
   await rateLimit(c.env, 'handoff:' + u.id, 60, 600);
   return c.json({ code: await issueHandoff(c.env, u.id, loginId, to, await ipHash(c.env, c.req.raw)) });

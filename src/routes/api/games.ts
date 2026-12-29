@@ -1,12 +1,12 @@
 // Layer 3 HTTP Adapter: Storefront, Games, Reviews, Library, Bundles, Coupons, Playtests, Creator Store & Console Projects.
 import { AppError, bad, forbidden, notFound, type Env, type Project, type User } from '../../env';
 import {
+  activeLoginId,
   clientNet,
   existingGuestId,
   guestCookieId,
   guestIdentity,
   isGuestId,
-  loginIdOf,
   rateLimit,
   requireUser,
   underLimit,
@@ -505,7 +505,8 @@ api.post('/games/:slug/play', async (c) => {
   const u = requireUser(c);
   await rateLimit(c.env, 'play:' + u.id, 240, 3600);
   if (p.price_cents > 0 && u.id !== p.owner_id && u.role !== 'admin' && !(await owns(c.env, u.id, p.id))) {
-    const login = await loginIdOf(c.req.raw);
+    const sites = c.get('sites');
+    const login = await activeLoginId(c.env, c.req.raw, c.get('site'), sites?.split ? sites.rootDomain : undefined);
     const ua = (c.req.header('user-agent') || '').slice(0, 200) || null;
     const tr = await beginTrial(c.env, p, await getSettings(c.env), u.id, {
       launchKey: body.launch_key,
@@ -540,20 +541,18 @@ api.post('/plays/:sid/seen', async (c) => {
   const sid = c.req.param('sid');
   const b = await c.req.json<{ visible_ms?: number; final?: boolean }>().catch(() => ({} as { visible_ms?: number; final?: boolean }));
   const final = b.final === true;
+  const site = c.get('site'), sites = c.get('sites');
+  const rootDomain = sites?.split ? sites.rootDomain : undefined;
+  const ticketed = await readClockTicket(c.env.SESSION_SECRET, c.req.header(CLOCK_HEADER), sid, await activeLoginId(c.env, c.req.raw, site, rootDomain));
+  const player =
+    ticketed && (!isGuestId(ticketed) || ticketed === (await guestCookieId(c.env, c.req.raw)))
+      ? ticketed
+      : (c.get('user') ?? (await userFromRequest(c.env, c.req.raw, site)))?.id || (await existingGuestId(c.env, c.req.raw));
+  if (!player) throw new AppError(401, 'Sign in first.', 'unauthenticated');
   if (s.play_clock_do && c.env.PLAY_CLOCK) {
-    const ticketed = await readClockTicket(c.env.SESSION_SECRET, c.req.header(CLOCK_HEADER), sid, await loginIdOf(c.req.raw));
-    const player =
-      ticketed && (!isGuestId(ticketed) || ticketed === (await guestCookieId(c.env, c.req.raw)))
-        ? ticketed
-        : (c.get('user') ?? (await userFromRequest(c.env, c.req.raw)))?.id || (await existingGuestId(c.env, c.req.raw));
-    if (!player) throw new AppError(401, 'Sign in first.', 'unauthenticated');
     const r = await playClock(c.env, player).checkIn(sid, player, b.visible_ms, now(), s.play_min_seconds, final);
     if (r.ok || r.reason !== 'unknown') return c.json(JSON.parse(JSON.stringify(r)));
-    return c.json(await checkIn(c.env, s, sid, player, b.visible_ms, now(), final));
   }
-  const u = c.get('user');
-  const player = u?.id || (await existingGuestId(c.env, c.req.raw));
-  if (!player) throw new AppError(401, 'Sign in first.', 'unauthenticated');
   return c.json(await checkIn(c.env, s, sid, player, b.visible_ms, now(), final));
 });
 

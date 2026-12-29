@@ -1,9 +1,13 @@
 // The Worker's own pages (the agent consent screen at /authorize and its error pages) in the six web app languages.
-// The language is the one picked in the web app (the gcp_lang cookie), else the browser's Accept-Language.
+// The language is the one picked in the web app (the gcp_lang / gcp_sbx_lang cookie), else the browser's Accept-Language.
 import { detectLang, isLang, langTag, type Lang } from './contracts/langs';
+import type {} from './sandbox/stage';
 
 export function pageLang(req: Request): Lang {
-  const c = (req.headers.get('cookie') || '').match(/(?:^|;\s*)gcp_lang=([^;]+)/)?.[1];
+  const raw = req.headers.get('cookie') || '';
+  const name = typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox' ? 'gcp_sbx_lang' : 'gcp_lang';
+  let c: string | undefined;
+  for (const m of raw.matchAll(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`, 'g'))) c = m[1];
   const v = c ? decodeURIComponent(c) : '';
   return isLang(v) ? v : detectLang(req.headers.get('accept-language'));
 }

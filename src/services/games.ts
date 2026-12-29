@@ -1,7 +1,7 @@
 // Layer 2 Games, Storefront, Play Sessions, Analytics & Console Projects Domain Service.
 import { AppError, notFound, type Env, type Project, type User } from '../env';
 import type { Ctx } from '../auth';
-import { clientNet, isGuestId, loginIdOf } from '../auth';
+import { activeLoginId, clientNet, isGuestId } from '../auth';
 import { getSettings } from '../settings';
 import { normalizeStoredTags, tagGroup } from '../contracts/game';
 import {
@@ -19,7 +19,7 @@ import { deviceFilter } from '../go-live';
 import { listingLangs, listingCoverage, hasDesignedCover, missingBaseListing } from '../listing';
 import { matureList } from '../mature';
 import { matureOf, missingToPublish } from '../contracts/game';
-import { freeSkillShared, owns, splitSale, splitSkillSale } from '../earnings';
+import { freeSkillShared, keptGrossSql, keptNetSql, owns, splitSale, splitSkillSale } from '../earnings';
 import { currentLicense } from '../license';
 import { currentChecks, gateView, storedGate } from '../release-gate';
 import { saleOf, saleView, PRICE_NOW_SQL } from '../sales';
@@ -400,7 +400,8 @@ export async function startPlay(
   const t = trialBind?.startedAt ?? now();
   const trial = trialSeconds !== undefined;
   const trialUntil = trial ? trialBind?.trialUntil ?? t + trialSeconds * 1000 : null;
-  const login = isGuestId(u.id) ? null : await loginIdOf(c.req.raw);
+  const sites = c.get('sites');
+  const login = isGuestId(u.id) ? null : await activeLoginId(c.env, c.req.raw, c.get('site'), sites?.split ? sites.rootDomain : undefined);
   const ua = (c.req.header('user-agent') || '').slice(0, 200) || null;
   const insertSql = trialBind?.playId
     ? 'INSERT OR IGNORE INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at, trial, trial_until, login_id, ua) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
@@ -632,12 +633,12 @@ export async function getConsoleOverviewData(env: Env, u: User, origin: string, 
           .all<Record<string, any>>()
       : Promise.resolve({ results: [] as Record<string, any>[] }),
     env.DB.prepare(
-      "SELECT COUNT(*) AS n, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net FROM purchases WHERE owner_id = ? AND status = 'paid' AND currency = 'usd' AND provider != 'kept'",
+      `SELECT COUNT(*) AS n, COALESCE(SUM(${keptNetSql()}), 0) AS net FROM purchases WHERE owner_id = ? AND status = 'paid' AND currency = 'usd' AND provider NOT IN ('kept', 'chargeback_kept')`,
     )
       .bind(u.id)
       .first<{ n: number; net: number }>(),
     env.DB.prepare(
-      "SELECT COUNT(*) AS n, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net FROM skill_purchases WHERE owner_id = ? AND status = 'paid' AND currency = 'usd'",
+      `SELECT COUNT(*) AS n, COALESCE(SUM(${keptNetSql()}), 0) AS net FROM skill_purchases WHERE owner_id = ? AND status = 'paid' AND currency = 'usd'`,
     )
       .bind(u.id)
       .first<{ n: number; net: number }>(),
@@ -677,7 +678,7 @@ export async function getConsoleProjectDetailData(env: Env, u: User, p: Project,
     listFiles(env, p.id),
     db
       .prepare(
-        "SELECT COUNT(*) AS n, COALESCE(SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS gross, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net FROM purchases WHERE project_id = ? AND status = 'paid' AND currency = 'usd' AND provider != 'kept'",
+        `SELECT COUNT(*) AS n, COALESCE(SUM(${keptGrossSql()}), 0) AS gross, COALESCE(SUM(${keptNetSql()}), 0) AS net FROM purchases WHERE project_id = ? AND status = 'paid' AND currency = 'usd' AND provider NOT IN ('kept', 'chargeback_kept')`,
       )
       .bind(p.id)
       .first(),
@@ -688,7 +689,7 @@ export async function getConsoleProjectDetailData(env: Env, u: User, p: Project,
   const [skillSales, skillRows, skillTrLangs, ownerLic, activeJam, ownerSell] = await Promise.all([
     db
       .prepare(
-        "SELECT COUNT(*) AS n, COALESCE(SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS gross, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net FROM skill_purchases WHERE project_id = ? AND status = 'paid' AND currency = 'usd'",
+        `SELECT COUNT(*) AS n, COALESCE(SUM(${keptGrossSql()}), 0) AS gross, COALESCE(SUM(${keptNetSql()}), 0) AS net FROM skill_purchases WHERE project_id = ? AND status = 'paid' AND currency = 'usd'`,
       )
       .bind(p.id)
       .first(),

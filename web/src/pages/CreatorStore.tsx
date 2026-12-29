@@ -98,7 +98,7 @@ export function CreatorStore({ pending }: { pending?: boolean }) {
         ) : !data!.skills.length ? (
           <div className="ap-panel">
             <EmptyState compact title={q || price !== 'all' ? t('No skill matches that.', '没有符合条件的技能。') : t('No skills shared yet', '还没有分享的技能')}>
-              {t('Creators share a skill by turning on Open Implementation for a live game.', '创作者为线上游戏开启开放实现后，即可分享技能。')}
+              {t('Creators share a skill by turning on Build skill (Open Implementation) for a live game.', '创作者在项目页为线上游戏开启「构建技能」（开放实现）后，即可分享技能。')}
             </EmptyState>
           </div>
         ) : (

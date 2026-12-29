@@ -1,7 +1,7 @@
 // The server's error messages in the reader's language. Each error response carries a key and the values filled into
 // its message (src/error-catalog.js); this file turns the key into the message, like any other string of the web app.
 // It is loaded only when a request fails (lib.tsx api), so it costs nothing until then.
-import { t } from './lib';
+import { t, usd } from './lib';
 
 type Params = Record<string, string | number>;
 const MESSAGES: Record<string, (p: Params) => string> = {
@@ -818,7 +818,43 @@ const MESSAGES: Record<string, (p: Params) => string> = {
   "prize_payments.payee_treaty": (p) => t("Enter the treaty rate for prizes, from 0 to {max} percent.", "请填写奖金适用的税收协定税率，范围 0% 到 {max}%。", p),
 };
 
+const CENT_PARAM_KEYS: Record<string, readonly string[]> = {
+  'projects.paid_game_must_cost': ['game_price_min_cents', 'game_price_max_cents'],
+  'sales.sale_price_must_least': ['sale_price_min_cents'],
+  'sales.sale_must_take_least': ['regular', 'most'],
+  'settings.license_price_min': ['min'],
+  'skills.paid_build_skill_costs': ['skill_price_min_cents', 'skill_price_max_cents'],
+};
+
+function formatPriceParams(key: string, params?: Params | null): { next: Params; formatted: boolean } {
+  const next: Params = { ...(params || {}) };
+  const keys = CENT_PARAM_KEYS[key];
+  let formatted = false;
+  if (keys) {
+    for (const k of keys) {
+      const v = next[k];
+      if (v !== undefined && /^\d+$/.test(String(v).trim())) {
+        next[k] = usd(Number(v));
+        formatted = true;
+      }
+    }
+  }
+  return { next, formatted };
+}
+
 /** The message for an error key in the current language, or null for a key this build does not know. */
-export const errorText = (key: string, params?: Params | null): string | null => MESSAGES[key]?.(params || {}) ?? null;
+export const errorText = (key: string, params?: Params | null): string | null => {
+  const fn = MESSAGES[key];
+  if (!fn) return null;
+  const { next, formatted } = formatPriceParams(key, params);
+  const out = fn(next);
+  if (!formatted) return out;
+  return out
+    .replace(/\s+cents\b/gi, '')
+    .replace(/\s*美分/g, '')
+    .replace(/\s*セント/g, '')
+    .replace(/\s*센트/g, '')
+    .replace(/\s+centavos\b/gi, '');
+};
 /** The keys this file translates, for tests/errors.mjs. */
 export const ERROR_KEYS = Object.keys(MESSAGES);

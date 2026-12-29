@@ -4,6 +4,7 @@
 import { api, chosenLang, getLang, onLang, onSeenChange, seenGames, setLang, writeSeen, type Me } from './lib';
 import { isLang } from './i18n/langs';
 import { onTheme, setTheme, themePref } from './ui/theme';
+import { currentSite } from './site';
 
 let uid: string | null = null, applying = false, seenSynced: Promise<void> | null = null, firstSync!: () => void;
 const first = new Promise<void>((ok) => { firstSync = ok; setTimeout(ok, 4000); });   // never holds a page for long
@@ -14,7 +15,7 @@ let lastLang = getLang(), lastTheme = themePref();
 onLang(() => { const l = getLang(); if (l !== lastLang) { lastLang = l; savePrefs({ lang: l }); } });
 onTheme(() => { const th = themePref(); if (th !== lastTheme) { lastTheme = th; savePrefs({ theme: th }); } });
 onSeenChange((slug) => {
-  if (!uid) return;
+  if (!uid || currentSite() !== 'play') return;
   if (slug) void api('/me/queue-seen', { body: { slugs: [slug] } }).catch(() => {});
   else void api('/me/queue-seen', { method: 'DELETE' }).catch(() => {});
 });
@@ -41,16 +42,20 @@ export function syncAccount(user: Me | null) {
   if (!isLang(prefs.lang) && chosenLang()) missing.lang = getLang();
   if (prefs.theme !== 'day' && prefs.theme !== 'night' && themePref()) missing.theme = themePref();
   if (Object.keys(missing).length) savePrefs(missing);
-  // the seen list: this browser's and the account's together, newest first
-  seenSynced = (async () => {
-    try {
-      const local = seenGames(), r = await api<{ slugs: string[] }>('/me/queue-seen');
-      if (uid !== id) return;
-      const server = new Set(r.slugs), extra = local.filter((s) => !server.has(s));
-      let merged = [...extra, ...r.slugs];
-      if (extra.length) merged = (await api<{ slugs: string[] }>('/me/queue-seen', { body: { slugs: extra } })).slugs;
-      if (uid === id) writeSeen(merged);
-    } catch { /* offline: the browser's copy stands */ }
-  })();
+  // the seen list: this browser's and the account's together, newest first (Play site only)
+  if (currentSite() === 'play') {
+    seenSynced = (async () => {
+      try {
+        const local = seenGames(), r = await api<{ slugs: string[] }>('/me/queue-seen');
+        if (uid !== id) return;
+        const server = new Set(r.slugs), extra = local.filter((s) => !server.has(s));
+        let merged = [...extra, ...r.slugs];
+        if (extra.length) merged = (await api<{ slugs: string[] }>('/me/queue-seen', { body: { slugs: extra } })).slugs;
+        if (uid === id) writeSeen(merged);
+      } catch { /* offline: the browser's copy stands */ }
+    })();
+  } else {
+    seenSynced = null;
+  }
   firstSync();
 }

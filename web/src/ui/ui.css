@@ -132,6 +132,7 @@ a.sig:hover { color: var(--text); }
 .cols { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); gap: 28px; align-items: start; }
 @media (max-width: 1020px) { .cols { grid-template-columns: minmax(0, 1fr); } }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 32px 24px; }
+.hc-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--min, 260px)), 1fr)); gap: var(--grid-gap, 20px); }
 .ico { width: 20px; height: 20px; flex: none; }
 .prose { white-space: pre-line; line-height: 1.72; color: var(--text-2); max-width: 72ch; overflow-wrap: anywhere; }
 .hc-link, .linkish { text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 4px; text-decoration-color: var(--line-3); font-weight: 600; transition: text-decoration-color var(--dur-fast), color var(--dur-fast); }
@@ -242,20 +243,20 @@ a.hc-surface:hover, button.hc-surface:hover, a.surface:hover, button.surface:hov
 
 .hc-input, .hc-select, .hc-textarea, .input {
   width: 100%; min-height: var(--ctrl-h); padding: 0 18px; border: 0; border-radius: var(--r-ctrl);
-  background: var(--fill); color: var(--text); font-size: var(--fs-base); min-width: 0; outline: 0;
+  background-color: var(--fill); color: var(--text); font-size: var(--fs-base); min-width: 0; outline: 0;
   transition: background-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
 }
 .hc-textarea, textarea.input { padding: 14px 18px; min-height: 120px; height: auto; resize: vertical; line-height: 1.5; }
 .hc-input::placeholder, .hc-textarea::placeholder, .input::placeholder { color: var(--text-3); }
-.hc-input:hover, .hc-select:hover, .hc-textarea:hover, .input:hover { background: var(--fill-2); }
+.hc-input:hover, .hc-select:hover, .hc-textarea:hover, .input:hover { background-color: var(--fill-2); }
 .hc-input:focus-visible, .hc-select:focus-visible, .hc-textarea:focus-visible, .input:focus {
-  outline: none; background: rgb(var(--accent-rgb) / .16); box-shadow: none;
+  outline: none; background-color: rgb(var(--accent-rgb) / .16); box-shadow: none;
 }
 /* Fields are filled wells with no outline on any site, focus included (sanchai, 2026-12-13: outlined fields were tried
    and dropped). Focus shows as an accent-tinted fill, an error as a red-tinted fill plus its message. */
 .hc-input:disabled, .hc-select:disabled, .hc-textarea:disabled, .input:disabled { opacity: .5; cursor: not-allowed; }
 .hc-field.is-error .hc-input, .hc-field.is-error .hc-select, .hc-field.is-error .hc-textarea, .hc-input[aria-invalid="true"], .input[aria-invalid="true"] {
-  background: rgb(var(--bad-rgb) / .12); box-shadow: none;
+  background-color: rgb(var(--bad-rgb) / .12); box-shadow: none;
 }
 .hc-select, select.input {
   -webkit-appearance: none; appearance: none; height: var(--ctrl-h); padding: 0 42px 0 16px; cursor: pointer;
@@ -496,7 +497,7 @@ a.gtag:hover { background: var(--fill-2); color: var(--text); }
 .hc-notice .ic, .notice .ic { flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; background: var(--tf); color: var(--surface); font: 800 15px/1 var(--font-sans); }
 /* the text sits level with the icon: a one-line notice is centred on it, longer text still starts at the top */
 .hc-notice > .grow, .notice > .grow { min-height: 32px; display: flex; flex-direction: column; justify-content: center; }
-.hc-notice b, .notice-t { display: block; margin-bottom: 2px; font-weight: 650; }
+.notice-t { display: block; margin-bottom: 2px; font-weight: 650; }
 .hc-notice--good, .notice.good { --t: var(--good-rgb); --tf: var(--good); }
 .hc-notice--warn, .notice.warn { --t: var(--warn-rgb); --tf: var(--warn); }
 .hc-notice--bad, .notice.bad { --t: var(--bad-rgb); --tf: var(--bad); }

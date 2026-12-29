@@ -311,13 +311,13 @@ api.get('/console/earnings/by-game', async (c) => {
   const [rows, tot] = await Promise.all([
     db
       .prepare(
-        `SELECT p.id, p.title, p.slug, COUNT(*) AS n, SUM(${keptGrossSql('x.')}) AS gross, SUM(${keptFeeSql('x.')}) AS fees, SUM(${keptNetSql('x.')}) AS net FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' AND x.currency = 'usd' AND x.provider != 'kept' GROUP BY x.project_id ORDER BY net DESC, p.title ASC LIMIT ? OFFSET ?`,
+        `SELECT p.id, p.title, p.slug, COUNT(*) AS n, SUM(${keptGrossSql('x.')}) AS gross, SUM(${keptFeeSql('x.')}) AS fees, SUM(${keptNetSql('x.')}) AS net FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' AND x.currency = 'usd' AND x.provider NOT IN ('kept', 'chargeback_kept') GROUP BY x.project_id ORDER BY net DESC, p.title ASC LIMIT ? OFFSET ?`,
       )
       .bind(u.id, pg.limit, pg.offset)
       .all(),
     db
       .prepare(
-        "SELECT COUNT(DISTINCT x.project_id) AS n FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' AND x.currency = 'usd' AND x.provider != 'kept'",
+        "SELECT COUNT(DISTINCT x.project_id) AS n FROM purchases x JOIN projects p ON p.id = x.project_id WHERE x.owner_id = ? AND x.status = 'paid' AND x.currency = 'usd' AND x.provider NOT IN ('kept', 'chargeback_kept')",
       )
       .bind(u.id)
       .first<{ n: number }>(),

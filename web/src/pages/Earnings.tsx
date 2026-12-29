@@ -183,7 +183,7 @@ function BySkillCard({ stamp, pending, bare }: { stamp: number; pending?: boolea
             </Table>
             <ListPager flush compact page={page} total={data.total} perPage={data.per_page || 10} onPage={setPage} />
           </>
-        ) : <div className="ap-panel"><p className="hc-mute">{t('No shared skills yet. Turn on Open Implementation on a game to put its build skill in the Creator Store.', '还没有分享的技能。为游戏开启开放实现，即可将其构建技能上架创作者商店。')}</p></div>}
+        ) : <div className="ap-panel"><p className="hc-mute">{t('No shared skills yet. Turn on Build skill on a game to put its build skill in the Creator Store.', '还没有分享的技能。在项目页为游戏开启「构建技能」，即可上架创作者商店。')}</p></div>}
     </section>
   );
 }

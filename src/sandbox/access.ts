@@ -3,7 +3,11 @@
 // Zero top-level side effects so esbuild completely dead-code-eliminates this module from production bundles.
 import type { Env, User } from '../env';
 import { ADMIN_COOKIE, ADMIN_HOST_COOKIE, USER_COLS, isHttps, readCookie, sessionToken } from '../auth';
+import { hostKind, matchGameRequest, pluginUiHost } from '../hosting';
 import { withLicense } from '../license';
+import { PLUGIN_UI_LABEL, PLUGIN_UI_PATH } from '../plugin-ui';
+// @ts-ignore plain JS module
+import { PROFILE_TEXT, limitText, normalizedName, textLength } from '../public-text.js';
 import { resolveSiteOrigins, type Site } from '../sites';
 import { now, sha256 } from '../util';
 import { hasPaytestKeyAuth, hasSandboxControlAuth } from './guards';
@@ -246,7 +250,9 @@ export async function sandboxAccessUserFromRequest(env: Env, req: Request, site?
   if (!u) {
     const id = 'u_sbx_access_' + (await sha256('sbx-access:' + email)).slice(0, 14);
     const t = now();
-    const name = (email.split('@')[0] || 'admin').slice(0, 40);
+    const rawLocal = normalizedName(email.split('@')[0] || '');
+    const clamped = limitText(rawLocal, PROFILE_TEXT.nameMax).trim();
+    const name = textLength(clamped) >= PROFILE_TEXT.nameMin ? clamped : 'admin';
     await env.DB.prepare(
       `INSERT OR IGNORE INTO users
         (id, email, name, pw_hash, role, status, creator, creator_since, creator_plan, created_at, last_seen_at, email_verified_at, age_confirmed_at, totp_enabled_at)
@@ -341,7 +347,38 @@ export async function enforceSandboxEntryGate(req: Request, env: Partial<Env>): 
   const access = await verifyCfAccessJwt(req, env);
   if (access.ok) return null;
 
-  // 6. Verified active `role='admin'` session cookie (`__Host-gcp_admin`) — never allowed for login/auth entry pages
+  // 6. Game-host (*--sandbox.hearthcade.app) and plugin-ui iframe (plugin-ui--sandbox.hearthcade.app) requests:
+  //    hearthcade.app is a separate eTLD+1 from hearthcade.com, so CF_Authorization and __Host-gcp_admin cookies are
+  //    never sent to it. Only allow through when carrying a play credential/health check (serveSharedGame ->
+  //    verifyPlayToken still fails closed with 401 on forged/expired tokens, and bare anonymous GET / stays 403) or
+  //    when plugin-ui/frame is loaded inside an <iframe> (Sec-Fetch-Dest: iframe; direct anonymous fetches stay 403).
+  if (hostKind(env as Pick<Env, 'DEPLOY_DRIVER'>) !== 'local') {
+    const puiHost = pluginUiHost(env as Pick<Env, 'DEPLOY_DRIVER' | 'GAME_HOST' | 'GAME_HOST_SUFFIX' | 'PUBLIC_ORIGIN'>, PLUGIN_UI_LABEL);
+    if (
+      puiHost
+      && url.host.toLowerCase() === puiHost
+      && path === PLUGIN_UI_PATH
+      && (method === 'GET' || method === 'HEAD')
+      && (req.headers.get('sec-fetch-dest') || '').toLowerCase() === 'iframe'
+    ) {
+      return null;
+    }
+    const gameMatch = matchGameRequest(env as Pick<Env, 'DEPLOY_DRIVER' | 'GAME_HOST' | 'GAME_HOST_SUFFIX' | 'PUBLIC_ORIGIN'>, url);
+    if (gameMatch && gameMatch.script !== null && gameMatch.via === 'host') {
+      const hasPlayCred =
+        Boolean(url.searchParams.get('gcp_t'))
+        || /^\/~t\/[A-Za-z0-9_.-]{16,4096}(\/|$)/.test(path)
+        || Boolean(readCookie(req, isHttps(req) ? '__Host-gcp_t' : 'gcp_t'))
+        || Boolean((req.headers.get('x-gcp-token') || '').trim())
+        || /^\/(?:sdk\/|kits\/|vendor\/|api\/(?:v1\/)?rt\/)/.test(path)
+        || (path === '/__gcp/match' && Boolean(url.searchParams.get('t')))
+        || path === '/__gcp/health'
+        || path === '/__gcp/match/health';
+      if (hasPlayCred) return null;
+    }
+  }
+
+  // 7. Verified active `role='admin'` session cookie (`__Host-gcp_admin`) — never allowed for login/auth entry pages
   const isLoginOrAuth = path === '/login'
     || path.startsWith('/login/')
     || path === '/api/auth'

@@ -23,10 +23,24 @@ export { Bars, Code, Modal, Spinner, StatusBadge } from './ui/components';
 // that is missing from a language, so new strings get translated when they are added.
 export { LANGS } from './i18n/langs';
 export type { Lang };
+const langCookieName = (() => {
+  try {
+    return typeof location !== 'undefined' && /(?:^|\.)(?:(?:creator|admin)-)?sandbox\./i.test(location.hostname)
+      ? 'gcp_sbx_lang'
+      : 'gcp_lang';
+  } catch { return 'gcp_lang'; }
+})();
 const urlLang = (() => { try { return matchLang(new URLSearchParams(location.search).get('lang')); } catch { return null; } })();
-const cookieLang = (() => { try { const m = document.cookie.match(/(?:^|;\s*)gcp_lang=([^;]+)/); return matchLang(m ? m[1] : null); } catch { return null; } })();
 const stored = (() => { try { return matchLang(localStorage.getItem('gcp.lang')); } catch { return null; } })();
-let lang: Lang = urlLang || cookieLang || stored || detectLang(navigator.languages?.length ? navigator.languages : [navigator.language]);
+const cookieLang = (() => {
+  try {
+    const re = new RegExp(`(?:^|;\\s*)${langCookieName}=([^;]+)`, 'g');
+    let m: RegExpExecArray | null, last: string | null = null;
+    while ((m = re.exec(document.cookie)) !== null) last = m[1];
+    return matchLang(last);
+  } catch { return null; }
+})();
+let lang: Lang = urlLang || stored || cookieLang || detectLang(navigator.languages?.length ? navigator.languages : [navigator.language]);
 let dict: Record<string, string> = {};
 const DICTS: Record<Exclude<Lang, 'en'>, () => Promise<{ default: Record<string, string> }>> = {
   zh: () => import('./i18n/zh.json'), 'zh-TW': () => import('./i18n/zh-TW.json'), ja: () => import('./i18n/ja.json'), ko: () => import('./i18n/ko.json'), es: () => import('./i18n/es.json'),
@@ -62,7 +76,7 @@ export const getLang = () => lang;
 export const localNote = (notes: string, i18n?: Partial<Record<string, string>>) => i18n?.[lang] || (lang === 'zh-TW' ? i18n?.zh : undefined) || notes;
 const apply = (l: Lang) => {
   document.documentElement.lang = langTag(l);
-  try { document.cookie = `gcp_lang=${l}; ${sharedCookieAttr()}; max-age=31536000`; } catch { /* sandboxed */ }
+  try { document.cookie = `${langCookieName}=${l}; ${sharedCookieAttr()}; max-age=31536000`; } catch { /* sandboxed */ }
 };
 /** Loads the language once, before the first render, so nothing flashes in English. */
 export const langReady = loadDict(lang).then((d) => { dict = d; apply(lang); });
@@ -75,7 +89,7 @@ export async function setLang(l: Lang) {
 /** Calls f after each language change. */
 export const onLang = (f: () => void) => { langSubs.add(f); return () => { langSubs.delete(f); }; };
 /** The language this browser picked itself (menu, cookie or ?lang=), or null while it follows the device. */
-export const chosenLang = (): Lang | null => urlLang || cookieLang || stored;
+export const chosenLang = (): Lang | null => urlLang || stored || cookieLang;
 export const useLang = () => useSyncExternalStore((f) => { langSubs.add(f); return () => langSubs.delete(f); }, getLang);
 
 /** An amount of money in the reader's language. US dollars are HearthCade's only business currency (docs/connect-usd.md):
@@ -149,8 +163,9 @@ export class ApiError extends Error {
 }
 /** An error response's message in the reader's language: the Worker sends a key and params (src/error-catalog.js) that
  * web/src/errors.ts translates, loaded only when something fails. Its English text when the key is unknown. */
+const USD_ERROR_KEYS = new Set(['projects.paid_game_must_cost', 'sales.sale_price_must_least', 'sales.sale_must_take_least', 'settings.license_price_min', 'skills.paid_build_skill_costs']);
 export async function errorMessage(j: { error?: string; key?: string; params?: Record<string, string> }, status: number): Promise<string> {
-  if (j.key && lang !== 'en') { const m = await import('./errors').then((x) => x.errorText(j.key!, j.params), () => null); if (m) return m; }
+  if (j.key && (lang !== 'en' || USD_ERROR_KEYS.has(j.key))) { const m = await import('./errors').then((x) => x.errorText(j.key!, j.params), () => null); if (m) return m; }
   return j.error || `${t('Request failed', '请求失败')} (${status})`;
 }
 /** Opens the "Confirm it is you" dialog (src/confirm.tsx ConfirmHost) and says whether it was given. */

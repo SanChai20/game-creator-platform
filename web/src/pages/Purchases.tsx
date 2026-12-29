@@ -75,11 +75,13 @@ export function Purchases() {
   const rows = d.purchases;
   const sel = d.purchases.find((x) => x.id === selId);
 
+  const isEmpty = statusF === 'all' && !d.total && !d.purchases.length;
+
   return (
-    <div className="hc-col" style={{ gap: 'var(--section-gap)' }}>
+    <div className={isEmpty ? 'hc-col pl-purchases is-empty' : 'hc-col pl-purchases'} style={{ gap: isEmpty ? 'clamp(24px, 3vw, 40px)' : 'var(--section-gap)' }}>
       <PurchasesHero policy={policy} />
 
-      {statusF === 'all' && !d.total && !d.purchases.length ? (
+      {isEmpty ? (
         <EmptyState icon={<Icon kind="ticket" />} title={t('No purchases yet', '还没有购买记录')} action={<Button to="/" variant="ink">{t('Find a game', '去找游戏')}</Button>}>
           {t('Games and build skills you buy are listed here, with their refunds.', '你购买的游戏和构建技能会列在这里，退款也在这里办理。')}
         </EmptyState>

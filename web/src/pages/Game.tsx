@@ -131,7 +131,7 @@ function GameTabs({ liveStatus, slug, onJump }: { liveStatus: boolean; slug: str
       let cur = ids[0];
       for (const id of ids) {
         const top = tops.get(id);
-        if (top !== undefined && top <= 128) cur = id;
+        if (top !== undefined && top <= 176) cur = id;
       }
       setActiveTab(cur);
     };
@@ -143,7 +143,7 @@ function GameTabs({ liveStatus, slug, onJump }: { liveStatus: boolean; slug: str
         tops.set(id, e.boundingClientRect.top);
       }
       compute();
-    }, { rootMargin: '-128px 0px -55% 0px', threshold: 0 });
+    }, { rootMargin: '-164px 0px -45% 0px', threshold: 0 });
     for (const id of ids) {
       const el = document.getElementById(id);
       if (el) io.observe(el);
@@ -726,14 +726,14 @@ export function Game({ slug }: { slug: string }) {
         </div>
       </section>
 
+      {/* Sticky section pills (.pl-gtabs) */}
+      <GameTabs liveStatus={live} slug={slug} onJump={revealAll} />
+
       {data.is_owner && (
         <Notice actions={<Button size="sm" to={`/console/p/${g.id}`}>{t('Open in console', '在控制台打开')}</Button>}>
           {t('This is your game. Players see this page.', '这是你的游戏，玩家看到的就是这个页面。')}
         </Notice>
       )}
-
-      {/* Sticky section pills (.pl-gtabs) */}
-      <GameTabs liveStatus={live} slug={slug} onJump={revealAll} />
 
       {/* Main 2-column split (.pl-cols) */}
       <div className="pl-cols">
@@ -870,22 +870,33 @@ export function Game({ slug }: { slug: string }) {
           {!narrow && creatorCard('pl-creator-side')}
 
           {/* Purchase extras: coupon, bundle offer, gift requests and refund */}
-          {((live && (locked || data.refund || data.gift || (data.bundles?.length > 0))) || (!live && data.refund && !data.is_owner)) && (
-            <div className="hc-surface hc-pad hc-col" style={{ gap: 14 }}>
-              {live && locked && offer && (
-                <p className="hc-small"><Badge tone="good">{t('Bundle price', '合集价')}</Badge> {t('You own another game of {title}: {pct}% off.', '你已拥有「{title}」中的其他游戏：{pct}% 折扣。', { title: offer.title, pct: offer.percent_off })}</p>
-              )}
-              {live && locked && !data.is_owner && config.payments && <CouponField slug={slug} applied={coupon} onApply={setCoupon} />}
-              {live && locked && <BundleLines lines={(data.bundles || []) as BundleLine[]} />}
-              {live && canGift && <GiftRequests gift={data.gift as GameGift} locked={locked} onGive={(to) => setGiftMode({ mode: 'give', to })} />}
-              {data.refund && !data.is_owner && <RefundBox st={data.refund as RefundState} title={title} onDone={reload} compact />}
-              {live && locked && config.payments && (
-                <p className="hc-faint fs-xs">
-                  {t('Sold by {seller}.', '由 {seller} 销售。', { seller: OPERATOR.name })} <Link to="/legal/purchases" className="hc-link">{legalTitle('purchases')}</Link> · <Link to="/legal/refunds" className="hc-link">{legalTitle('refunds')}</Link>
-                </p>
-              )}
-            </div>
-          )}
+          {(() => {
+            const giftObj = data.gift as GameGift | null | undefined;
+            const showGiftRequests = !!(live && canGift && giftObj && ((giftObj.asked_by?.length ?? 0) > 0 || (locked && (giftObj.asked?.length ?? 0) > 0)));
+            const refundSt = data.refund as RefundState | null | undefined;
+            const showRefundBox = !!(refundSt && !data.is_owner && !refundSt.reasons?.includes('not_charged') && !refundSt.reasons?.includes('not_paid'));
+            const showBundleOffer = !!(live && locked && offer);
+            const showCouponField = !!(live && locked && !data.is_owner && config.payments);
+            const showBundleLines = !!(live && locked && ((data.bundles as BundleLine[] | undefined)?.length ?? 0) > 0);
+            const showSellerLegal = !!(live && locked && config.payments);
+            if (!showBundleOffer && !showCouponField && !showBundleLines && !showGiftRequests && !showRefundBox && !showSellerLegal) return null;
+            return (
+              <div className="hc-surface hc-pad hc-col" style={{ gap: 14 }}>
+                {showBundleOffer && (
+                  <p className="hc-small"><Badge tone="good">{t('Bundle price', '合集价')}</Badge> {t('You own another game of {title}: {pct}% off.', '你已拥有「{title}」中的其他游戏：{pct}% 折扣。', { title: offer.title, pct: offer.percent_off })}</p>
+                )}
+                {showCouponField && <CouponField slug={slug} applied={coupon} onApply={setCoupon} />}
+                {showBundleLines && <BundleLines lines={(data.bundles || []) as BundleLine[]} />}
+                {showGiftRequests && <GiftRequests gift={giftObj!} locked={locked} onGive={(to) => setGiftMode({ mode: 'give', to })} />}
+                {showRefundBox && <RefundBox st={refundSt!} title={title} onDone={reload} compact />}
+                {showSellerLegal && (
+                  <p className="hc-faint fs-xs">
+                    {t('Sold by {seller}.', '由 {seller} 销售。', { seller: OPERATOR.name })} <Link to="/legal/purchases" className="hc-link">{legalTitle('purchases')}</Link> · <Link to="/legal/refunds" className="hc-link">{legalTitle('refunds')}</Link>
+                  </p>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Game facts (.pl-facts) */}
           <div className="hc-surface hc-pad">

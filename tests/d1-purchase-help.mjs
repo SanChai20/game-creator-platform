@@ -304,7 +304,9 @@ test('D1 regression: creatorRefund refuses a sale with an open dispute', async (
 test('D1/D4 regression: Purchases.tsx keeps filter bar on empty filtered results and avoids broken Get help on payer gift rows', () => {
   const src = readFileSync(new URL('../web/src/pages/Purchases.tsx', import.meta.url), 'utf8');
   assert.ok(
-    /statusF\s*===\s*'all'[\s\S]{0,80}<EmptyState/.test(src) || /<EmptyState[\s\S]{0,80}statusF\s*===\s*'all'/.test(src),
+    /statusF\s*===\s*'all'[\s\S]{0,80}<EmptyState/.test(src)
+    || /<EmptyState[\s\S]{0,80}statusF\s*===\s*'all'/.test(src)
+    || /const\s+isEmpty\s*=\s*statusF\s*===\s*'all'[\s\S]{0,400}\{isEmpty\s*\?\s*\(?\s*<EmptyState/.test(src),
     'EmptyState must be gated on statusF === all so users are not trapped when a status filter returns 0 rows',
   );
   assert.ok(

@@ -175,7 +175,7 @@ app.route('/api/v1/upload', upload);
 app.route('/api/download', download);   // pull_version's curl downloads of a version or the workspace
 app.route('/api/v1/download', download);
 
-const ADMIN_ALLOWED_API = /^\/api(?:\/v1)?\/(?:admin(?:\/|$)|config$|me$|claim-admin$|media\/|account(?:\/|$)|clips\/[^/]+(?:\/(?:hidden|view))?$|levels\/[^/]+(?:\/hidden)?$|auth\/(?:login(?:\/(?:verify|code))?|passkey\/(?:options|login)|logout|sessions\/end-others)$)/;
+const ADMIN_ALLOWED_API = /^\/api(?:\/v1)?\/(?:admin(?:\/|$)|config$|me(?:\/prefs)?$|claim-admin$|media\/|account(?:\/|$)|clips\/[^/]+(?:\/(?:hidden|view))?$|levels\/[^/]+(?:\/hidden)?$|auth\/(?:login(?:\/(?:verify|code))?|passkey\/(?:options|login)|logout|sessions\/end-others)$)/;
 const apiNotFound = (c: Context<App>, path: string) =>
   path.startsWith('/api/v1/')
     ? c.json(toErrorEnvelope(new AppError(404, 'Not found', 'not_found'), { catalog: { key: 'platform.not_found_api', params: {} } }).body, 404)
@@ -364,9 +364,13 @@ input[name=code]{display:block;width:100%;height:56px;margin:8px 0 16px;padding:
 input[name=code]:focus-visible{outline:none;background:var(--surface);box-shadow:0 0 0 3px var(--focus-ring)}
 .err{color:var(--bad);font-weight:600}`;
 // The same start-up line as the web app: the visitor's chosen theme, or the system's.
-const THEME_JS = `try{var c=document.cookie.match(/(?:^|;\\s*)gcp_theme=(day|night)(?:;|$)/),t=c?c[1]:localStorage.getItem('gcp.theme');document.documentElement.dataset.theme=t==='day'||t==='night'?t:matchMedia('(prefers-color-scheme: dark)').matches?'night':'day'}catch(e){document.documentElement.dataset.theme='day'}`;
+const themeCookieName = () => (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox' ? 'gcp_sbx_theme' : 'gcp_theme');
+const themeJs = () => {
+  const ck = themeCookieName();
+  return `try{var ls=localStorage.getItem('gcp.theme'),ms=document.cookie.match(/(?:^|;\\s*)${ck}=(day|night)(?:;|$)/g),c=ms&&ms.length?ms[ms.length-1].match(/=(day|night)/):null,t=ls==='day'||ls==='night'?ls:c?c[1]:null;document.documentElement.dataset.theme=t==='day'||t==='night'?t:matchMedia('(prefers-color-scheme: dark)').matches?'night':'day'}catch(e){document.documentElement.dataset.theme='day'}`;
+};
 function page(title: string, body: string, lang: Lang = 'en'): string {
-  return `<!doctype html><html lang="${langTag(lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)}</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><script>${THEME_JS}</script>
+  return `<!doctype html><html lang="${langTag(lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)}</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><script>${themeJs()}</script>
 <style>${TOKENS_CSS}${PAGE_CSS}</style></head><body><main>${body}</main></body></html>`;
 }
 
@@ -425,7 +429,9 @@ b.addEventListener('click',function(){
   }).then(function(){location.href=back;},function(){b.disabled=false;});
 });
 })();`;
-const CONSENT_THEME_JS = `(function(){
+const consentThemeJs = () => {
+  const ck = themeCookieName();
+  return `(function(){
   var root=document.documentElement,buttons=document.querySelectorAll('[data-set-theme]');
   function sync(){buttons.forEach(function(button){button.setAttribute('aria-pressed',String(button.dataset.setTheme===root.dataset.theme));});}
   buttons.forEach(function(button){button.addEventListener('click',function(){
@@ -433,10 +439,11 @@ const CONSENT_THEME_JS = `(function(){
     try{localStorage.setItem('gcp.theme',theme);}catch(e){}
     var domain=/^(?:(?:www|creator)\\.)?hearthcade\\.com$/.test(location.hostname)?'; domain=.hearthcade.com':'';
     var secure=location.protocol==='https:'?'; secure':'';
-    document.cookie='gcp_theme='+theme+'; path=/; samesite=lax; max-age=31536000'+domain+secure;
+    document.cookie='${ck}='+theme+'; path=/; samesite=lax; max-age=31536000'+domain+secure;
   });});
   sync();
 })();`;
+};
 
 function consentPage(brand: string, site: Site, d: ConsentDescription, handle: string, user: User, days: number, lang: Lang, projects: SelectableProject[]): string {
   const T = TEXT[lang], app = esc(d.clientName);
@@ -479,7 +486,7 @@ ${d.redirectIsLoopback ? `<div class="warn"><strong>${T.loopback[0]}</strong> ${
 <form method="post" id="consent-form"><input type="hidden" name="handle" value="${esc(handle)}">
 ${scopeSection}
 <div class="row"><button name="decision" value="deny">${T.deny}</button><button class="go" id="btn-allow" name="decision" value="approve">${T.allow}</button></div></form>
-<small class="consent-foot">${T.expires(days)}</small><script>${CONSENT_THEME_JS}${CONSENT_SCOPE_JS}</script>`, lang);
+<small class="consent-foot">${T.expires(days)}</small><script>${consentThemeJs()}${CONSENT_SCOPE_JS}</script>`, lang);
 }
 
 const SEND_CONFIRM_TEXT: Record<Lang, { prompt: (e: string) => string; sendBtn: string; resendBtn: string; badCode: string }> = {
@@ -1488,9 +1495,19 @@ async function handlePlatformFetch(request: Request, env: Env, ctx: ExecutionCon
     return url.pathname === PLUGIN_UI_PATH && request.method === 'GET' ? pluginUiFrame(uiAncestors(), connectOrigins(url.searchParams.get('c'))) : new Response('Not found', { status: 404, headers: { 'x-robots-tag': 'noindex, nofollow' } });
   }
   if (gh && hostKind(env) !== 'local' && url.host.toLowerCase().endsWith('.' + gh)) {
+    const matched = matchGameRequest(env, url);
+    if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox' && matched?.script && /^\/(?:sdk\/|kits\/|vendor\/|api\/(?:v1\/)?rt\/)/.test(url.pathname)) {
+      const res = await app.fetch(request, env, ctx);
+      if (res.status !== 101 && !res.headers.has('x-robots-tag')) {
+        const headers = new Headers(res.headers);
+        headers.set('x-robots-tag', 'noindex, nofollow');
+        return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+      }
+      return res;
+    }
     const exp = (ctx as unknown as { exports?: { GameOutbound?: (o: { props: OutboundParams }) => Fetcher } }).exports;
     const lc = env.LOADER && exp?.GameOutbound ? { loader: env.LOADER, outbound: (props: OutboundParams) => exp.GameOutbound!({ props }) } : null;
-    return serveSharedGame(request, env, ctx, matchGameRequest(env, url) || { script: null }, env.PUBLIC_ORIGIN || origin, lc);
+    return serveSharedGame(request, env, ctx, matched || { script: null }, env.PUBLIC_ORIGIN || origin, lc);
   }
   if (url.pathname === PLUGIN_UI_PATH && request.method === 'GET') {
     return puiHost && hostKind(env) !== 'local' ? Response.redirect(`https://${puiHost}${PLUGIN_UI_PATH}${url.search}`, 302) : pluginUiFrame(uiAncestors(), connectOrigins(url.searchParams.get('c')));
