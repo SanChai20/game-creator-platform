@@ -4,16 +4,24 @@ import { creatorDayTheme, creatorNightTheme, workbenchDayTheme, workbenchNightTh
 
 export type ThemeName = 'day' | 'night';
 const KEY = 'gcp.theme';
+const themeCookieName = () => {
+  try {
+    return typeof location !== 'undefined' && /(?:^|\.)(?:(?:creator|admin)-)?sandbox\./i.test(location.hostname)
+      ? 'gcp_sbx_theme'
+      : 'gcp_theme';
+  } catch { return 'gcp_theme'; }
+};
 const cookieTheme = (): ThemeName | null => {
   try {
-    const m = document.cookie.match(/(?:^|;\s*)gcp_theme=([^;]+)/);
-    return m && (m[1] === 'day' || m[1] === 'night') ? m[1] : null;
+    const re = new RegExp(`(?:^|;\\s*)${themeCookieName()}=([^;]+)`, 'g');
+    let m: RegExpExecArray | null, last: string | null = null;
+    while ((m = re.exec(document.cookie)) !== null) last = m[1];
+    return last === 'day' || last === 'night' ? last : null;
   } catch { return null; }
 };
 const stored = (): ThemeName | null => {
-  const ck = cookieTheme();
-  if (ck) return ck;
-  try { const v = localStorage.getItem(KEY); return v === 'day' || v === 'night' ? v : null; } catch { return null; }
+  try { const v = localStorage.getItem(KEY); if (v === 'day' || v === 'night') return v; } catch { /* private mode */ }
+  return cookieTheme();
 };
 const defaultForOrigin = (): ThemeName => {
   return typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: dark)').matches ? 'night' : 'day';
@@ -44,7 +52,8 @@ export function applyTheme() {
 export function setTheme(t: ThemeName | null) {
   try { if (t) localStorage.setItem(KEY, t); else localStorage.removeItem(KEY); } catch { /* private mode */ }
   try {
-    document.cookie = t ? `gcp_theme=${t}; ${sharedCookieAttr()}; max-age=31536000` : `gcp_theme=; ${sharedCookieAttr()}; max-age=0`;
+    const cn = themeCookieName();
+    document.cookie = t ? `${cn}=${t}; ${sharedCookieAttr()}; max-age=31536000` : `${cn}=; ${sharedCookieAttr()}; max-age=0`;
   } catch { /* sandboxed */ }
   applyTheme();
 }
