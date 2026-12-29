@@ -7982,6 +7982,5 @@
   "Use Latin letters as on your passport or personal bank account. For CNY digital wallet payouts: in Pinyin as on your ID, surname first, for example ZHANG Xiaoming.": "Usa letras latinas tal como aparecen en tu pasaporte o cuenta bancaria personal. Para pagos con billetera digital en CNY: en pinyin tal como figura en tu documento, con el apellido primero, por ejemplo ZHANG Xiaoming.",
   "The phone number or email you sign in to your CNY digital wallet with": "El número de teléfono o correo electrónico con el que inicias sesión en tu billetera digital en CNY",
   "Your CNY digital wallet could not confirm your name. Before you enter your wallet details again, check in your wallet app that the name on your account is exactly {name}, in Pinyin with a space between your family name and given names. A payment to a name that does not match is refused and comes back.": "Tu billetera digital en CNY no pudo confirmar tu nombre. Antes de volver a introducir los datos de tu billetera, comprueba en la app que el nombre de tu cuenta sea exactamente {name}, en pinyin y con un espacio entre el apellido y el nombre. Un pago a un nombre que no coincida será rechazado y devuelto.",
-  "Interactive toys": "Juguetes interactivos",
-  "Drop toys again": "Volver a soltar los juguetes"
+  "Interactive toys": "Juguetes interactivos"
 }
