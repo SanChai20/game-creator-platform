@@ -64,7 +64,7 @@ function seed(db, games = 3000) {
 }
 
 const plan = (db, q) => db.sql.prepare('EXPLAIN QUERY PLAN ' + q).all().map((r) => r.detail);
-const scans = (db, q) => plan(db, q).filter((d) => /^SCAN (plays|saves|scores|reviews|purchases|refund_requests|stripe_refunds|creator_ledger|player_stats|users|sessions|game_daily)\b/.test(d) && !/COVERING INDEX/.test(d));
+const scans = (db, q) => plan(db, q).filter((d) => /^SCAN (plays|saves|scores|reviews|purchases|refund_requests|stripe_refunds|player_stats|users|sessions|game_daily)\b/.test(d) && !/COVERING INDEX/.test(d));
 
 test('hot and scheduled queries are read through indexes', () => {
   const db = d1(); seed(db);
@@ -79,7 +79,6 @@ test('hot and scheduled queries are read through indexes', () => {
     'account deletion, scores': "DELETE FROM scores WHERE user_id = 'u1'",
     'account deletion, reviews': "DELETE FROM reviews WHERE user_id = 'u1'",
     'account deletion, stats': "DELETE FROM player_stats WHERE user_id = 'u1'",
-    'ledger by event': "SELECT 1 FROM creator_ledger WHERE event_key = 'sale:pur_5'",
     'sign-ins cleanup': 'DELETE FROM sessions WHERE expires_at < 5',
     'license payments': "SELECT plan, expires_at FROM payments WHERE user_id = 'u1' AND kind = 'creator_fee' AND status = 'paid'",
   };

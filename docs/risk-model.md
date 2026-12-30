@@ -2,7 +2,12 @@
 
 How HearthCade finds creators who abuse payments, without touching creators who don't. The design, with the threat
 model, the sources and the decisions, is *HearthCade Creator Risk Model v1.0* (Projects/HearthCade). This page describes
-what the code does.
+what the code does on the Connect + USD plan ([connect-usd.md](connect-usd.md)).
+
+**What is different on this plan.** Creators are paid on their own selling account, so there is no money here to hold. The
+model never keeps back or delays a creator's earnings. It has one lever: it can stop **new sales** until a person has
+looked. The signals built on payout details (a shared, closed or third-party bank account, an identity seen before) are
+gone, because Stripe has those details and HearthCade does not.
 
 ## Principles
 
@@ -10,13 +15,12 @@ what the code does.
   family. Behaviour families (FRAUD, SHAPE, ABUSE, MOVE) say something bad happened on the creator's listing.
   Attribution families (LINK, ACCOUNT) say the creator is behind it. CONTENT stands apart. One family counts as one
   voice.
-- **Act on what is implicated.** A strong signal in `hold` mode holds the sales it names and nothing else. The
-  creator's other earnings keep clearing on time.
 - **A restriction needs both kinds of evidence.** L3 takes a conclusive signal, or a strong behaviour signal plus a
   strong attribution signal. A victim of someone else's fraud shows behaviour without attribution, so behaviour alone
   never restricts anyone.
-- **No blanket limits** (AGENTS.md). There is no dispute-rate hold on every new sale, no volume or velocity cap, and no
-  per-period withdrawal cap.
+- **Below that, only a person acts.** A signal makes a task for the admins and lists the sales it names. Those sales, and
+  everything else the creator sells, go on.
+- **No blanket limits** (AGENTS.md). There is no volume or velocity cap, and no dispute rate at which sales stop.
 
 ## Levels
 
@@ -24,138 +28,142 @@ what the code does.
 |---|---|---|
 | L0 Clear | nothing active | none |
 | L1 Watch | weak signals in one family (or an established creator) | none; listed for admins |
-| L2 Review | a strong signal, or weak signals in two families | strong signals in `hold` mode hold the sales they name; admins emailed; review within `risk_review_sla_hours_l2` business hours |
-| L3 Restricted | conclusive, or strong behaviour + strong attribution, or a reviewer's pause or finding | withdrawals wait as `risk_review`; the creator is told the reason category and the date; review within `risk_review_sla_hours_l3` |
-| L4 | owner only (minors, sanctions) | account suspended or all sales stopped |
+| L2 Review | a strong signal, or weak signals in two families | none for the creator; admins emailed; review within `risk_review_sla_hours_l2` business hours |
+| L3 Restricted | conclusive, or strong behaviour + strong attribution, or a reviewer's pause or finding | **new sales stop**; the creator is told the reason category and the date; review within `risk_review_sla_hours_l3` |
+| L4 | a person only (minors, sanctions) | account suspended or games hidden; nothing of theirs is sold, and no selling account can be opened |
 
-Red-line signals (content in a red-line category, payments taken off the platform) are reviewed within
-`risk_review_sla_hours_redline` and do not expire unreviewed. The risk index (weak 10, strong 35, conclusive 100 per
-family) only orders the queue.
+- At L3 the games stay online and the people who own them keep playing. Checkout answers `selling_paused`
+  (`src/earnings.ts` `sellerBlock`). The creator still reaches their selling account and their money.
+- Red-line signals (content in a red-line category, payments taken off the platform, moving money) are reviewed within
+  `risk_review_sla_hours_redline` and do not expire unreviewed.
+- The risk index (weak 10, strong 35, conclusive 100 per family) only orders the queue.
+- With `risk_model_enabled` off, levels the model worked out stop counting. A reviewer's pause and a confirmed finding still
+  do (`effectiveLevel`).
+
+## Signals
+
+`SIGNALS` in `src/risk.ts`. Every threshold is an admin setting named after its signal.
+
+| Signal | Family | Strength | Raised by |
+|---|---|---|---|
+| `fraud_cluster` | FRAUD | strong | fraud-confirmed sales from several cards and payers |
+| `repeat_cluster` | FRAUD | strong | a second cluster within 180 days |
+| `fraud_watch` | FRAUD | weak | a few fraud-confirmed sales |
+| `radar_share` | FRAUD | weak | a high share of sales rated risky by Radar, or whose buyer was testing cards |
+| `decline_storm` | SHAPE | weak | a burst of failed card payments on the listings |
+| `ghost_share` | SHAPE | strong | most game sales from brand-new accounts that never play |
+| `payer_concentration` | SHAPE | weak | one payer behind most of a week of sales |
+| `subsidy_extraction` | ABUSE | strong | platform-funded discounts used by linked or ghost buyers |
+| `refund_cycling` | ABUSE | weak | repeated refunds by linked payers, or by one payer |
+| `value_transfer` | MOVE, red line | strong | high-value sales to a few payers who never play |
+| `mutual_purchases` | MOVE, red line | weak | two creators buying each other's items |
+| `linked_strong` | LINK | strong | sales paid with a card the creator has used |
+| `linked_weak_cluster` | LINK | weak | many sales from the creator's own networks or private email domain |
+| `linked_fraud` | LINK | **conclusive** | fraud-confirmed sales paid with cards the creator has used |
+| `own_payment_fraud` | ACCOUNT | strong | a fraud report on a payment the creator made |
+| `closed_relink_soft` | ACCOUNT | strong | a card shared with a creator who was closed for fraud |
+| `sanctioned_access` | ACCOUNT, red line | strong | sign-ins from sanctioned places |
+| `content_redline_live` | CONTENT, red line | strong | a live game refused or hidden in a red-line category |
+| `content_redline_attempts` | CONTENT, red line | strong | several versions refused in red-line categories |
+| `offplatform_payment` | CONTENT, red line | strong | payments taken outside the checkout |
+
+*Fraud-confirmed* means the card's bank reported the payment, a chargeback with the reason fraudulent, or an admin's refund
+as fraud.
+
+**Modes.** Every signal has `risk_mode_<code>`: `off`, `shadow` (worked out and shown to admins, no effect) or `flag`
+(counts towards the level, and its sales are listed). All are `flag` by default except `ghost_share`, which stays in
+`shadow` until 60 days of live sales show what is normal.
 
 ## Engine
 
 - `src/risk.ts`
-  - **Pure decision:** `signalsFor`, `levelFor`, `trustTier`, `riskIndex`, `doubleWeakSales`.
-  - **Loader:** `loadFacts`.
-  - **Store:** `evaluateCreator` keeps signal episodes. A cleared episode is not raised again on the same evidence keys, and a sale a person released is not held again.
-  - **Case:** `updateCase` sets the level, the review deadline and the emails. Admins are emailed when a case reaches L2 or L3. The creator is emailed only when withdrawals are paused or when they are cleared.
-- **Queue:** events (sales, refunds, disputes, early fraud warnings, charge facts, payout account changes, withdrawals) call `enqueueRisk`. The 10-minute job drains `risk_jobs` one creator at a time under the `risk-evaluate` lease.
-- **Daily pass (`dailyRisk`):**
-  - computes the platform ghost-buyer share;
-  - queues creators who are due;
-  - emails admins about overdue cases;
-  - prunes old sign-ins;
-  - runs the **platform guard**.
-- **Platform guard:** the VAMP-shaped count ratio of early fraud warnings plus disputes to card payments, and the share of failed card payments, over 30 days and the current month. The owner is emailed at `risk_platform_ratio_warn_percent` and `risk_platform_ratio_alert_percent`. It takes no action on any creator.
-- **Payout run:** re-evaluates the creator just before funding, so a pause applies to evidence that arrived since the last queued evaluation.
-- **Modes:** every signal has `risk_mode_<code>`, one of `off`, `shadow`, `flag` or `hold`. The defaults are:
-  - weak signals `flag`;
-  - strong and conclusive signals `hold`;
-  - `ghost_share` `shadow` until 60 days of live sales show the platform baseline.
-
-  `risk_model_enabled` turns the whole model off.
+  - **Pure decision:** `signalsFor`, `levelFor`, `trustTier`, `riskIndex`.
+  - **Loader:** `loadFacts`. It reads only what webhooks and the charge reader stored, and never calls Stripe.
+  - **Store:** `evaluateCreator` keeps signal episodes. A cleared episode is not raised again on the same evidence.
+  - **Case:** `updateCase` sets the level, the review deadline and the emails. Admins are emailed when a case reaches L2 or
+    L3. The creator is emailed only when sales are paused and when they are on again.
+- **Queue:** events (sales, refunds, disputes, early fraud warnings, charge facts, content findings) call `enqueueRisk`. The
+  10-minute job drains `risk_jobs` one creator at a time under the `risk-evaluate` lease.
+- **Daily pass (`dailyRisk`):** works out the platform's ghost-buyer share, queues creators who are due, emails admins about
+  overdue cases, prunes old sign-ins, and runs the platform guard.
+- **Platform guard:** the count of early fraud warnings plus disputes against card payments, and the share of failed card
+  payments, over 30 days and the current month. The admins are emailed at `risk_platform_ratio_warn_percent` and
+  `risk_platform_ratio_alert_percent`. It takes no action on any creator.
 
 ## Sale facts
 
-Each sale records:
-- `risk_flags`;
-- the Stripe Radar `outcome.risk_level` (`radar_level`, or `review` for a manual review outcome);
-- the 3D Secure result;
-- the buyer's account age;
-- the dispute reason;
-- whether the sale was refunded as fraud.
+Each sale records `risk_flags`, Radar's risk level (`radar_level`, or `review`), the 3-D Secure result, the buyer's account
+age, the dispute reason, and whether it was refunded as fraud. The card, Radar's rating and 3-D Secure are read from the
+charge on the creator's account by a job (`charge_read_at`), which tries again until Stripe has them.
 
-Single facts are flagged by default (design D3):
-- same network;
-- same private email domain;
-- the creator's own card;
-- one buyer behind most sales.
+Card testing (many cards or many failed payments by one buyer in 24 hours) marks that buyer's sales of the day for a
+person to look at, and tells an admin. They are listed on the case until someone refunds or dismisses them.
 
-The sale is held only when two weak facts of different kinds meet on one sale. Card testing, a `highest` Radar rating and early fraud warnings still hold the sale. The checkout refuses a creator paying for their own game, for themselves or as a gift (D2).
+The checkout refuses a creator paying for their own game, for themselves or as a gift.
 
 ## Admin (Risk tab)
 
-- **Queue:** level, red lines, held amount, review deadline, appeals. It can include shadow-only cases.
-- **Case:** signals with evidence and the sales they name, the sales in detail (card and network by suffix only), the allow-list and the audit trail.
-- **Decisions.** Every decision needs a note and is written to `risk_events`:
-  - release sales;
-  - refund as fraud (Stripe `reason=fraudulent`, which also adds the card and email to Radar's block lists);
-  - clear a signal as legitimate, which writes allow-list entries and releases the model's holds;
-  - confirm a signal;
-  - pause or resume withdrawals;
-  - answer an appeal (overturning clears every active signal);
-  - confirm a red-line finding;
-  - reverse a removed game's sales (D7: type the title; the removal refund job refunds each payer).
+- **Queue:** level, red lines, sales to look at, review deadline, appeals. It can include shadow-only cases.
+- **Case:** signals with evidence and the sales they name, the sales in detail (card and network by suffix only), findings,
+  the allow-list and the audit trail.
+- **Decisions.** Every one needs a note and is written to `risk_events`:
+  - dismiss sales (looked at, nothing wrong);
+  - refund sales as fraud: Stripe `reason=fraudulent`, on the creator's account, with the commission given back. Stripe also
+    adds the card and email to that account's block lists;
+  - clear a signal as legitimate, which writes allow-list entries;
+  - confirm a signal, so that it does not expire;
+  - pause new sales, or take that pause off;
+  - answer an appeal (overturning clears every open signal and the reviewer's pause);
+  - confirm a red-line finding, or withdraw one that was wrong;
+  - reverse a removed game's sales (type the title; every buyer is refunded).
 - **Findings (design §8.6).** The reviewer chooses the finding and the consequence is fixed:
 
   | Finding | Consequence |
   |---|---|
-  | Content, first time | Game removed, its unwithdrawn earnings held |
-  | Content, concealed or second | L3 |
-  | Minors | Account suspended, L4, payout recipients, identity and cards permanently banned |
-  | Off-platform payments | Game hidden until fixed; second time L3 |
-  | Moving money | L3 and bans |
-  | Third-party payout | L3 |
+  | Content, first time | Takedown by its category (AGENTS.md "Violation categories") |
+  | Content, concealed or second | The takedown, and L3 |
+  | Minors | Game removed, account suspended, L4, cards banned |
+  | Off-platform payments | Takedown as `offplatform_money`; second time L3 |
+  | Moving money | L3, cards banned |
   | Sanctions | All games hidden, L4 |
 
-  The ban list (`risk_bans`) feeds the `closed_relink` signals.
-- **Metrics** (design §10.1): hold, signal and restriction precision; legitimate creators affected; review time and the share inside the target; overdue cases; appeals; the platform guard; unrecovered balances; red-line findings; signals in shadow.
+  There is no penalty on earnings. **A finding that turns out wrong is withdrawn** (`withdraw_finding`): it no longer sets a
+  level or counts as a first finding, and the takedown it caused is undone, prizes included.
+- After a minors or sanctions finding the admins are emailed to **close the selling account in Stripe by hand**. The code
+  never closes an account.
+- The ban list (`risk_bans`) holds cards only. A new account paying with one raises `closed_relink_soft`.
+- **Metrics** (design §10.1): signal and restriction precision; legitimate creators affected; review time and the share
+  inside the target; overdue cases; appeals; the platform guard; findings; signals in shadow.
 
 ## What creators see
 
 Copy never names a vendor and never names the check that fired.
 
-- **Sales held from day 14:** "Being checked" on each one, plus a notice with the count.
-- **At L3:** a pause notice with the reason category and the date. The categories are:
-  - "Several recent payments were reported as unauthorised";
-  - "Some recent sales appear to come from accounts connected to yours";
-  - "Your payout details match an account we closed";
-  - a general one.
+- **At L3:** a notice on the Sales page with the reason category and the date. The categories are "several recent payments
+  were reported as unauthorised", "some recent sales appear to come from accounts connected to yours", and a general one.
 - **Request for a review:** acknowledged at once and answered within `risk_review_sla_hours_appeal`. Admins are emailed.
-- **Emails:** when withdrawals are paused, when they are cleared, and when an appeal is received.
+- **Emails:** when new sales are paused, when they are on again, and when a request for a review arrives.
+- Below L3 the creator is told nothing.
 
 ## Account safety track
 
-`src/safety.ts` (design §8.4).
+`src/safety.ts` (design §8.4). It protects the way into the selling account, where the creator's money and bank details are.
 
-**Pattern.** All three of these within 72 hours:
+**Pattern.** Both of these within 72 hours, and then a request to open, change or enter the selling account:
 - a sign-in from a network and a device the account never used;
-- a sign-in change (email, two-step verification off, a passkey added or removed);
-- a new payout account or a new withdrawal.
+- a sign-in change (email, two-step verification, a passkey added or removed).
 
 **What happens:**
-- Unfunded withdrawals wait as `safety_hold`.
-- "Was this you?" goes to the current and the earlier address.
+- The request is refused (`safety_check`), and "Was this you?" goes to the current and the earlier address.
 - **Yes** (with two-step verification) ends the wait.
-- **No:**
-  - locks the payout details (`payout_locked_at`; an admin unlocks from Money);
-  - cancels unfunded withdrawals;
-  - ends other sessions;
-  - emails the admins.
-- **No answer:** the usual `payout_action_days` deadline cancels the withdrawal and returns the amount.
+- **No**, or the emergency link in the email, locks the way into the selling account (`users.selling_locked_at`), ends the
+  other sessions and emails the admins. An admin unlocks it (Admin, Money, Selling accounts).
+- Sales go on meanwhile, because buyers pay the creator's own account.
 
-The safety track never changes the risk level.
-
-## First withdrawal (D1)
-
-`risk_first_payout_auto` is off by default; turn it on once the model has run 30 days. When it is on, a first withdrawal skips the person's review only if all of these hold:
-- the creator never had a signal, shadow included;
-- the creator is at L0;
-- the creator has at least 5 different payers;
-- the payout name check passed.
-
-## Wording still to add to the legal texts
-
-Counsel should review this paragraph before it is added to the Creator Distribution Agreement and the Earnings and Payout Policy (design §9, D8):
-
-> We review sales for fraud and abuse. While we review, we may hold the earnings from the sales concerned, and, when
-> several signs point to an account, pause withdrawals. Your games stay on sale and your other earnings keep clearing.
-> We tell you the reason category and when we expect to finish, and you can ask for a review of any decision; we answer
-> within 5 business days.
+Every request for the selling account needs two-step verification as well. The safety track never changes the risk level.
 
 ## Open items
 
-- Confirm in a Stripe sandbox that `outcome.risk_level` is present on Radar Standard charges (D4). The sandbox key in
-  this environment had expired.
-- D6 done: `recipient_hash` is Wise's `details.hashedByLooseHashAlgorithm` (GET /v2/accounts/{id}), which the sandbox showed depends only on the account details, not the holder name. The top-level `hash` changes with the name and the recipient id and is not used.
-- Counsel: the evidence retention period and reporting duties (D8).
+- Counsel: the evidence retention period and reporting duties (D8), and the paragraph on paused sales in the Selling and
+  Payout Policy.
+- `ghost_share` leaves shadow mode only after 60 days of live sales.

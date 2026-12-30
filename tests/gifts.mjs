@@ -212,7 +212,7 @@ test('PR-0C: violation takedown refunds gift purchases to the payer, emails paye
     await assert.rejects(adminRefund(env, S, 'u_admin', row.id, pay), (e) => e.status === 409 && e.code === 'gift_non_refundable');
     assert.equal(pay.calls.length, 0);
 
-    await takedownGame(env, game(env), 'fraud', 'does not boot', 'admin', async () => 0);
+    await takedownGame(env, game(env), 'fraud', 'does not boot', 'admin');
     const base = devOutbox.length;
     const n = await removalRefunds(env, pay, 40, 'https://hearthcade.test');
     assert.equal(n, 1);
@@ -229,7 +229,7 @@ test('PR-0C: violation takedown refunds gift purchases to the payer, emails paye
     assert.ok(rcptMail, 'gift recipient receives removal notice');
     assert.ok(creatorMail, 'creator receives sale refunded email');
 
-    assert.match(payerMail.subject, /£10\.00/);
+    assert.match(payerMail.subject, /\$10\.00/);
     assert.match(payerMail.subject, /gift/i);
     assert.match(payerMail.subject, /Star/);
     assert.match(payerMail.text, /removed|policy/i);
@@ -259,8 +259,8 @@ test('PR-0C: violation takedown refunds gift purchases to the payer, emails paye
 
     // Suspend u_ben (payer of g1) and u_dee (recipient of g2, while payer u_cy is active)
     env.DB.sql.prepare("UPDATE users SET status = 'suspended' WHERE id IN ('u_ben', 'u_dee')").run();
-    await takedownGame(env, game(env, 'g1'), 'fraud', 'scam', 'admin', async () => 0);
-    await takedownGame(env, game(env, 'g2'), 'fraud', 'scam', 'admin', async () => 0);
+    await takedownGame(env, game(env, 'g1'), 'fraud', 'scam', 'admin');
+    await takedownGame(env, game(env, 'g2'), 'fraud', 'scam', 'admin');
 
     const n = await removalRefunds(env, pay, 40, 'https://hearthcade.test');
     assert.equal(n, 1, 'only the active payer gift is refunded');
@@ -270,7 +270,7 @@ test('PR-0C: violation takedown refunds gift purchases to the payer, emails paye
   }
 });
 
-test('PR-0C Gate 2: minor vs buyer_harm gift takedowns, deleted payer/recipient refundNoticesDue completion, endAccess revocation, and v7.5 zero takedown_fee', async () => {
+test('PR-0C Gate 2: minor vs buyer_harm gift takedowns, deleted payer/recipient refundNoticesDue completion, and endAccess revocation', async () => {
   const { adminRefund, notifyRefundDecision, refundNoticesDue, removalRefunds } = await import('../src/refunds.ts');
   const { takedownGame } = await import('../src/takedown.ts');
   const { devOutbox } = await import('../src/mail.ts');
@@ -289,7 +289,7 @@ test('PR-0C Gate 2: minor vs buyer_harm gift takedowns, deleted payer/recipient 
     const env = world(), pay = stubPay();
     Object.assign(env, { DEV_MAIL: '1', DEPLOY_DRIVER: 'local', PUBLIC_ORIGIN: 'https://hearthcade.test' });
     const gMinor = await payGift(env, 'u_ben', 'u_ana', 'cs_minor_gift');
-    await takedownGame(env, game(env, 'g1'), 'minor', 'missing cover', 'admin', async () => 0);
+    await takedownGame(env, game(env, 'g1'), 'minor', 'missing cover', 'admin');
     assert.equal(await removalRefunds(env, pay, 40, 'https://hearthcade.test'), 0, 'minor takedown does not refund gifts');
     assert.equal(env.DB.sql.prepare('SELECT status FROM purchases WHERE id = ?').get(gMinor.row.id).status, 'paid');
     await assert.rejects(adminRefund(env, S, 'u_admin', gMinor.row.id, pay), (e) => e.code === 'gift_non_refundable');
@@ -305,13 +305,12 @@ test('PR-0C Gate 2: minor vs buyer_harm gift takedowns, deleted payer/recipient 
     env.DB.sql.prepare("INSERT INTO sessions (id, user_id, created_at, expires_at) VALUES ('l_ana', 'u_ana', 1, ?)").run(Date.now() + 86400000);
     env.DB.sql.prepare("INSERT INTO plays (id, project_id, version, env, user_id, kind, started_at, last_beat_at, login_id) VALUES ('ps_ana', 'g2', 1, 'live', 'u_ana', 'player', ?, ?, 'l_ana')").run(Date.now(), Date.now());
 
-    await takedownGame(env, game(env, 'g2'), 'broken', 'broken mode', 'admin', async () => 0);
+    await takedownGame(env, game(env, 'g2'), 'broken', 'broken mode', 'admin');
     assert.equal(await removalRefunds(env, pay, 40, 'https://hearthcade.test'), 1);
     assert.deepEqual(pay.calls, ['pi_new_gift']);
     assert.equal(env.DB.sql.prepare('SELECT status FROM purchases WHERE id = ?').get(newPur.id).status, 'refunded');
     assert.equal(env.DB.sql.prepare('SELECT status FROM purchases WHERE id = ?').get(oldPur.id).status, 'paid');
     assert.equal((await bindingProblem(env.DB, { g: 'g2', e: 'live', u: 'u_ana', k: 'player', s: 'ps_ana' }, Date.now()))?.reason, 'not_owned', 'endAccessStmt revoked recipient play session');
-    assert.equal(env.DB.sql.prepare("SELECT COUNT(*) AS n FROM creator_ledger WHERE event_key LIKE 'takedown_fee:%'").get().n, 0, 'v7.5: no takedown_fee charged to creator');
   }
 
   // 2) Deleted payer (.invalid / null) with active recipient -> recipient gets notice, notice_sent reaches 7, refundNoticesDue does not loop
@@ -320,7 +319,7 @@ test('PR-0C Gate 2: minor vs buyer_harm gift takedowns, deleted payer/recipient 
     Object.assign(env, { DEV_MAIL: '1', DEPLOY_DRIVER: 'local', PUBLIC_ORIGIN: 'https://hearthcade.test' });
     const g = await payGift(env, 'u_ben', 'u_ana', 'cs_del_payer');
     env.DB.sql.prepare("UPDATE users SET email = 'deleted-u_ben@deleted.invalid', status = 'deleted' WHERE id = 'u_ben'").run();
-    await takedownGame(env, game(env, 'g1'), 'fraud', 'scam', 'admin', async () => 0);
+    await takedownGame(env, game(env, 'g1'), 'fraud', 'scam', 'admin');
     devOutbox.length = 0;
     assert.equal(await removalRefunds(env, pay, 40, 'https://hearthcade.test'), 1);
     const mails = devOutbox.splice(0);
@@ -341,7 +340,7 @@ test('PR-0C Gate 2: minor vs buyer_harm gift takedowns, deleted payer/recipient 
     env.DB.sql.prepare("UPDATE users SET email = 'deleted-u_ben@deleted.invalid', status = 'deleted' WHERE id = 'u_ben'").run();
     env.DB.sql.prepare("DELETE FROM users WHERE id = 'u_ana'").run();
     env.DB.sql.prepare("UPDATE users SET email = 'deleted-u_maker@deleted.invalid', status = 'deleted' WHERE id = 'u_maker'").run();
-    await takedownGame(env, game(env, 'g1'), 'illegal', 'bad', 'admin', async () => 0);
+    await takedownGame(env, game(env, 'g1'), 'illegal', 'bad', 'admin');
     devOutbox.length = 0;
     assert.equal(await removalRefunds(env, pay, 40, 'https://hearthcade.test'), 1);
     assert.equal(devOutbox.length, 0);

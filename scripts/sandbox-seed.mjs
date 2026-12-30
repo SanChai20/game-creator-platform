@@ -1,4 +1,4 @@
-// Seeds safe sandbox defaults and verifies Sandbox health (`npm run sandbox:seed`).
+// Seeds safe Stripe Connect + USD sandbox defaults and verifies Sandbox health (`npm run sandbox:seed`).
 // Strictly refuses any production or legacy gcp-staging URL.
 //
 // Usage:
@@ -9,11 +9,12 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertSandboxConfig, assertSandboxUrl, guardOrExit, readJsoncFile } from './sandbox-guard.mjs';
 
-// Safe sandbox defaults — every key MUST exist in src/settings.ts SETTING_DEFS (validated by tests/sandbox-config.test.mjs).
+// Safe Stripe Connect + USD sandbox defaults — every key MUST exist in src/settings.ts SETTING_DEFS
+// or src/sandbox/ai.ts SANDBOX_SETTING_DEFS (validated by tests/sandbox-config.test.mjs).
 export const SANDBOX_SEED_SETTINGS = {
-  content_ai_daily: '50',
-  dup_ai_daily: '50',
-  open_impl_ai_daily: '50',
+  content_ai_daily: '0',
+  dup_ai_daily: '0',
+  open_impl_ai_daily: '0',
   assistant_daily_messages: '40',
   player_assistant_daily_messages: '20',
   reddit_pixel_id: '"a2_sandbox_mock"',
@@ -21,15 +22,12 @@ export const SANDBOX_SEED_SETTINGS = {
   player_assistant_enabled: 'true',
   social_enabled: 'true',
   parties_enabled: 'true',
-  party_voice_enabled: 'true',
-  gbp_prices_confirmed: 'true',
-  min_paid_price_cents: '199',
+  party_voice_enabled: 'false',
+  usd_prices_confirmed: 'true',
+  min_paid_price_cents: '99',
   paid_games_enabled: 'true',
-  payouts_enabled: 'true',
-  payout_reserve_floor_set: 'true',
-  payout_reserve_floor_cents: '0',
-  new_creator_reserve_set: 'true',
-  new_creator_reserve_percent: '0',
+  sandbox_real_ai_enabled: 'false',
+  sandbox_real_ai_daily_limit: '25',
 };
 
 const isMain = process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
@@ -65,13 +63,13 @@ if (isMain) {
     process.exit(2);
   }
 
-  // 1. Seed safe Sandbox settings in gcp-sandbox-db
+  // 1. Seed safe Stripe Connect + USD Sandbox settings in gcp-sandbox-db
   if (!skipD1) {
     const nowMs = Date.now();
     const sql = Object.entries(SANDBOX_SEED_SETTINGS)
       .map(([k, v]) => `INSERT INTO settings (key, value, updated_at) VALUES ('${k}', '${v.replace(/'/g, "''")}', ${nowMs}) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;`)
       .join(' ');
-    console.log('==> Seeding safe sandbox settings on gcp-sandbox-db...');
+    console.log('==> Seeding safe Stripe Connect + USD sandbox settings on gcp-sandbox-db...');
     const r = spawnSync(
       process.execPath,
       [wranglerBin, 'd1', 'execute', 'gcp-sandbox-db', '--remote', '-c', 'wrangler.sandbox.jsonc', '--command', sql],
@@ -80,13 +78,17 @@ if (isMain) {
     if (r.status !== 0) process.exit(r.status || 1);
   }
 
-  // 2. Verify /__sandbox/health
+  const cfAccessHeaders = process.env.CF_ACCESS_CLIENT_ID && process.env.CF_ACCESS_CLIENT_SECRET
+    ? { 'CF-Access-Client-Id': process.env.CF_ACCESS_CLIENT_ID, 'CF-Access-Client-Secret': process.env.CF_ACCESS_CLIENT_SECRET }
+    : {};
+
+  // 2. Verify /__sandbox/health matches frozen Stripe Connect + USD contract
   console.log(`==> Checking ${playOrigin}/__sandbox/health...`);
   const healthRes = await fetch(`${playOrigin}/__sandbox/health`, {
-    headers: { authorization: `Bearer ${controlToken}` },
+    headers: { ...cfAccessHeaders, authorization: `Bearer ${controlToken}` },
   });
   const health = await healthRes.json().catch(() => null);
-  if (!healthRes.ok || !health || health.stage !== 'sandbox') {
+  if (!healthRes.ok || !health || health.stage !== 'sandbox' || health.currency !== 'usd' || health.payment_model !== 'stripe_connect_direct') {
     console.error(`[FAIL] /__sandbox/health returned ${healthRes.status}:`, health);
     process.exit(1);
   }
@@ -96,12 +98,12 @@ if (isMain) {
   }
   console.log('[OK] Health:', JSON.stringify(health));
 
-  // 3. Bootstrap synthetic sanctions list via /__sandbox/cron (Lane B triggers bootstrapSanctions)
-  console.log('==> Bootstrapping synthetic sandbox sanctions list via POST /__sandbox/cron...');
+  // 3. Smoke-check scheduled Lane A via /__sandbox/cron
+  console.log('==> Verifying scheduled cron execution via POST /__sandbox/cron...');
   const cronRes = await fetch(`${playOrigin}/__sandbox/cron`, {
     method: 'POST',
-    headers: { authorization: `Bearer ${controlToken}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ cron: '4,14,24,34,44,54 * * * *' }),
+    headers: { ...cfAccessHeaders, authorization: `Bearer ${controlToken}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ cron: '*/10 * * * *' }),
   });
   const cronJson = await cronRes.json().catch(() => null);
   if (!cronRes.ok) {

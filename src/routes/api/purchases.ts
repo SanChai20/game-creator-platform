@@ -139,7 +139,7 @@ api.post('/games/:slug/buy', async (c) => {
       `/g/${p.slug}`,
       {
         open: freeSkillShared(p),
-        listPence: p.price_cents,
+        listCents: p.price_cents,
         owner: p.owner_id,
         digitalGoods: true,
         closeBy: Number.isFinite(closeBy) ? closeBy : undefined,
@@ -158,11 +158,12 @@ api.post('/billing/confirm', async (c) => {
   const b = await c.req.json<{ session_id?: string }>().catch(() => ({} as any));
   await rateLimit(c.env, 'billingconfirm:' + u.id, 60, 3600);
   if (!/^cs_[A-Za-z0-9_]+$/.test(String(b.session_id || ''))) throw bad('Bad session id.');
-  const row = await c.env.DB.prepare('SELECT user_id FROM checkout_sessions WHERE id = ?').bind(b.session_id).first<{ user_id: string }>();
+  // the session is read back from the account it was opened on: the creator's for a sale, ours for a creator license
+  const row = await c.env.DB.prepare('SELECT user_id, stripe_account FROM checkout_sessions WHERE id = ?').bind(b.session_id).first<{ user_id: string; stripe_account: string | null }>();
   if (!row || row.user_id !== u.id) throw forbidden();
-  const session = await stripe(c.env, 'GET', `/checkout/sessions/${b.session_id}`);
+  const session = await stripe(c.env, 'GET', `/checkout/sessions/${b.session_id}`, undefined, { account: row.stripe_account });
   if (session.client_reference_id !== u.id) throw forbidden();
-  return c.json({ result: await applySession(c.env, session) });
+  return c.json({ result: await applySession(c.env, session, row.stripe_account) });
 });
 
 // Gifts between friends (src/gifts.ts)
@@ -201,7 +202,7 @@ api.post('/games/:slug/gift', async (c) => {
     `/g/${p.slug}?gift=1`,
     {
       open: freeSkillShared(p),
-      listPence: p.price_cents,
+      listCents: p.price_cents,
       owner: p.owner_id,
       beneficiary: to,
       digitalGoods: true,

@@ -21,12 +21,11 @@ import {
   makePkce,
   makePushSubscription,
   parseSseEvents,
+  pinStableIpFamily,
   planCleanupSteps,
   resolveSandboxConfig,
-  signDiditWebhook,
   signNoruloAssertion,
   signStripeWebhook,
-  signTaxBanditsWebhook,
   totpAtStep,
   totpNow,
   validateSandboxOrigin,
@@ -120,13 +119,17 @@ export async function runSelfTest() {
       (err) => err instanceof ProdGuardError && err.exitCode === PROD_GUARD_EXIT_CODE,
     );
     assert.throws(
-      () => assertNoLiveSecretsOrIds({ WISE_API_BASE: 'https://api.wise.com' }),
+      () => assertNoLiveSecretsOrIds({ STRIPE_SECRET_KEY: 'rk_live_12345' }),
       (err) => err instanceof ProdGuardError && err.exitCode === PROD_GUARD_EXIT_CODE,
     );
-    assert.throws(
-      () => assertNoLiveSecretsOrIds({ TAXBANDITS_ENV: 'live' }),
-      (err) => err instanceof ProdGuardError && err.exitCode === PROD_GUARD_EXIT_CODE,
-    );
+    const cfg = resolveSandboxConfig({
+      STRIPE_WEBHOOK_SECRET: 'whsec_plat',
+      STRIPE_CONNECT_WEBHOOK_SECRET: 'whsec_conn',
+      STRIPE_ACCOUNTS_WEBHOOK_SECRET: 'whsec_acct',
+    });
+    assert.equal(cfg.stripeWebhookSecret, 'whsec_plat');
+    assert.equal(cfg.stripeConnectWebhookSecret, 'whsec_conn');
+    assert.equal(cfg.stripeAccountsWebhookSecret, 'whsec_acct');
   });
 
   await check('createRunIdentity generates unique sbx_e2e_<ts>_<rand> prefixes, @sandbox-e2e.invalid emails, and valid 2..16-char display names', () => {
@@ -174,7 +177,7 @@ export async function runSelfTest() {
     assert.deepEqual(inboxStep.channels, [...INBOX_CHANNELS]);
   });
 
-  await check('all 4 suite modules and all 9 Tier-2 fault matrices are wired with complete error coverage', () => {
+  await check('all 4 suite modules and all 8 Tier-2 fault matrices are wired with complete error coverage', () => {
     assert.deepEqual(
       SUITES.map((s) => s.name),
       ['auth-sites', 'creator-game-host', 'commerce-payouts', 'third-parties'],
@@ -187,11 +190,11 @@ export async function runSelfTest() {
       ads: ['400_bad_event', '401', '429', '500', 'timeout'],
       turnstile: ['fail', 'replay', '401', '429', '500', 'timeout'],
       turn: ['empty', '401', '429', '500', 'timeout'],
-      sanctions: ['csl_503_fallback', 'truncated_csv', '429', '500', 'timeout'],
       push: ['410', '401', '429', '500', 'timeout', 'partial'],
       desktop: ['403', '404', '429', '500', 'timeout'],
       ai: ['ok_mock', '3040', '429', '500', 'timeout', 'malformed_json'],
     };
+    assert.equal(Object.keys(THIRD_PARTY_FAULT_MATRIX).length, 8);
     assert.deepEqual(Object.keys(THIRD_PARTY_FAULT_MATRIX).sort(), Object.keys(requiredMatrix).sort());
     for (const [vendor, scenarios] of Object.entries(requiredMatrix)) {
       for (const sc of scenarios) {
@@ -208,10 +211,6 @@ export async function runSelfTest() {
     assert.equal(totpAtStep('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', 1), '287082');
     assert.match(totpNow('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'), /^\d{6}$/);
     assert.match(signStripeWebhook('{}', 'whsec_test', 1700000000), /^t=1700000000,v1=[0-9a-f]{64}$/);
-    const didit = signDiditWebhook('{}', 'didit_sec', 1700000000);
-    assert.match(didit.signature, /^[0-9a-f]{64}$/);
-    const tb = signTaxBanditsWebhook('cid', 'csec', '1700000000000');
-    assert.ok(tb.signature.length > 20);
     const jwt = signNoruloAssertion({ sub: 'u1', exp: 9999999999 }, 'signing_key');
     assert.equal(jwt.split('.').length, 3);
     const sub = await makePushSubscription('https://fcm.googleapis.com/fcm/send/sbx_self_test');
@@ -244,6 +243,9 @@ export async function runSelfTest() {
  * `finally` cleanup and post-cleanup zero-residue verification.
  */
 export async function runLiveE2e(env = process.env, cliOpts = {}) {
+  if (env.SANDBOX_E2E_KEEP_AUTO_SELECT_FAMILY !== '1') {
+    pinStableIpFamily();
+  }
   const config = resolveSandboxConfig(env, { allowLocalhost: cliOpts.allowLocalhost === true });
   const run = createRunIdentity();
   const ledger = createCleanupLedger(run);

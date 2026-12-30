@@ -19,8 +19,8 @@ const member = (perms) => ({ kind: 'member', perms: normPerms(perms) });
 test('access: owner, admins, and members with a level per area (owner decisions 2026-12-13)', () => {
   // every action is listed, and the owner may do all of them
   for (const a of Object.keys(NEEDS)) assert.equal(can(OWNER_ACCESS, a), true, a);
-  // the owner's alone: admins, finance edit, the build's sharing, cross-game bundles, deleting, confirming payout changes
-  for (const a of ['grant_admin', 'grant_finance', 'open_implementation', 'bundles', 'delete_project', 'confirm_payout', 'owner_only']) {
+  // the owner's alone: admins, finance edit, the build's sharing, cross-game bundles, deleting, their selling account
+  for (const a of ['grant_admin', 'grant_finance', 'open_implementation', 'bundles', 'delete_project', 'owner_only']) {
     assert.equal(can(ADMIN_ACCESS, a), false, a);
     assert.equal(can(member({ ...FULL_PERMS }), a), false, a);
   }

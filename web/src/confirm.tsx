@@ -7,7 +7,7 @@ import { currentSite } from './site';
 
 // ---- confirming it is you ------------------------------------------------------------------------------------------
 /**
- * Sensitive changes (two-factor, passkeys, deleting the account, payout details, approving an agent,
+ * Sensitive changes (two-factor, passkeys, deleting the account, the selling account, approving an agent,
  * changing the email, an admin's money actions) need a fresh proof that the person at this sign-in is its owner: signing
  * in counts for ten minutes (four hours on the admin site), after that a passkey or a code we email; an account with a
  * second factor confirms with it (server answers mfa_required) unless its owner chose the emailed code on the account page.
@@ -113,8 +113,8 @@ function SetupTip({ hasPasskey, onClose }: { hasPasskey: boolean; onClose: () =>
 
 
 /**
- * A second factor for the actions an account takeover aims at (payments v7.5 §3.2: changing the sign-in email or the
- * payout account, authorising a withdrawal): a passkey or the authenticator app. An emailed code is not offered.
+ * A second factor for the actions an account takeover aims at (changing the sign-in email, opening the selling account
+ * where creators are paid): a passkey or the authenticator app. An emailed code is not offered.
  */
 function MfaDialog({ hasPasskey, hasTotp, checking, onClose, onConfirmed }: { hasPasskey: boolean; hasTotp: boolean | null; checking: boolean; onClose: () => void; onConfirmed: () => Promise<void> }) {
   const { user } = useApp(), [code, setCode] = useState(''), [err, setErr] = useState(''), [busy, setBusy] = useState('');

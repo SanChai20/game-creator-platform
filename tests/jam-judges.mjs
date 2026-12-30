@@ -170,7 +170,7 @@ test('Independent non-admin judge: load, score, rank, privacy, auth/MFA/conflict
 
   const aCall = (method, path, body) => h.call(method, path, { user: 'u_admin', site: 'admin', cookie: adminCookie, body });
 
-  // Create official jury jam with £250 cash prize
+  // Create official jury jam with $250 cash prize
   const created = await aCall('POST', '/admin/jams', {
     title: 'Independent Jury Jam',
     theme: 'Signal',
@@ -193,9 +193,9 @@ test('Independent non-admin judge: load, score, rank, privacy, auth/MFA/conflict
     recipient_role: 'creator',
     rank_from: 1,
     rank_to: 1,
-    kind: 'cash_gbp',
+    kind: 'cash',
     label_i18n: { en: 'Grand Cash Prize' },
-    amount_pence: 25000,
+    amount_cents: 25000,
   })).status, 200);
 
   // Assign 1 internal admin judge + 2 independent non-admin judges + 1 independent judge without MFA

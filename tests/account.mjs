@@ -58,20 +58,21 @@ test('deleting an account removes the person and keeps purchases and ratings con
   e.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, created_at) VALUES ('u3', 'a@x.io', 'Ann', 'h', 0)").run();
 });
 
-test('an account with games, earnings still owed or an admin role cannot be deleted yet', async () => {
+test('an account with games or an admin role cannot be deleted; a selling account alone does not stop it', async () => {
   const e = env();
   assert.match(await deleteBlocker(e, { id: 'u2', role: 'user' }), /2 games on the platform/);
   assert.match(await deleteBlocker(e, { id: 'u1', role: 'admin' }), /admin/);
   assert.equal(await deleteBlocker(e, { id: 'u1', role: 'user' }), null);
-  e.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u1', 'sale', 850, 'pur_x', '', 0, 0, 'gbp', 'sale:pur_x')").run();
-  assert.match(await deleteBlocker(e, { id: 'u1', role: 'user' }), /final settlement/);
+  // the money of past sales is in the creator's own selling account, not with us
+  e.DB.sql.exec("UPDATE users SET stripe_account = 'acct_a', stripe_country = 'GB', stripe_charges_enabled = 1 WHERE id = 'u1'");
+  assert.equal(await deleteBlocker(e, { id: 'u1', role: 'user' }), null);
 });
 
-test('PR-1B: deleteBlocker fails closed on DB error and blocks disputes, pending refunds, open settlements, and 30d payouts', async () => {
+test('PR-1B: deleteBlocker fails closed on DB error and blocks disputes and pending refunds', async () => {
   const e = env();
   const realPrepare = e.DB.prepare;
   e.DB.prepare = (q) => {
-    if (q.includes('creator_ledger')) return { bind: () => ({ first: async () => { throw new Error('db down'); } }) };
+    if (q.includes('refund_requests')) return { bind: () => ({ first: async () => { throw new Error('db down'); } }) };
     return realPrepare(q);
   };
   await assert.rejects(deleteBlocker(e, { id: 'u1', role: 'user' }), /db down/);
@@ -86,15 +87,7 @@ test('PR-1B: deleteBlocker fails closed on DB error and blocks disputes, pending
   e.DB.sql.prepare("INSERT INTO refund_requests (id, purchase_id, user_id, project_id, owner_id, price_cents, status, played_seconds, bought_at, created_at) VALUES ('rr1', 'p1', 'u1', 'gamea1', 'u2', 500, 'pending', 0, 0, ?)").run(T);
   assert.match(await deleteBlocker(e, { id: 'u1', role: 'user' }), /refund/);
   e.DB.sql.prepare("DELETE FROM refund_requests WHERE id = 'rr1'").run();
-
-  // open final settlement
-  e.DB.sql.prepare("INSERT INTO final_settlements (id, user_id, status, reason, recipient_id, email, created_by, created_at) VALUES ('fs1', 'u1', 'open', 'closed', 'rec1', 'a@x.io', 'admin', ?)").run(T);
-  assert.match(await deleteBlocker(e, { id: 'u1', role: 'user' }), /final settlement/);
-  e.DB.sql.prepare("DELETE FROM final_settlements WHERE id = 'fs1'").run();
-
-  // paid payout within 30 days
-  e.DB.sql.prepare("INSERT INTO payouts (id, user_id, amount_pence, net_pence, status, recipient_id, target_currency, requested_at, delivered_at, updated_at) VALUES ('po1', 'u1', 1000, 1000, 'delivered', 'rec1', 'GBP', ?, ?, ?)").run(T - 5 * 86400000, T - 5 * 86400000, T - 5 * 86400000);
-  assert.match(await deleteBlocker(e, { id: 'u1', role: 'user' }), /30 days/);
+  assert.equal(await deleteBlocker(e, { id: 'u1', role: 'user' }), null);
 });
 
 test('PR-1B: deleteAccount purges PlayClock, cleans safety/blocks/trials/reports, and writes deleted_abuse_hashes', async () => {

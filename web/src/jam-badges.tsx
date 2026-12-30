@@ -33,7 +33,7 @@ export interface JamPrize {
   kind: string;
   label: string;
   label_i18n?: Record<string, string>;
-  amount_pence: number;
+  amount_cents: number;
   config?: Record<string, unknown>;
 }
 
@@ -100,7 +100,7 @@ export const PRIZE_KINDS = [
   'commission_promo',
   'subsidy_pool',
   'game_key',
-  'cash_gbp',
+  'cash',
 ] as const;
 
 export function localizedLabel(fallback: string, i18n?: Record<string, string> | null): string {
@@ -120,7 +120,7 @@ export function prizeKindLabel(kind: string): string {
     commission_promo: t('Promotional commission rate', '限时优惠抽成'),
     subsidy_pool: t('Platform-funded sales subsidy', '平台出资销售补贴'),
     game_key: t('Official game key', '官方游戏兑换码'),
-    cash_gbp: t('Official cash prize (GBP)', '官方现金奖金（GBP）'),
+    cash: t('Official cash prize (US dollars)', '官方现金奖金（美元）'),
   } as Record<string, string>)[kind] || kind;
 }
 

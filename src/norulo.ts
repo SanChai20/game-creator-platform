@@ -7,7 +7,8 @@
 //  - POST /oauth/norulo (Norulo's servers, RFC 8693 token exchange): when a session needs the hearthcade MCP server,
 //    Norulo sends an HS256 assertion naming the creator (sub = the external user id given at session open). The answer
 //    is a short-lived access token for /mcp issued through the ordinary authorization-code path, so it is listed,
-//    expires and is revocable like every other grant. Each creator keeps one such grant: a new one revokes the last.
+//    expires and is revocable like every other grant. Each creator keeps up to KEEP_GRANTS recent grants (for multiple
+//    tabs) and older ones are revoked.
 //
 // A bench opened on HearthCade lives on Norulo's side, so signing out here does not close it. Two things make that harmless
 // (review 2026-12-22, finding 9): workbench_logins remembers which sign-ins opened a bench, and no token is given while
@@ -15,7 +16,7 @@
 // when sign-ins are ended for safety (stopWorkbench), so every bench opened before that stays without a token.
 import { Hono, type Context } from 'hono';
 import { AppError, type Env } from './env';
-import { loginIdOf, rateLimit, requireUser, userById, type AppVariables, type Ctx } from './auth';
+import { claimMark, loginIdOf, rateLimit, requireUser, userById, type AppVariables, type Ctx } from './auth';
 import { requireConfirmed } from './mfa';
 import { b64u, now, sha256, token } from './util';
 import { getSettings } from './settings';
@@ -34,6 +35,8 @@ const ACCESS_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:access_token';
 const CLIENT_NAME = WORKBENCH_CLIENT;
 const GRANT_KEY = (uid: string) => `norulo-grants:${uid}`;
 const KEEP_GRANTS = 3;
+const MAX_ASSERTION_TTL_S = 3600;
+const SESSION_TIMEOUT_MS = 15_000;
 const noStore = { 'cache-control': 'no-store' };
 
 // ----- who opened a bench, and stopping them -------------------------------------------------------------------------
@@ -47,9 +50,15 @@ function fromExternalId(sub: string): { uid: string; gen: number } {
 /** Whether a bench opened under this count may still act: the count is the current one, and a sign-in that opened a bench
  *  is still signed in. */
 async function benchStands(env: Pick<Env, 'DB'>, userId: string, gen: number): Promise<boolean> {
-  return !!(await env.DB.prepare(`SELECT 1 FROM users u WHERE u.id = ?1 AND u.workbench_gen = ?2 AND EXISTS (
+  const hasSessionLogin = !!(await env.DB.prepare(`SELECT 1 FROM users u WHERE u.id = ?1 AND u.workbench_gen = ?2 AND EXISTS (
       SELECT 1 FROM workbench_logins w JOIN sessions s ON s.id = w.login_id AND s.user_id = w.user_id AND s.expires_at > ?3 WHERE w.user_id = u.id)`)
     .bind(userId, gen, now()).first());
+  if (hasSessionLogin) return true;
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    const { hasSandboxAccessWorkbenchLogin } = await import('./sandbox/norulo');
+    return hasSandboxAccessWorkbenchLogin(env, userId, gen, now());
+  }
+  return false;
 }
 
 /**
@@ -63,13 +72,32 @@ export async function stopWorkbench(env: Env, userId: string, keep: string | nul
     env.DB.prepare('UPDATE users SET workbench_gen = workbench_gen + 1 WHERE id = ?1 AND EXISTS (SELECT 1 FROM workbench_logins WHERE user_id = ?1 AND login_id IS NOT ?2)').bind(userId, keep),
     env.DB.prepare('DELETE FROM workbench_logins WHERE user_id = ?1 AND login_id IS NOT ?2').bind(userId, keep),
   ]);
-  if (r.meta.changes || !keep) await revokeWorkbenchGrants(env, userId).catch(() => false);
+  let ssoCleared = false;
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    const { clearSandboxAccessWorkbenchLogin } = await import('./sandbox/norulo');
+    ssoCleared = await clearSandboxAccessWorkbenchLogin(env, userId);
+    if (ssoCleared && !r.meta.changes) {
+      await env.DB.prepare('UPDATE users SET workbench_gen = workbench_gen + 1 WHERE id = ?1').bind(userId).run();
+    }
+  }
+  if (r.meta.changes || ssoCleared || !keep) await revokeWorkbenchGrants(env, userId).catch(() => false);
 }
 
 /** One browser signed out: when no other sign-in has the bench open, its access ends now instead of within the hour. */
 export async function endWorkbenchIfUnused(env: Env, userId: string): Promise<void> {
   const open = await env.DB.prepare('SELECT 1 FROM workbench_logins w JOIN sessions s ON s.id = w.login_id AND s.expires_at > ?2 WHERE w.user_id = ?1 LIMIT 1').bind(userId, now()).first();
-  if (!open) await revokeWorkbenchGrants(env, userId).catch(() => false);
+  if (!open) {
+    if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+      const { clearSandboxAccessWorkbenchLogin } = await import('./sandbox/norulo');
+      await clearSandboxAccessWorkbenchLogin(env, userId);
+    }
+    await revokeWorkbenchGrants(env, userId).catch(() => false);
+  }
+}
+
+function safeLanguageHint(raw: unknown): string | undefined {
+  const s = String(raw || '').trim();
+  return /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,2}$/.test(s) ? s : undefined;
 }
 
 // ----- the console: open a session ------------------------------------------------------------------------------------
@@ -78,9 +106,11 @@ export const noruloApi = new Hono<App>();
 noruloApi.post('/session', async (c) => {
   const u = requireUser(c as never);
   if ((u.status as string) !== 'active') throw new AppError(403, 'This account is not active.', 'forbidden');
-  const key = c.env.NORULO_API_KEY;
+  const key = String(c.env.NORULO_API_KEY || '').trim();
   if (!key) throw new AppError(503, 'The workbench is not set up yet. Try again later.', 'unavailable');
   await rateLimit(c.env, 'norulo-session:' + u.id, 30, 600);
+  const body = await c.req.json<{ language?: unknown }>().catch(() => ({} as { language?: unknown }));
+  const langHint = safeLanguageHint(body?.language);
   // The bench acts on every game of the account, so a sign-in's first opening asks for the confirmation that connecting
   // any other agent asks for.
   const sites = c.get('sites');
@@ -89,34 +119,75 @@ noruloApi.post('/session', async (c) => {
   // recorded only while the sign-in stands, before the count is read: a stop landing in between leaves this bench on the old count
   const noted = await c.env.DB.prepare('INSERT INTO workbench_logins (login_id, user_id, opened_at) SELECT id, user_id, ?3 FROM sessions WHERE id = ?1 AND user_id = ?2 ON CONFLICT(login_id) DO UPDATE SET opened_at = excluded.opened_at')
     .bind(login, u.id, now()).run();
-  if (!noted.meta.changes) throw new AppError(401, 'Sign in first.', 'unauthenticated');
+  if (!noted.meta.changes) {
+    const sbxSso = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
+      ? await (await import('./sandbox/access')).isSandboxAccessSso(c.env, c.req.raw, u, c.get('site'))
+      : false;
+    if (!sbxSso) throw new AppError(401, 'Sign in first.', 'unauthenticated');
+    if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+      await (await import('./sandbox/norulo')).recordSandboxAccessWorkbenchLogin(c.env, u.id, now());
+    }
+  }
   const gen = (await c.env.DB.prepare('SELECT workbench_gen AS n FROM users WHERE id = ?').bind(u.id).first<{ n: number }>())?.n || 0;
-  const reqBody = { external_user: { id: externalId(u.id, gen), name: u.name }, return_url: `${c.get('sites').creator}/console` };
+  const hostContext: Record<string, unknown> = { site: 'hearthcade-creator', page: 'workbench', ...(langHint ? { language: langHint } : {}) };
+  const reqBody = { external_user: { id: externalId(u.id, gen), name: u.name }, host_context: hostContext, return_url: `${c.get('sites').creator}/console` };
   let r: Response;
   let sbxBenchKey = '';
   let sbxSdkUrl = '';
+  let sbxMode: 'mock' | 'real-sandbox' = 'mock';
   if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    const sbxFaults = await import('./sandbox/faults');
     const sbxMocks = await import('./sandbox/mocks');
-    sbxBenchKey = sbxMocks.SANDBOX_NORULO_BENCH_KEY;
-    sbxSdkUrl = sbxMocks.SANDBOX_NORULO_SDK_URL;
-    try {
-      r = await sbxMocks.mockSandboxNoruloSession(c.env, reqBody);
-    } catch (e) {
-      console.warn('norulo session sandbox fault', String((e as Error)?.message || e).slice(0, 200));
-      throw new AppError(502, 'The workbench could not be opened. Try again in a minute.', 'upstream');
+    const sbxNorulo = await import('./sandbox/norulo');
+    const hasFault = await sbxFaults.hasActiveSandboxFault(c.env, 'norulo');
+    const realCfg = hasFault ? null : await sbxNorulo.readSandboxRealNoruloConfig(c.env);
+    if (!hasFault && realCfg?.enabled) {
+      if (!sbxNorulo.isValidSandboxNoruloApiBase(realCfg.apiBase) || !sbxNorulo.isValidNoruloPublishableKey(realCfg.benchKey)) {
+        console.warn('norulo real-sandbox misconfigured', realCfg.apiBase, Boolean(realCfg.benchKey));
+        throw new AppError(503, 'The workbench is not set up yet. Try again later.', 'unavailable');
+      }
+      sbxBenchKey = realCfg.benchKey;
+      sbxSdkUrl = sbxNorulo.SANDBOX_NORULO_SDK_PROXY_URL;
+      sbxMode = 'real-sandbox';
+      try {
+        r = await fetch(`${realCfg.apiBase}/v1/bench/sessions`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+          body: JSON.stringify(reqBody),
+          signal: AbortSignal.timeout(SESSION_TIMEOUT_MS),
+        });
+      } catch (e) {
+        console.warn('norulo real-sandbox session fetch error', String((e as Error)?.message || e).slice(0, 200));
+        throw new AppError(502, 'The workbench could not be opened. Try again in a minute.', 'upstream');
+      }
+    } else {
+      sbxBenchKey = sbxMocks.SANDBOX_NORULO_BENCH_KEY;
+      sbxSdkUrl = sbxMocks.SANDBOX_NORULO_SDK_URL;
+      try {
+        r = await sbxMocks.mockSandboxNoruloSession(c.env, reqBody);
+      } catch (e) {
+        console.warn('norulo session sandbox fault', String((e as Error)?.message || e).slice(0, 200));
+        throw new AppError(502, 'The workbench could not be opened. Try again in a minute.', 'upstream');
+      }
     }
   } else {
-    r = await fetch(`${NORULO_API}/v1/bench/sessions`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-      body: JSON.stringify(reqBody),
-    });
+    try {
+      r = await fetch(`${NORULO_API}/v1/bench/sessions`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+        body: JSON.stringify(reqBody),
+        signal: AbortSignal.timeout(SESSION_TIMEOUT_MS),
+      });
+    } catch (e) {
+      console.warn('norulo session fetch error', String((e as Error)?.message || e).slice(0, 200));
+      throw new AppError(502, 'The workbench could not be opened. Try again in a minute.', 'upstream');
+    }
   }
   if (!r.ok) {
     console.warn('norulo session', r.status, (await r.text().catch(() => '')).slice(0, 300));
     throw new AppError(502, 'The workbench could not be opened. Try again in a minute.', 'upstream');
   }
-  const j = await r.json<{ client_secret?: string; url?: string }>();
+  const j = await r.json<{ client_secret?: string; url?: string }>().catch(() => ({} as { client_secret?: string; url?: string }));
   if (!j.client_secret) throw new AppError(502, 'The workbench could not be opened. Try again in a minute.', 'upstream');
   if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
     return c.json({
@@ -125,6 +196,7 @@ noruloApi.post('/session', async (c) => {
       bench_key: sbxBenchKey,
       sdk: sbxSdkUrl,
       sdk_url: sbxSdkUrl,
+      mode: sbxMode,
     }, 200, noStore);
   }
   return c.json({ client_secret: j.client_secret, publishable_key: NORULO_BENCH_KEY, sdk: NORULO_SDK }, 200, noStore);
@@ -155,7 +227,7 @@ export function noruloToken(exchange: TokenExchange) {
   const r = new Hono<App>();
   r.post('/', async (c: Context<App>) => {
     const env = c.env, origin = c.get('origin');
-    const signingKey = env.NORULO_TOKEN_SIGNING_KEY;
+    const signingKey = String(env.NORULO_TOKEN_SIGNING_KEY || '').trim();
     if (!signingKey) return oauthError('server_error', 'Token exchange is not set up.', 503);
     const form = new URLSearchParams(await c.req.text().catch(() => ''));
     // every refusal is logged with its reason (never the token), so a failing exchange can be traced in the Worker's logs
@@ -169,14 +241,37 @@ export function noruloToken(exchange: TokenExchange) {
     const claims = await verifyAssertion(form.get('subject_token') || '', signingKey);
     const t = Math.floor(now() / 1000);
     if (!claims) return refuse('invalid_grant', 'The subject token is not valid.', 'signature');
-    const bad = claims.iss !== NORULO_API ? 'iss' : claims.aud !== `${origin}/oauth/norulo` ? 'aud' : typeof claims.exp !== 'number' ? 'exp_missing'
-      : claims.exp < t ? 'expired' : typeof claims.sub !== 'string' ? 'sub' : typeof claims.jti !== 'string' || !claims.jti ? 'jti' : null;
-    if (bad) return refuse('invalid_grant', 'The subject token is not valid.', bad, { iss: claims.iss, aud: claims.aud, exp_in: typeof claims.exp === 'number' ? claims.exp - t : null });
-    const sub = claims.sub as string, jti = claims.jti as string, exp = claims.exp as number;
-    // each assertion is used once
+    let allowedIssuers = [NORULO_API];
+    if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+      const sbxNorulo = await import('./sandbox/norulo');
+      const realCfg = await sbxNorulo.readSandboxRealNoruloConfig(env);
+      const sbxApi = sbxNorulo.isValidSandboxNoruloApiBase(realCfg.apiBase) ? realCfg.apiBase : sbxNorulo.DEFAULT_SANDBOX_NORULO_API_BASE;
+      allowedIssuers = [sbxApi, NORULO_API];
+    }
+    const issOk = typeof claims.iss === 'string' && allowedIssuers.includes(claims.iss);
+    const exp = claims.exp;
+    const nbf = claims.nbf;
+    const bad = !issOk ? 'iss'
+      : claims.aud !== `${origin}/oauth/norulo` ? 'aud'
+      : typeof exp !== 'number' || !Number.isFinite(exp) ? 'exp_missing'
+      : exp <= t ? 'expired'
+      : exp - t > MAX_ASSERTION_TTL_S ? 'exp_too_far'
+      : nbf !== undefined && (typeof nbf !== 'number' || !Number.isFinite(nbf) || nbf > t + 60) ? 'nbf'
+      : typeof claims.sub !== 'string' || !claims.sub ? 'sub'
+      : typeof claims.jti !== 'string' || !claims.jti ? 'jti'
+      : null;
+    if (bad) return refuse('invalid_grant', 'The subject token is not valid.', bad, { iss: claims.iss, aud: claims.aud, exp_in: typeof exp === 'number' && Number.isFinite(exp) ? exp - t : null });
+    const sub = claims.sub as string, jti = claims.jti as string, validExp = exp as number;
+    // each assertion is used once (atomic D1 claim; fails closed 503 on storage error)
     const seen = `norulo-jti:${await sha256(jti)}`;
-    if (await env.OAUTH_KV.get(seen)) return refuse('invalid_grant', 'The subject token was already used.', 'jti_reused', { sub });
-    await env.OAUTH_KV.put(seen, '1', { expirationTtl: Math.max(60, exp - t + 60) });
+    const jtiTtlS = Math.max(60, Math.min(MAX_ASSERTION_TTL_S + 60, validExp - t + 60));
+    let claimed: boolean;
+    try {
+      claimed = await claimMark(env, seen, jtiTtlS);
+    } catch {
+      return refuse('server_error', 'Could not verify token replay state.', 'jti_store_error', { sub }, 503);
+    }
+    if (!claimed) return refuse('invalid_grant', 'The subject token was already used.', 'jti_reused', { sub });
     const { uid, gen } = fromExternalId(sub), user = await userById(env, uid);
     if (!user || user.status !== 'active') return refuse('invalid_grant', 'This account is not active.', user ? 'inactive' : 'unknown_user', { sub });
     const stopped = () => refuse('invalid_grant', 'This workbench was signed out. Open it again on HearthCade.', 'signed_out', { sub });
@@ -205,11 +300,17 @@ export function noruloToken(exchange: TokenExchange) {
       try { kept = JSON.parse((await env.OAUTH_KV.get(GRANT_KEY(user.id))) || '[]'); } catch { kept = []; }
       kept = [grantId, ...kept.filter((g) => typeof g === 'string' && g !== grantId)];
       await env.OAUTH_KV.put(GRANT_KEY(user.id), JSON.stringify(kept.slice(0, KEEP_GRANTS)));
-      for (const old of kept.slice(KEEP_GRANTS)) await env.OAUTH_PROVIDER.revokeGrant(old, user.id).catch(() => {});
+      for (const old of kept.slice(KEEP_GRANTS)) {
+        await env.OAUTH_PROVIDER.revokeGrant(old, user.id).catch(() => {});
+        await dropGrantLinks(env, old, user.id).catch(() => {});
+      }
     }
     // stopped while the token was being made: the stop may have read the list before this grant was on it
     if (!(await benchStands(env, user.id, gen))) {
-      if (grantId) await env.OAUTH_PROVIDER.revokeGrant(grantId, user.id).catch(() => {});
+      if (grantId) {
+        await env.OAUTH_PROVIDER.revokeGrant(grantId, user.id).catch(() => {});
+        await dropGrantLinks(env, grantId, user.id).catch(() => {});
+      }
       return stopped();
     }
     const s = await getSettings(env);

@@ -4,9 +4,10 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { register } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { join } from 'node:path';
 
 export const REPO = fileURLToPath(new URL('..', import.meta.url)).replace(/[\\/]+$/, '');
-const repoUrl = (p) => pathToFileURL(`${REPO}/${p}`).href;
+const repoUrl = (p) => pathToFileURL(join(REPO, p)).href;
 
 const shim = 'data:text/javascript,' + encodeURIComponent('export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } } export class WorkerEntrypoint {}');
 register('data:text/javascript,' + encodeURIComponent(`import { readFile } from 'node:fs/promises';

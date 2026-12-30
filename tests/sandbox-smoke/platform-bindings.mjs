@@ -25,6 +25,10 @@ export const PLATFORM_BINDINGS_CONTRACT = Object.freeze({
   ],
   wellKnownAuthServerPath: '/.well-known/oauth-authorization-server',
   dcrPath: '/oauth/register',
+  expectedCurrency: 'usd',
+  expectedPaymentModel: 'stripe_connect_direct',
+  stripeWebhookEndpoints: Object.freeze(['platform', 'connect', 'accounts']),
+  removedTierKeys: Object.freeze(['wise', 'didit', 'taxbandits']),
   cronLanes: CRON_LANES,
 });
 
@@ -40,7 +44,7 @@ export async function runPlatformBindings({ config, http, control, quiet = false
     assertRobotsNoindex(res, 'unauthenticated /__sandbox/health');
   });
 
-  await r.check('/__sandbox/health verifies sandbox stage, platform+assistant workers, zero email/CF-API, Tier-1 sandbox modes', async () => {
+  await r.check('/__sandbox/health verifies sandbox stage, Connect+USD model, platform+assistant workers, zero email/CF-API & Stripe-only tiers', async () => {
     if (!control.hasToken) {
       if (config.strict) assert.fail('SANDBOX_CONTROL_TOKEN is required in --strict mode');
       return { skip: true, reason: 'SANDBOX_CONTROL_TOKEN not set' };
@@ -51,21 +55,49 @@ export async function runPlatformBindings({ config, http, control, quiet = false
     const h = res.json;
     assert.ok(h && typeof h === 'object', '/__sandbox/health must return JSON');
     assert.equal(h.stage, 'sandbox', `expected stage === "sandbox", got ${JSON.stringify(h.stage)}`);
+    assert.equal(h.currency, 'usd', `expected currency === "usd", got ${JSON.stringify(h.currency)}`);
+    assert.equal(
+      h.payment_model,
+      'stripe_connect_direct',
+      `expected payment_model === "stripe_connect_direct", got ${JSON.stringify(h.payment_model)}`,
+    );
     assert.equal(h.workers?.platform, true, `expected workers.platform === true, got ${JSON.stringify(h.workers)}`);
     assert.equal(h.workers?.assistant, true, `expected workers.assistant === true, got ${JSON.stringify(h.workers)}`);
     assert.equal(h.send_email_bound, false, 'HARD SAFETY LINE: send_email_bound must be false in Sandbox');
+    assert.equal(h.ai_bound, true, 'sandbox must bind Workers AI behind dedicated hearthcade-sandbox AI Gateway');
+    assert.equal(h.ai_gateway_id, 'hearthcade-sandbox', `expected ai_gateway_id === "hearthcade-sandbox", got ${JSON.stringify(h.ai_gateway_id)}`);
+    assert.equal(h.sandbox_real_ai_enabled, false, 'HARD COST-CONTROL LINE: sandbox_real_ai_enabled must default to false ($0.00 mock)');
+    assert.equal(typeof h.sandbox_real_ai_daily_limit, 'number', `expected numeric sandbox_real_ai_daily_limit, got ${JSON.stringify(h.sandbox_real_ai_daily_limit)}`);
+    assert.equal(typeof h.sandbox_real_ai_used_today, 'number', `expected numeric sandbox_real_ai_used_today, got ${JSON.stringify(h.sandbox_real_ai_used_today)}`);
+    assert.equal(h.browser_bound, false, 'HARD ZERO-BILLING LINE: browser_bound must be false in Sandbox');
     assert.equal(h.cf_api_token_set, false, 'HARD SAFETY LINE: cf_api_token_set must be false in Sandbox');
     assert.ok(h.tiers && typeof h.tiers === 'object', 'tiers summary missing from /__sandbox/health');
+    assert.notEqual(h.tiers.stripe, 'live', 'HARD SAFETY LINE: Stripe tier must NEVER be "live" in Sandbox');
     assert.equal(h.tiers.stripe, 'test', `Stripe tier must be "test", got ${JSON.stringify(h.tiers.stripe)}`);
-    for (const vendor of ['wise', 'didit', 'taxbandits']) {
-      const mode = h.tiers[vendor];
-      assert.notEqual(mode, 'live', `HARD SAFETY LINE: Tier-1 vendor "${vendor}" must NEVER be "live" in Sandbox`);
-      assert.ok(
-        mode === 'sandbox' || mode === 'test',
-        `Tier-1 vendor "${vendor}" expected "sandbox"/"test", got ${JSON.stringify(mode)}`,
+    assert.ok(
+      h.tiers.stripe_webhooks && typeof h.tiers.stripe_webhooks === 'object',
+      `tiers.stripe_webhooks object missing from /__sandbox/health: ${JSON.stringify(h.tiers)}`,
+    );
+    for (const ep of PLATFORM_BINDINGS_CONTRACT.stripeWebhookEndpoints) {
+      assert.equal(
+        typeof h.tiers.stripe_webhooks[ep],
+        'boolean',
+        `tiers.stripe_webhooks.${ep} expected boolean, got ${JSON.stringify(h.tiers.stripe_webhooks[ep])}`,
       );
     }
-    return `stage=${h.stage} platform=${h.workers.platform} assistant=${h.workers.assistant}`;
+    for (const removed of PLATFORM_BINDINGS_CONTRACT.removedTierKeys) {
+      assert.equal(
+        h.tiers[removed],
+        undefined,
+        `HARD CONNECT LINE: removed legacy tier "${removed}" must NOT be present in /__sandbox/health tiers`,
+      );
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(h.tiers, removed),
+        false,
+        `HARD CONNECT LINE: removed legacy tier key "${removed}" must NOT exist on /__sandbox/health tiers`,
+      );
+    }
+    return `stage=${h.stage} currency=${h.currency} model=${h.payment_model} stripe=${h.tiers.stripe}`;
   });
 
   // 2. Assistant security middleware (read-only & player-scope enforcement)
@@ -208,15 +240,16 @@ export async function runPlatformBindings({ config, http, control, quiet = false
 
   // 7. Migrated /t/env checks (401 without/wrong key; 200 with PAYTEST_KEY)
   await r.check('migrated /t/env rejects missing and wrong x-paytest-key with 401', async () => {
-    const noKey = await http.get(`${playOrigin}${PLATFORM_BINDINGS_CONTRACT.paytestEnvPath}`);
+    const noKey = await http.get(`${playOrigin}${PLATFORM_BINDINGS_CONTRACT.paytestEnvPath}`, { unauthenticated: true });
     assert.equal(noKey.status, 401, `/t/env without key expected 401, got ${noKey.status}`);
     const badKey = await http.get(`${playOrigin}${PLATFORM_BINDINGS_CONTRACT.paytestEnvPath}`, {
+      unauthenticated: true,
       headers: { 'x-paytest-key': 'invalid-smoke-paytest-key-000000' },
     });
     assert.equal(badKey.status, 401, `/t/env with wrong key expected 401, got ${badKey.status}`);
   });
 
-  await r.check('migrated /t/env authenticated reports sandbox_only=true & non-live Stripe/Wise', async () => {
+  await r.check('migrated /t/env authenticated reports sandbox_only=true, USD currency & Stripe test mode', async () => {
     if (!config.paytestKey) {
       if (config.strict) assert.fail('PAYTEST_KEY is required in --strict mode');
       return { skip: true, reason: 'PAYTEST_KEY not set' };
@@ -230,10 +263,21 @@ export async function runPlatformBindings({ config, http, control, quiet = false
     assert.equal(envRep?.sandbox_only, true, `expected sandbox_only=true, got ${JSON.stringify(envRep?.problem || envRep)}`);
     assert.equal(envRep?.stripe?.key_mode, 'test', `expected stripe.key_mode=test, got ${envRep?.stripe?.key_mode}`);
     assert.notEqual(envRep?.stripe?.livemode, true, 'Stripe /t/env reported livemode=true!');
-    assert.equal(envRep?.wise?.mode, 'sandbox', `expected wise.mode=sandbox, got ${envRep?.wise?.mode}`);
-    assert.ok(String(envRep?.wise?.base || '').includes('wise-sandbox.com'), `expected wise-sandbox.com base, got ${envRep?.wise?.base}`);
+    assert.equal(envRep?.currency, 'usd', `expected currency=usd, got ${JSON.stringify(envRep?.currency)}`);
+    if (envRep?.payment_model !== undefined) {
+      assert.equal(envRep.payment_model, 'stripe_connect_direct', `expected payment_model=stripe_connect_direct, got ${JSON.stringify(envRep.payment_model)}`);
+    }
+    if (envRep?.webhooks !== undefined) {
+      assert.ok(envRep.webhooks && typeof envRep.webhooks === 'object', 'expected /t/env webhooks object');
+      for (const ep of PLATFORM_BINDINGS_CONTRACT.stripeWebhookEndpoints) {
+        assert.equal(typeof envRep.webhooks[ep], 'boolean', `/t/env webhooks.${ep} expected boolean`);
+      }
+    }
+    for (const removed of PLATFORM_BINDINGS_CONTRACT.removedTierKeys) {
+      assert.equal(envRep?.[removed], undefined, `/t/env must not expose removed legacy vendor "${removed}"`);
+    }
     assert.equal(envRep?.origins?.play, playOrigin, `expected origins.play=${playOrigin}, got ${envRep?.origins?.play}`);
-    return `stripe=${envRep.stripe.key_mode} wise=${envRep.wise.mode}`;
+    return `stripe=${envRep.stripe.key_mode} currency=${envRep.currency}`;
   });
 
   // 8. All 5 Cron lanes sanity via POST /__sandbox/cron

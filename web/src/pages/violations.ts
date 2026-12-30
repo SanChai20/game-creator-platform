@@ -16,7 +16,7 @@ export const VIOLATION_CATEGORIES = (): [string, string, 'serious' | 'buyer_harm
   ['minor', t('Minor, can be fixed', '轻微违规，可修正'), 'minor'],
 ];
 export const violationEffect = (sev: string) => sev === 'serious'
-  ? t('Removed. Buyers of the last 60 days are refunded, from the game\'s held earnings first, then the creator\'s other and future earnings, payment fees included.', '移除。近 60 天内的买家全额退款，先从该游戏被冻结的收益扣，不够再从创作者其他及以后的收益扣，支付手续费也由创作者承担。')
+  ? t('Removed. Buyers of the last 60 days are refunded from the creator\'s selling account, and the platform gives back its commission on those sales.', '移除。近 60 天内的买家全额退款，款项从创作者的收款商户账户支付，平台退回这些销售的抽成。')
   : sev === 'buyer_harm'
-    ? t('Taken offline until a fixed, newer version is published. Buyers of the last 60 days are refunded from the creator\'s earnings, payment fees included; older buyers keep playing.', '下线，直到发布修正后的新版本。近 60 天内的买家全额退款，从创作者收益扣除（含支付手续费）；更早的买家照常可玩。')
+    ? t('Taken offline until a fixed, newer version is published. Buyers of the last 60 days are refunded from the creator\'s selling account, and the platform gives back its commission; older buyers keep playing.', '下线，直到发布修正后的新版本。近 60 天内的买家全额退款，款项从创作者的收款商户账户支付，平台退回抽成；更早的买家照常可玩。')
     : t('Taken offline until a fixed version is published. Nothing is refunded; buyers keep playing.', '下线，直到发布修正后的新版本。不退款，已购玩家照常可玩。');

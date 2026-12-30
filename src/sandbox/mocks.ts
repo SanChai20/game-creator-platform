@@ -1,4 +1,5 @@
-// Deterministic Tier 2 mock adapters & Tier 1 optional outbound fault overrides for Sandbox.
+// Deterministic Tier 2 mock adapters (8 vendors: email, norulo, ads, turnstile, turn, push, desktop, ai)
+// & Tier 1 optional outbound fault override (`stripe`) for Stripe Connect + USD Sandbox.
 // Active ONLY inside `if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')`.
 // Zero top-level side effects so esbuild completely dead-code-eliminates this module from production bundles.
 import type { Env } from '../env';
@@ -13,7 +14,7 @@ function randHex(bytes = 8): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-// ---- #5 Cloudflare Email (`email`) ----------------------------------------------------------------------------------
+// ---- #1 Cloudflare Email (`email`) ----------------------------------------------------------------------------------
 export async function mockSandboxSendEmail(env: Env, m: Mail, brand: string): Promise<{ messageId: string }> {
   const fault = await takeSandboxFault(env, 'email');
   if (fault === '400') throw new Error('HTTP 400: invalid recipient address (sandbox mock)');
@@ -41,7 +42,7 @@ export async function mockSandboxSendEmail(env: Env, m: Mail, brand: string): Pr
   return { messageId: `sbx-msg-${item.id}` };
 }
 
-// ---- #6 Norulo Workbench (`norulo`) ---------------------------------------------------------------------------------
+// ---- #2 Norulo Workbench (`norulo`) ---------------------------------------------------------------------------------
 export async function mockSandboxNoruloSession(
   env: Env,
   reqBody: { external_user: { id: string; name: string }; return_url: string },
@@ -77,22 +78,49 @@ export function sandboxNoruloBenchJs(): string {
     loadBench: function(publishableKey) {
       return Promise.resolve({
         create: function(opts) {
-          var handlers = { ready: [], error: [], context: [], refresh: [] };
-          var lastContext = null;
+          var handlers = { ready: [], error: [], context: [], refresh: [], plugin: [], back: [] };
+          var lastContext = (opts && opts.context !== undefined) ? opts.context : null;
+          var locale = (opts && opts.locale) || null;
+          var theme = (opts && (opts.mode || opts.theme)) || null;
+          var clientTools = [];
           var rootEl = null;
           function emit(ev, payload) {
             (handlers[ev] || []).forEach(function(fn) { try { fn(payload); } catch (e) {} });
           }
-          return {
+          var api = {
             on: function(ev, fn) {
               if (!handlers[ev]) handlers[ev] = [];
               handlers[ev].push(fn);
               return function() { handlers[ev] = (handlers[ev] || []).filter(function(x) { return x !== fn; }); };
             },
+            onBack: function(fn) { return api.on('back', fn); },
+            isReady: function() { return !!rootEl; },
             updateContext: function(ctx) {
               lastContext = ctx;
               if (rootEl) rootEl.setAttribute('data-context', JSON.stringify(ctx || {}));
               emit('context', ctx);
+              return api;
+            },
+            setLocale: function(next) {
+              locale = next;
+              if (rootEl) rootEl.setAttribute('data-locale', String(next || ''));
+              return api;
+            },
+            setTheme: function(next) {
+              theme = typeof next === 'string' ? next : (next && (next.mode || next.theme)) || null;
+              if (rootEl) rootEl.setAttribute('data-theme', String(theme || ''));
+              return api;
+            },
+            setBack: function() { return api; },
+            sendPrompt: function() { return api; },
+            registerClientTools: function(list) {
+              var names = (list || []).map(function(t) { return t && t.name; }).filter(Boolean);
+              clientTools = clientTools.concat(names);
+              if (rootEl) rootEl.setAttribute('data-client-tools', clientTools.join(','));
+              return function() {
+                clientTools = clientTools.filter(function(n) { return names.indexOf(n) < 0; });
+                if (rootEl) rootEl.setAttribute('data-client-tools', clientTools.join(','));
+              };
             },
             refresh: function() {
               if (!opts || typeof opts.fetchClientSecret !== 'function') return Promise.resolve('');
@@ -113,11 +141,14 @@ export function sandboxNoruloBenchJs(): string {
                   rootEl.setAttribute('data-sandbox-norulo-bench', 'ready');
                   rootEl.setAttribute('data-publishable-key', String(publishableKey || ''));
                   rootEl.setAttribute('data-secret-prefix', String(secret).slice(0, 7));
+                  if (locale) rootEl.setAttribute('data-locale', String(locale));
+                  if (theme) rootEl.setAttribute('data-theme', String(theme));
+                  if (clientTools.length) rootEl.setAttribute('data-client-tools', clientTools.join(','));
                   if (lastContext) rootEl.setAttribute('data-context', JSON.stringify(lastContext));
                   rootEl.textContent = 'HearthCade Sandbox Workbench (Mock Norulo)';
                   el.textContent = '';
                   el.appendChild(rootEl);
-                  emit('ready');
+                  emit('ready', { benchId: 'bn_sandbox_mock', locale: locale });
                 })
                 .catch(function(err) {
                   emit('error', { code: 'secret_fetch_failed', message: String(err && err.message || err) });
@@ -128,6 +159,7 @@ export function sandboxNoruloBenchJs(): string {
               rootEl = null;
             }
           };
+          return api;
         }
       });
     }
@@ -136,7 +168,7 @@ export function sandboxNoruloBenchJs(): string {
 `;
 }
 
-// ---- #7 Reddit Ads CAPI (`ads`) -------------------------------------------------------------------------------------
+// ---- #3 Reddit Ads CAPI (`ads`) -------------------------------------------------------------------------------------
 export type SandboxAdsResult = { ok: true } | { ok: false; status: number; retryAfterMs: number; detail: string };
 
 export async function mockSandboxPostReddit(
@@ -177,7 +209,7 @@ export async function mockSandboxPostReddit(
   return { ok: true };
 }
 
-// ---- #8 Cloudflare Turnstile (`turnstile`) --------------------------------------------------------------------------
+// ---- #4 Cloudflare Turnstile (`turnstile`) --------------------------------------------------------------------------
 export async function mockSandboxTurnstileFetch(env: Env, token: string): Promise<Response> {
   const fault = await takeSandboxFault(env, 'turnstile');
   const jsonRes = (body: unknown, status = 200, extra: Record<string, string> = {}) =>
@@ -196,7 +228,7 @@ export async function mockSandboxTurnstileFetch(env: Env, token: string): Promis
   return jsonRes({ success: true, hostname: 'sandbox.hearthcade.com', challenge_ts: new Date().toISOString() }, 200);
 }
 
-// ---- #9 Cloudflare Realtime TURN (`turn`) ---------------------------------------------------------------------------
+// ---- #5 Cloudflare Realtime TURN (`turn`) ---------------------------------------------------------------------------
 export async function mockSandboxTurnFetch(env: Env): Promise<Response> {
   const fault = await takeSandboxFault(env, 'turn');
   const jsonRes = (body: unknown, status = 200, extra: Record<string, string> = {}) =>
@@ -216,109 +248,7 @@ export async function mockSandboxTurnFetch(env: Env): Promise<Response> {
   }, 200);
 }
 
-// ---- #10 OFAC / BIS Sanctions Lists (`sanctions`) -------------------------------------------------------------------
-function buildSyntheticCslCsv(): string {
-  const header = '_id,source,entity_number,type,programs,name,title,addresses,federal_register_notice,start_date,end_date,standard_order,license_requirement,license_policy,call_sign,vessel_type,gross_tonnage,gross_registered_tonnage,vessel_flag,vessel_owner,remarks,source_list_url,alt_names,citizenships,dates_of_birth,nationalities,places_of_birth,source_information_url';
-  const rows: string[] = [header];
-  // Deterministic test personas for SDN, CONS, EL, and DPL
-  const sdnPersonas: [string, string, string, string][] = [
-    ['90001', 'IVAN PETROV', 'RU', 'UKRAINE-EO13661'],
-    ['90002', 'VIKTOR VOLKOV', 'IR', 'NPWMD'],
-    ['90003', 'ALEXANDER SOKOLOV', 'SY', 'SYRIA'],
-    ['90004', 'SANDBOX SDN PERSON', 'KP', 'DPRK'],
-  ];
-  for (let i = 0; i < 25; i++) {
-    const p = sdnPersonas[i] || [`901${String(i).padStart(2, '0')}`, `SYNTHETIC SDN INDIVIDUAL ${i}`, 'IR', 'SDGT'];
-    rows.push(`sdn-${p[0]},"Specially Designated Nationals (SDN) - Treasury Department",${p[0]},Individual,"${p[3]}","${p[1]}",,"Moscow, ${p[2]}",,,,,,,,,,,,,,"","","",${p[2]},,"${p[2]}",,`);
-  }
-  for (let i = 0; i < 6; i++) {
-    const id = `910${String(i).padStart(2, '0')}`;
-    const name = i === 0 ? 'SANDBOX CONS PERSON' : `SYNTHETIC CONS INDIVIDUAL ${i}`;
-    rows.push(`cons-${id},"Consolidated Sanctions List - Treasury Department",${id},Individual,"FSE","${name}",,"Minsk, BY",,,,,,,,,,,,,,"","","",BY,,"BY",,`);
-  }
-  for (let i = 0; i < 12; i++) {
-    const id = `920${String(i).padStart(2, '0')}`;
-    const name = i === 0 ? 'SANDBOX ENTITY PERSON' : `SYNTHETIC ENTITY LIST ENTRY ${i}`;
-    rows.push(`el-${id},"Entity List (EL) - Bureau of Industry and Security",${id},Individual,"BIS-EL","${name}",,"Beijing, CN",,,,,,,,,,,,,,"","","",CN,,"CN",,`);
-  }
-  for (let i = 0; i < 6; i++) {
-    const id = `930${String(i).padStart(2, '0')}`;
-    const name = i === 0 ? 'DENIED SANDBOX PERSON' : `SYNTHETIC DENIED PERSON ${i}`;
-    rows.push(`dpl-${id},"Denied Persons List (DPL) - Bureau of Industry and Security",${id},Individual,"BIS-DPL","${name}",,"Miami, US",,,,,,,,,,,,,,"","","",US,,"US",,`);
-  }
-  return rows.join('\n') + '\n';
-}
-
-function buildSyntheticOfacFile(url: string): string {
-  const upper = url.toUpperCase();
-  if (upper.endsWith('SDN.CSV')) {
-    const rows: string[] = [];
-    const personas: [string, string, string][] = [
-      ['90001', 'IVAN PETROV', 'UKRAINE-EO13661'],
-      ['90002', 'VIKTOR VOLKOV', 'NPWMD'],
-      ['90003', 'ALEXANDER SOKOLOV', 'SYRIA'],
-      ['90004', 'SANDBOX SDN PERSON', 'DPRK'],
-    ];
-    for (let i = 0; i < 25; i++) {
-      const p = personas[i] || [`901${String(i).padStart(2, '0')}`, `SYNTHETIC SDN INDIVIDUAL ${i}`, 'SDGT'];
-      rows.push(`${p[0]},"${p[1]}","individual","${p[2]}",-0-,-0-,-0-,-0-,-0-,-0-,-0-,-0-`);
-    }
-    return rows.join('\n') + '\n';
-  }
-  if (upper.endsWith('ADD.CSV') && !upper.includes('CONS_')) {
-    const rows: string[] = [
-      '90001,1,-0-,"Moscow","Russia",-0-',
-      '90002,2,-0-,"Tehran","Iran",-0-',
-      '90003,3,-0-,"Damascus","Syria",-0-',
-      '90004,4,-0-,"Pyongyang","North Korea",-0-',
-    ];
-    for (let i = 4; i < 25; i++) rows.push(`901${String(i).padStart(2, '0')},${i + 1},-0-,"Tehran","Iran",-0-`);
-    return rows.join('\n') + '\n';
-  }
-  if (upper.endsWith('CONS_PRIM.CSV')) {
-    const rows: string[] = [];
-    for (let i = 0; i < 6; i++) {
-      const id = `910${String(i).padStart(2, '0')}`;
-      const name = i === 0 ? 'SANDBOX CONS PERSON' : `SYNTHETIC CONS INDIVIDUAL ${i}`;
-      rows.push(`${id},"${name}","individual","FSE",-0-,-0-,-0-,-0-,-0-,-0-,-0-,-0-`);
-    }
-    return rows.join('\n') + '\n';
-  }
-  if (upper.endsWith('CONS_ADD.CSV')) {
-    const rows: string[] = [];
-    for (let i = 0; i < 6; i++) rows.push(`910${String(i).padStart(2, '0')},${i + 1},-0-,"Minsk","Belarus",-0-`);
-    return rows.join('\n') + '\n';
-  }
-  return '';
-}
-
-export async function mockSandboxSanctionsFetcher(env: Env): Promise<(url: string) => Promise<{ ok: boolean; status: number; text: () => Promise<string> }>> {
-  const fault = await takeSandboxFault(env, 'sanctions');
-  return async (url: string) => {
-    const isCsl = /trade\.gov/i.test(url);
-    if (fault === 'timeout') throw new DOMException('Sanctions download timed out (sandbox mock)', 'AbortError');
-    if (fault === '401' || fault === '403' || fault === '429' || fault === '500' || fault === '503') {
-      const st = Number(fault);
-      return { ok: false, status: st, text: async () => `HTTP ${st} (sandbox mock)` };
-    }
-    if (fault === 'csl_503_fallback') {
-      if (isCsl) return { ok: false, status: 503, text: async () => 'CSL unavailable (sandbox mock)' };
-      const body = buildSyntheticOfacFile(url);
-      return { ok: true, status: 200, text: async () => body };
-    }
-    if (fault === 'truncated_csv') {
-      if (isCsl) return { ok: true, status: 200, text: async () => '_id,source,entity_number,type,programs,name\nsdn-1,"Specially Designated Nationals (SDN) - Treasury Department",1,Individual,SDGT,"TRUNCATED ONLY"\n' };
-      return { ok: true, status: 200, text: async () => '1,"TRUNCATED ONLY","individual","SDGT",-0-,-0-,-0-,-0-,-0-,-0-,-0-,-0-\n' };
-    }
-    if (fault === 'malformed_csv') {
-      return { ok: true, status: 200, text: async () => '<html><body>502 Bad Gateway</body></html>' };
-    }
-    const body = isCsl ? buildSyntheticCslCsv() : buildSyntheticOfacFile(url);
-    return { ok: true, status: 200, text: async () => body };
-  };
-}
-
-// ---- #11 Web Push VAPID (`push`) ------------------------------------------------------------------------------------
+// ---- #6 Web Push VAPID (`push`) -------------------------------------------------------------------------------------
 export async function mockSandboxPushFetch(
   env: Env,
   endpoint: string,
@@ -345,7 +275,7 @@ export async function mockSandboxPushFetch(
   return new Response(null, { status: 201 });
 }
 
-// ---- #12 GitHub Releases Desktop Updater (`desktop`) ----------------------------------------------------------------
+// ---- #7 GitHub Releases Desktop Updater (`desktop`) -----------------------------------------------------------------
 export async function mockSandboxDesktopFetch(env: Env, url: string): Promise<Response> {
   const fault = await takeSandboxFault(env, 'desktop');
   if (fault === 'timeout') throw new DOMException('Desktop release fetch timed out (sandbox mock)', 'AbortError');
@@ -375,69 +305,67 @@ export async function mockSandboxDesktopFetch(env: Env, url: string): Promise<Re
   }), { status: 200, headers: { 'content-type': 'application/json' } });
 }
 
-// ---- #13 Workers AI + AI Gateway fault override (`ai`) --------------------------------------------------------------
+// ---- #8 Workers AI + AI Gateway zero-billing deterministic mock (`ai`) ----------------------------------------------
+// Handles explicit `ai:*` faults and default `$0.00` deterministic mock output in Sandbox.
 export async function mockSandboxAiIntercept(
   env: Partial<Pick<Env, 'DB' | 'OAUTH_KV'>>,
   model: string,
   input: unknown,
-): Promise<{ intercepted: false } | { intercepted: true; result: unknown }> {
-  const fault = await takeSandboxFault(env, 'ai');
-  if (!fault) return { intercepted: false };
+  faultOverride?: string | null,
+): Promise<{ intercepted: true; result: unknown }> {
+  const fault = faultOverride !== undefined ? faultOverride : await takeSandboxFault(env, 'ai');
   if (fault === '3040' || fault === '429') {
-    throw Object.assign(new Error(`Workers AI ${fault}: capacity exceeded (Retry-After: 1)`), { status: 429, retryAfter: 1 });
+    throw Object.assign(new Error(`Workers AI ${fault}: capacity exceeded (Retry-After: 1)`), { status: 429, retryAfter: 1, sandboxMock: true });
   }
-  if (fault === '401' || fault === '403') throw new Error(`HTTP ${fault}: unauthorized AI gateway (sandbox mock)`);
-  if (fault === '500' || fault === '503') throw new Error(`HTTP ${fault}: Workers AI upstream error (sandbox mock)`);
-  if (fault === 'timeout') throw new DOMException('timed out', 'TimeoutError');
-  if (fault === 'budget_exceeded') throw new Error('AI daily budget exceeded (sandbox mock)');
+  if (fault === '401' || fault === '403') throw Object.assign(new Error(`HTTP ${fault}: unauthorized AI gateway (sandbox mock)`), { sandboxMock: true });
+  if (fault === '500' || fault === '503') throw Object.assign(new Error(`HTTP ${fault}: Workers AI upstream error (sandbox mock)`), { sandboxMock: true });
+  if (fault === 'timeout') throw Object.assign(new DOMException('timed out', 'TimeoutError'), { sandboxMock: true });
+  if (fault === 'budget_exceeded') throw Object.assign(new Error('AI daily budget exceeded (sandbox mock)'), { sandboxMock: true });
   if (fault === 'malformed_json') {
     return {
       intercepted: true,
       result: {
+        sandbox_mock: true,
         choices: [{ message: { role: 'assistant', content: 'NOT_VALID_JSON{{{' } }],
         response: 'NOT_VALID_JSON{{{',
         usage: { prompt_tokens: 10, completion_tokens: 5 },
       },
     };
   }
-  if (fault === 'ok_mock') {
-    const inp = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
-    if (inp.questions && typeof inp.questions === 'object') {
-      const answers: Record<string, unknown> = {};
-      for (const [qid, q] of Object.entries(inp.questions as Record<string, { type?: string; criteria?: Record<string, unknown> }>)) {
-        if (q?.type === 'noul') answers[qid] = { type: 'noul', noul: 0.05 };
-        else if (q?.type === 'choice' && q.criteria) {
-          const keys = Object.keys(q.criteria);
-          const first = keys[0] || 'safe';
-          const probabilities = Object.fromEntries(keys.map((k, i) => [k, i === 0 ? 0.95 : Number((0.05 / Math.max(1, keys.length - 1)).toFixed(4))]));
-          answers[qid] = { type: 'choice', choice: first, probabilities, confidence: 0.95 };
-        }
+  // Default (no fault) and `ok_mock` / `ok` ALWAYS return deterministic $0.00 mock output.
+  const inp = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  if (inp.questions && typeof inp.questions === 'object') {
+    const answers: Record<string, unknown> = {};
+    for (const [qid, q] of Object.entries(inp.questions as Record<string, { type?: string; criteria?: Record<string, unknown> }>)) {
+      if (q?.type === 'noul') answers[qid] = { type: 'noul', noul: 0.05 };
+      else if (q?.type === 'choice' && q.criteria) {
+        const keys = Object.keys(q.criteria);
+        const first = keys[0] || 'safe';
+        const probabilities = Object.fromEntries(keys.map((k, i) => [k, i === 0 ? 0.95 : Number((0.05 / Math.max(1, keys.length - 1)).toFixed(4))]));
+        answers[qid] = { type: 'choice', choice: first, probabilities, confidence: 0.95 };
       }
-      return { intercepted: true, result: { answers, usage: { prompt_tokens: 12, completion_tokens: 0 }, model } };
     }
-    return {
-      intercepted: true,
-      result: {
-        choices: [{ message: { role: 'assistant', content: '{"verdict":"match","reason":"sandbox mock"}' } }],
-        response: 'Sandbox mock AI reply.',
-        usage: { prompt_tokens: 12, completion_tokens: 8 },
-      },
-    };
+    return { intercepted: true, result: { sandbox_mock: true, answers, usage: { prompt_tokens: 12, completion_tokens: 0 }, model } };
   }
-  return { intercepted: false };
+  return {
+    intercepted: true,
+    result: {
+      sandbox_mock: true,
+      choices: [{ message: { role: 'assistant', content: '{"verdict":"match","reason":"sandbox mock"}' } }],
+      response: 'Sandbox mock AI reply.',
+      usage: { prompt_tokens: 12, completion_tokens: 8 },
+    },
+  };
 }
 
-// ---- Tier 1 Optional Outbound Fault Overrides (`stripe`, `wise`, `didit`, `taxbandits`) -----------------------------
+// ---- Tier 1 Optional Outbound Fault Override (`stripe`) -------------------------------------------------------------
 export async function maybeSandboxTier1Fault(
   env: Partial<Pick<Env, 'DB' | 'OAUTH_KV'>>,
-  vendor: 'stripe' | 'wise' | 'didit' | 'taxbandits',
+  vendor: 'stripe',
 ): Promise<Response | null> {
   const fault = await takeSandboxFault(env, vendor);
   if (!fault) return null;
   if (fault === 'timeout') throw new DOMException(`${vendor} upstream timed out (sandbox mock)`, 'TimeoutError');
-  if (fault === 'insufficient_funds' && vendor === 'wise') {
-    return new Response(JSON.stringify({ status: 'REJECTED', errorCode: 'balance.insufficient-funds' }), { status: 200, headers: { 'content-type': 'application/json' } });
-  }
   if (fault === '401' || fault === '403') return new Response(JSON.stringify({ error: { message: 'unauthorized (sandbox fault)' } }), { status: Number(fault), headers: { 'content-type': 'application/json' } });
   if (fault === '429') return new Response(JSON.stringify({ error: { message: 'rate_limited (sandbox fault)' } }), { status: 429, headers: { 'content-type': 'application/json', 'retry-after': '1' } });
   if (fault === '500' || fault === '503') return new Response(JSON.stringify({ error: { message: 'upstream_error (sandbox fault)' } }), { status: Number(fault), headers: { 'content-type': 'application/json' } });

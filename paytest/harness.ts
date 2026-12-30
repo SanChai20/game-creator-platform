@@ -1,30 +1,26 @@
-// Shared paytest /t/* harness mounted inside game-creator-platform-sandbox under `if (IS_SANDBOX)`
-// (and also usable via standalone paytest/index.ts). Decoupled from src/index.ts via injected platform hooks
-// so there is zero circular dependency and zero top-level side effects for production DCE.
-import { AppError, type Env } from '../src/env';
+// Shared Stripe Connect + USD paytest /t/* harness mounted inside `game-creator-platform-sandbox` under
+// `if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')` (and also usable via standalone
+// `paytest/index.ts`). Decoupled from `src/index.ts` via injected `PlatformHooks` so there is zero circular
+// dependency and zero top-level side effects for production DCE.
+import type { Env } from '../src/env';
 import { createSession, createSessionCookies } from '../src/auth';
-import { stripe } from '../src/stripe';
+import { isAccountId, stripe, stripeV2, webhookSecrets, type WebhookSource } from '../src/stripe';
 import { keyMode } from '../src/stripe-sandbox';
-import { wise, wiseMode, WiseNoBalanceOption, WiseRateLimited, WiseUnknown, type WiseApi } from '../src/wise';
+import { SELLER_AGREEMENT_VERSION, syncSeller } from '../src/sellers';
 import { getSettings } from '../src/settings';
 import { write as aiWrite, decide as aiDecideTask, AI_TASKS, type TaskId } from '../src/ai';
 import { runJob } from '../src/rankings';
-import { authorizePayout, balanceOf, bindRecipient, fillProcessingFees, PAYOUT_LEASE, recordChecks, requestPayout, reserveFloor, runPayouts, seedFixtureCreator, withdrawable } from '../src/payouts';
-import { acquire, release } from '../src/locks';
 import { retryStripeEvents } from '../src/routes/api';
-import { bookLicenseChange, bookLicenseRefunds } from '../src/license';
-import { reconcileCash } from '../src/cash';
-import { applyDispute } from '../src/earnings';
-import { settlementRounds } from '../src/settlement';
-import { fillRefundFx, removalRefunds } from '../src/refunds';
+import { applyDispute, readSaleCharges, retrySaleRisk } from '../src/earnings';
+import { removalRefunds } from '../src/refunds';
+import { finishTakedowns } from '../src/takedown';
 import { dailyRisk, runRiskQueue } from '../src/risk';
 import { totpAt, unbase32 } from '../src/two-factor';
 import { now, rid, safeEqual } from '../src/util';
 import { resolveSiteOrigins } from '../src/sites';
-import { sandboxConfigProblems } from '../src/sandbox/guards';
+import { assertSandboxStripe, isProdOriginUrl, sandboxConfigProblems } from '../src/sandbox/guards';
+import { readSandboxInbox } from '../src/sandbox/faults';
 import { CONSOLE_HTML } from './console';
-import { tbRoute } from './taxbandits';
-import { taxbanditsMode } from '../src/taxbandits';
 
 export interface PlatformHooks {
   fetch: (req: Request, env: Env, ctx: ExecutionContext) => Promise<Response>;
@@ -32,16 +28,6 @@ export interface PlatformHooks {
 }
 
 type Ctx = ExecutionContext;
-
-function isProdHost(raw?: string): boolean {
-  if (!raw) return false;
-  const prodOrigins = ['hearthcade.com', 'www.hearthcade.com', 'creator.hearthcade.com', 'admin.hearthcade.com'];
-  try {
-    return prodOrigins.includes(new URL(raw).hostname.toLowerCase());
-  } catch {
-    return /(?:^|\/\/)(?:(?:www|creator|admin)\.)?hearthcade\.com(?:[:/]|$)/i.test(raw);
-  }
-}
 
 let outboxCache: { at: number; to: string; subject: string; text: string }[] | null = null;
 const getOutbox = () => (outboxCache ??= []);
@@ -64,27 +50,33 @@ export const testMail = (db: D1Database): NonNullable<Env['EMAIL']> => ({
 });
 
 export const withOutbox = (env: Env): Env => ({ ...env, EMAIL: testMail(env.DB) });
+/** Strips the Workers AI binding so background/on-demand cron runs on synthetic paytest data cannot bill real AI. */
 export const withoutAi = (env: Env): Env => ({ ...env, AI: undefined });
 
 const J = (body: unknown, status = 200) => new Response(JSON.stringify(body, null, 1), {
   status,
-  headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': 'noindex, nofollow' },
+  headers: {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-robots-tag': 'noindex, nofollow',
+  },
 });
-const paytestKey = (env: Env) => String(env.PAYTEST_KEY || '');
 
-/** Why this deployment may not run /t/*: anything but a Stripe test key, Wise sandbox, non-prod hosts, and PAYTEST_KEY. */
+const paytestKey = (env: Env) => String(env.PAYTEST_KEY || '');
+const accounts = (env: Env) => String(env.PAYTEST_ACCOUNTS || '').split(/[\s,]+/).filter(isAccountId);
+
+/** Why this deployment may not run /t/* payment routes: anything but a Stripe test key, non-prod hosts, webhook secrets, and PAYTEST_KEY. */
 export function sandboxProblem(env: Env): string | null {
   if (keyMode(env) !== 'test') return 'STRIPE_SECRET_KEY is not a Stripe test key';
   if (!/^https:\/\/api\.stripe\.com\/?/.test(String(env.STRIPE_API_BASE || 'https://api.stripe.com'))) return 'STRIPE_API_BASE is not api.stripe.com';
   if (!env.STRIPE_WEBHOOK_SECRET) return 'STRIPE_WEBHOOK_SECRET is not set';
-  if (wiseMode(env) !== 'sandbox' || !/^https:\/\/api\.wise-sandbox\.com\/?$/.test(String(env.WISE_API_BASE))) return 'WISE_API_BASE is not the Wise sandbox';
-  if (!env.WISE_API_TOKEN || !env.WISE_PROFILE_ID) return 'the Wise sandbox token or profile is not set';
-  if (isProdHost(env.PUBLIC_ORIGIN) || isProdHost(env.CREATOR_ORIGIN) || isProdHost(env.ADMIN_ORIGIN)) return 'this deployment is configured with the production hosts';
-  if (taxbanditsMode(env) === 'live') return 'TaxBandits points at its live hosts (TAXBANDITS_ENV=live)';
+  if (!env.STRIPE_CONNECT_WEBHOOK_SECRET) return 'STRIPE_CONNECT_WEBHOOK_SECRET is not set';
+  if (isProdOriginUrl(env.PUBLIC_ORIGIN) || isProdOriginUrl(env.CREATOR_ORIGIN) || isProdOriginUrl(env.ADMIN_ORIGIN)) return 'this deployment is configured with the production hosts';
   if (paytestKey(env).length < 24) return 'PAYTEST_KEY is not set';
   return null;
 }
 
+// ---- calling the real handler as a test account ------------------------------------------------------------------
 function ipFor(userId: string): string {
   let h = 2166136261;
   for (const ch of userId) h = Math.imul(h ^ ch.charCodeAt(0), 16777619) >>> 0;
@@ -95,6 +87,7 @@ async function ready(env: Env) {
   await env.DB.batch([
     env.DB.prepare('CREATE TABLE IF NOT EXISTS paytest_sessions (user_id TEXT NOT NULL, ip TEXT NOT NULL, cookie TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (user_id, ip))'),
     env.DB.prepare('CREATE TABLE IF NOT EXISTS paytest_users (id TEXT PRIMARY KEY, role TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL, note TEXT, created_at INTEGER NOT NULL)'),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS paytest_events (id TEXT PRIMARY KEY, account TEXT, type TEXT NOT NULL, created INTEGER NOT NULL, status INTEGER NOT NULL)'),
   ]);
 }
 
@@ -127,7 +120,7 @@ async function call(hooks: PlatformHooks, env: Env, ctx: Ctx, origin: string, a:
   }
   const body = a.raw !== undefined ? a.raw : a.body !== undefined ? JSON.stringify(a.body) : undefined;
   if (body !== undefined && !h['content-type']) h['content-type'] = 'application/json';
-  const cf = { country: a.country || 'GB', ...(a.region ? { regionCode: a.region } : {}) };
+  const cf = { country: a.country || 'US', ...(a.region ? { regionCode: a.region } : {}) };
   return hooks.fetch(new Request(targetOrigin + a.path, { method: a.method || (body !== undefined ? 'POST' : 'GET'), headers: h, body, cf } as RequestInit), env, ctx);
 }
 
@@ -138,9 +131,31 @@ const jsonOf = async (r: Response) => {
   return { status: r.status, json, text: json ? undefined : text.slice(0, 400) };
 };
 
+// ---- test accounts & Connect selling-account pool -----------------------------------------------------------------
+async function giveSeller(env: Env, userId: string, want?: string): Promise<{ account: string; country: string | null; ready: boolean } | { error: string }> {
+  const pool: { id: string; country: string | null; at: number }[] = [];
+  const one = isAccountId(want);
+  const from = one ? null : String(want || '').toUpperCase() || null;
+  for (const id of one ? [String(want)] : accounts(env)) {
+    const a = await stripeV2<any>(env, 'GET', `/core/accounts/${id}`, { include: ['identity'] }).catch(() => null);
+    const country = String(a?.identity?.country || '').toUpperCase() || null;
+    if (!a || a.closed || (from && country !== from)) continue;
+    const last = await env.DB.prepare('SELECT seller_agreement_at AS at FROM users WHERE stripe_account = ?').bind(id).first<{ at: number | null }>();
+    pool.push({ id, country, at: last ? last.at || 1 : 0 });
+  }
+  const pick = pool.sort((x, y) => x.at - y.at)[0];
+  if (!pick) return { error: accounts(env).length ? `no selling account of the pool fits ${want || ''}` : 'PAYTEST_ACCOUNTS is empty (paytest/README.md, "Selling accounts")' };
+  await env.DB.batch([
+    env.DB.prepare('UPDATE users SET stripe_account = NULL, stripe_country = NULL, stripe_charges_enabled = 0, stripe_requirements_due = 0 WHERE stripe_account = ?').bind(pick.id),
+    env.DB.prepare('UPDATE users SET stripe_account = ?1, stripe_country = ?2, seller_agreement_version = ?3, seller_agreement_at = ?4 WHERE id = ?5').bind(pick.id, pick.country, SELLER_AGREEMENT_VERSION, now(), userId),
+  ]);
+  const synced = await syncSeller(env, pick.id);
+  return { account: pick.id, country: pick.country, ready: !!synced?.ready };
+}
+
 async function makeUser(hooks: PlatformHooks, env: Env, ctx: Ctx, origin: string, b: any) {
   const role: string = ['creator', 'admin'].includes(b.role) ? b.role : 'buyer';
-  const name = String(b.name || `${role[0]!.toUpperCase()}${role.slice(1)} ${rid(4)}`).slice(0, 40);
+  const name = String(b.name || `${role[0]!.toUpperCase()}${role.slice(1)} ${rid(4)}`).slice(0, 16);
   const email = String(b.email || `pt-${role}-${rid(8)}@example.com`).toLowerCase();
   const mail = { 'x-test-mail': env.TEST_MAIL_TOKEN || '' };
   const from = b.ip || `100.${64 + Math.floor(Math.random() * 64)}.${Math.floor(Math.random() * 256)}.${1 + Math.floor(Math.random() * 254)}`;
@@ -167,14 +182,7 @@ async function makeUser(hooks: PlatformHooks, env: Env, ctx: Ctx, origin: string
     }
   }
   if (b.two_factor || role === 'admin') out.two_factor = await twoFactor(hooks, env, ctx, origin, u.id);
-  if (role === 'creator' && b.payout !== false) {
-    const pr = await jsonOf(await call(hooks, env, ctx, origin, {
-      method: 'PUT', path: '/api/console/payout-profile', user: u.id,
-      body: { legal_name: b.legal_name || name, country: b.country || 'GB', tax_form: b.tax_form || (b.country === 'US' ? 'W-9' : 'W-8BEN'), currency: b.currency || 'GBP', confirm: true, accept: true },
-    }));
-    out.payout_profile = pr.status === 200 ? 'saved' : pr;
-    if (pr.status === 200 && b.approve !== false) { await seedFixtureCreator(env, 'paytest', u.id); out.payout_profile = 'saved, approved (fixture)'; }
-  }
+  if (role === 'creator' && b.seller !== false) out.seller = await giveSeller(env, u.id, b.seller ? String(b.seller) : undefined);
   await env.DB.prepare('INSERT OR REPLACE INTO paytest_users (id, role, name, email, note, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(u.id, role, name, out.email, JSON.stringify(out.games || null), t).run();
   return out;
 }
@@ -188,29 +196,63 @@ async function twoFactor(hooks: PlatformHooks, env: Env, ctx: Ctx, origin: strin
   return { ok: e.status === 200, status: e.status, code: e.json?.code };
 }
 
-async function signEvent(env: Env, payload: string, t = Math.floor(now() / 1000), secret = env.STRIPE_WEBHOOK_SECRET || ''): Promise<string> {
+// ---- Stripe Connect direct payments & 3-endpoint webhooks ---------------------------------------------------------
+async function signEvent(payload: string, secret: string, t = Math.floor(now() / 1000)): Promise<string> {
   const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const sig = new Uint8Array(await crypto.subtle.sign('HMAC', k, new TextEncoder().encode(`${t}.${payload}`)));
   return `t=${t},v1=${[...sig].map((x) => x.toString(16).padStart(2, '0')).join('')}`;
 }
 
-async function deliver(hooks: PlatformHooks, env: Env, ctx: Ctx, origin: string, event: unknown, o: { at?: number; wrong_secret?: boolean; tamper?: boolean; unsigned?: boolean; scheme?: string } = {}) {
+const endpointOf = (event: any): WebhookSource => (String(event?.type || '').startsWith('v2.') ? 'accounts' : event?.account ? 'connect' : 'platform');
+
+async function deliver(hooks: PlatformHooks, env: Env, ctx: Ctx, origin: string, event: unknown, o: { at?: number; wrong_secret?: boolean; tamper?: boolean; unsigned?: boolean; scheme?: string; endpoint?: WebhookSource } = {}) {
   const payload = JSON.stringify(event);
-  let sig = await signEvent(env, payload, o.at, o.wrong_secret ? 'whsec_not_the_secret' : undefined);
+  const from = o.endpoint || endpointOf(event);
+  const secret = webhookSecrets(env).find(([, source]) => source === from)?.[0] || '';
+  let sig = await signEvent(payload, o.wrong_secret || !secret ? 'whsec_not_the_secret' : secret, o.at);
   if (o.scheme) sig = sig.replace(',v1=', `,${o.scheme}=`);
   const sent = o.tamper ? payload.replace(/"created":\d+/, '"created":1') : payload;
   return jsonOf(await call(hooks, env, ctx, origin, { path: '/api/stripe/webhook', raw: sent, headers: { ...(o.unsigned ? {} : { 'stripe-signature': sig }), 'content-type': 'application/json' } }));
 }
 
-async function findPayment(env: Env, orderId: string): Promise<any | null> {
+async function pay(hooks: PlatformHooks, env: Env, ctx: Ctx, origin: string, b: any) {
+  const o = await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(String(b.order || '')).first<any>();
+  if (!o) return { error: 'no such order' };
+  if (!o.session_id) return { error: 'the order has no Checkout Session' };
+  const account: string | null = o.stripe_account || null;
+  const amount = Number(b.amount) || o.amount_cents;
+  const currency = String(b.currency || 'usd');
+  const s = await stripe<any>(env, 'GET', '/checkout/sessions/' + o.session_id, {}, { account });
+  const fee = b.fee === undefined ? (account ? o.platform_cents : 0) : Number(b.fee);
+  let pi: any;
+  try {
+    pi = await stripe(env, 'POST', '/payment_intents', {
+      amount, currency, payment_method: String(b.payment_method || 'pm_card_visa'),
+      automatic_payment_methods: { enabled: true, allow_redirects: 'never' }, confirm: true,
+      description: 'paytest ' + o.id, metadata: s.metadata || {}, ...(fee > 0 ? { application_fee_amount: fee } : {}),
+    }, { idempotencyKey: 'paytest-pay-' + o.id + '-' + (b.attempt || 1), account });
+  } catch (e) {
+    const found = await findPayment(env, o.id, account);
+    if (!found) return { paid: false, error: String((e as Error).message).slice(0, 300), code: (e as any)?.stripeCode || null };
+    pi = found;
+  }
+  for (let i = 0; i < 8 && pi.status === 'processing'; i++) { await new Promise((ok) => setTimeout(ok, 1500)); pi = await stripe(env, 'GET', '/payment_intents/' + pi.id, {}, { account }); }
+  if (pi.status !== 'succeeded') return { paid: false, payment_intent: pi.id, account, status: pi.status, code: pi.last_payment_error?.decline_code || pi.last_payment_error?.code || null };
+  if (b.deliver === false) return { paid: true, payment_intent: pi.id, account, delivered: false };
+  const session = { ...s, status: 'complete', payment_status: 'paid', payment_intent: pi.id, ...(amount !== o.amount_cents || currency !== 'usd' ? { amount_total: amount, amount_subtotal: amount, currency } : {}), ...(b.session || {}) };
+  const event = { id: 'evt_paytest_' + rid(14), object: 'event', ...(account ? { account } : {}), api_version: s.api_version || '2026-11-18.endive', created: Math.floor(now() / 1000), livemode: false, type: b.event_type || 'checkout.session.completed', data: { object: session }, ...(b.event || {}) };
+  return { paid: true, payment_intent: pi.id, account, event, webhook: await deliver(hooks, env, ctx, origin, event) };
+}
+
+async function findPayment(env: Env, orderId: string, account: string | null): Promise<any | null> {
   for (let i = 0; i < 6; i++) {
-    const l = await stripe<any>(env, 'GET', '/payment_intents', { limit: 40 }).catch(() => ({ data: [] }));
+    const l = await stripe<any>(env, 'GET', '/payment_intents', { limit: 40 }, { account }).catch(() => ({ data: [] }));
     const hit = (l.data || []).find((x: any) => x.metadata?.order_id === orderId);
     if (hit) {
       let cur = hit;
       for (let k = 0; k < 10 && (cur.status === 'processing' || cur.status === 'requires_confirmation'); k++) {
         await new Promise((ok) => setTimeout(ok, 1500));
-        cur = await stripe(env, 'GET', '/payment_intents/' + hit.id);
+        cur = await stripe(env, 'GET', '/payment_intents/' + hit.id, {}, { account });
       }
       return cur;
     }
@@ -219,152 +261,44 @@ async function findPayment(env: Env, orderId: string): Promise<any | null> {
   return null;
 }
 
-async function pay(hooks: PlatformHooks, env: Env, ctx: Ctx, origin: string, b: any) {
-  const o = await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(String(b.order || '')).first<any>();
-  if (!o) return { error: 'no such order' };
-  if (!o.session_id) return { error: 'the order has no Checkout Session' };
-  const amount = Number(b.amount) || o.amount_pence, currency = String(b.currency || 'gbp');
-  let pi: any;
-  try {
-    pi = await stripe(env, 'POST', '/payment_intents', {
-      amount, currency, payment_method: String(b.payment_method || 'pm_card_visa'), automatic_payment_methods: { enabled: true, allow_redirects: 'never' }, confirm: true,
-      description: 'paytest ' + o.id, metadata: { order_id: o.id, kind: o.kind, user_id: o.user_id, project_id: o.project_id || '' },
-    }, 'paytest-pay-' + o.id + '-' + (b.attempt || 1));
-  } catch (e) {
-    const found = await findPayment(env, o.id);
-    if (!found) return { paid: false, error: String((e as Error).message).slice(0, 300), code: (e as any)?.stripeCode || null };
-    pi = found;
+// ---- Stripe event log pull (/t/pull) ------------------------------------------------------------------------------
+const EVENT_TYPES = [/^checkout\.session\./, /^charge\./, /^refund\./, /^payment_intent\.payment_failed$/, /^radar\.early_fraud_warning\./, /^application_fee\./];
+
+async function pull(hooks: PlatformHooks, env: Env, ctx: Ctx, origin: string, since: number) {
+  const found: any[] = [];
+  for (const account of [null, ...accounts(env)]) {
+    let after: string | undefined;
+    for (let page = 0; page < 5; page++) {
+      const l = await stripe<any>(env, 'GET', '/events', { limit: 100, 'created[gte]': since, ...(after ? { starting_after: after } : {}) }, { account });
+      for (const ev of l.data || []) if (EVENT_TYPES.some((r) => r.test(ev.type))) found.push(account ? { ...ev, account } : ev);
+      if (!l.has_more || !l.data?.length) break;
+      after = l.data.at(-1).id;
+    }
   }
-  for (let i = 0; i < 8 && pi.status === 'processing'; i++) { await new Promise((ok) => setTimeout(ok, 1500)); pi = await stripe(env, 'GET', '/payment_intents/' + pi.id); }
-  if (pi.status !== 'succeeded') return { paid: false, payment_intent: pi.id, status: pi.status, code: pi.last_payment_error?.decline_code || pi.last_payment_error?.code || null };
-  if (b.deliver === false) return { paid: true, payment_intent: pi.id, delivered: false };
-  const s = await stripe<any>(env, 'GET', '/checkout/sessions/' + o.session_id);
-  const session = { ...s, status: 'complete', payment_status: 'paid', payment_intent: pi.id, ...(amount !== o.amount_pence || currency !== 'gbp' ? { amount_total: amount, amount_subtotal: amount, currency } : {}), ...(b.session || {}) };
-  const event = { id: 'evt_paytest_' + rid(14), object: 'event', api_version: s.api_version || '2026-11-18.endive', created: Math.floor(now() / 1000), livemode: false, type: b.event_type || 'checkout.session.completed', data: { object: session }, ...(b.event || {}) };
-  return { paid: true, payment_intent: pi.id, event, webhook: await deliver(hooks, env, ctx, origin, event) };
+  for (const id of accounts(env)) {
+    const l = await stripeV2<any>(env, 'GET', '/core/events', { object_id: id, limit: 20 }).catch(() => ({ data: [] }));
+    for (const ev of l.data || []) if (Date.parse(ev.created) >= since * 1000) { const { data: _data, ...thin } = ev; found.push(thin); }
+  }
+  const at = (ev: any) => (typeof ev.created === 'number' ? ev.created : Date.parse(ev.created) / 1000);
+  const known = new Set((await env.DB.prepare('SELECT id FROM paytest_events WHERE created >= ?').bind(since - 60).all<{ id: string }>()).results.map((r) => r.id));
+  const out = [];
+  for (const ev of found.filter((x) => !known.has(x.id)).sort((x, y) => at(x) - at(y))) {
+    const r = await deliver(hooks, env, ctx, origin, ev);
+    if (r.status < 500) await env.DB.prepare('INSERT OR IGNORE INTO paytest_events (id, account, type, created, status) VALUES (?, ?, ?, ?, ?)').bind(ev.id, ev.account || null, ev.type, Math.floor(at(ev)), r.status).run();
+    out.push({ id: ev.id, type: ev.type, account: ev.account || null, status: r.status, ...(r.json?.ignored ? { ignored: r.json.ignored } : {}), ...(r.json?.duplicate ? { duplicate: true } : {}) });
+  }
+  return { delivered: out.length, events: out };
 }
 
-function faultyWise(env: Env, plan: Record<string, string>, log: string[], hooks: { duringAccept?: () => Promise<unknown> } = {}): WiseApi {
-  const real = wise(env), used = new Set<string>();
-  const take = (k: string): string => {
-    const v = String(plan?.[k] || '');
-    if (!v) return '';
-    const always = v.endsWith('@always'), what = always ? v.slice(0, -7) : v;
-    if (!always && used.has(k)) return '';
-    used.add(k); log.push(`${k}:${what}`);
-    return what;
-  };
-  const lost = (k: string) => new WiseUnknown(`paytest: no answer to ${k}`);
-  const api: WiseApi = {
-    mode: real.mode,
-    async quote(a) {
-      const f = take('quote');
-      if (f === 'unknown') throw lost('quote');
-      if (f === 'no_balance') throw new WiseNoBalanceOption('paytest: balance option disabled');
-      if (f === 'rate_limited') { api.rateLimited = true; throw new WiseRateLimited('paytest: HTTP 429'); }
-      const q = await real.quote(a);
-      return f.startsWith('lower:') ? { ...q, targetAmount: Math.floor(q.targetAmount * (100 - Number(f.slice(6))) / 100) } : q;
-    },
-    ...(real.getQuote ? {
-      async getQuote(id: string) {
-        const q = await real.getQuote!(id);
-        const [what, qid] = String(plan?.getQuote || '').split('=');
-        if (!qid || qid !== id) return q;
-        log.push(`getQuote:${what}:${id}`);
-        if (what === 'rate_expired') return { ...q, rateType: 'FIXED', rateExpiresAt: now() - 60000 };
-        if (what === 'expired') return { ...q, status: 'EXPIRED' };
-        return q;
-      },
-    } : {}),
-    requirements: (q, c) => real.requirements(q, c),
-    async createRecipient(a) {
-      const f = take('createRecipient'), r = await real.createRecipient(a);
-      if (!f.startsWith('verify:')) return r;
-      const bar = f.indexOf('|accept'), acc = bar >= 0 ? f.slice(bar + 7) : null;
-      const [, type, outcome, ...name] = (bar >= 0 ? f.slice(0, bar) : f).split(':');
-      const quote = acc && acc.startsWith('=') ? acc.slice(1) : null;
-      return { ...r, verifications: [{ type, outcome, resolvedName: name.length ? name.join(':') : null, ...(acc !== null ? { requiresAcceptance: true } : {}) }], ...(acc !== null ? { confirmationQuoteId: quote } : {}) };
-    },
-    async deactivateRecipient(id) { if (take('deactivateRecipient') === 'unknown') throw lost('deactivateRecipient'); return real.deactivateRecipient(id); },
-    async acceptConfirmation(id, quoteId) {
-      const f = take('acceptConfirmation');
-      if (hooks.duringAccept) await hooks.duringAccept();
-      const entry = `acceptConfirmation:${id}:${quoteId || 'none'}`;
-      if (f === 'unknown') { log.push(entry + ':unknown'); throw lost('acceptConfirmation'); }
-      if (f.startsWith('refuse:')) { log.push(entry + ':refused'); throw Object.assign(new AppError(502, `Payout service: ${f.slice(7)}`, 'wise_error', f.slice(7)), { httpStatus: 422 }); }
-      if (f === 'ok') { log.push(entry + ':ok'); return; }
-      try { await real.acceptConfirmation(id, quoteId); log.push(entry + ':sandbox_ok'); }
-      catch (e) { log.push(entry + ':sandbox_refused:' + String((e as AppError).hint || (e as Error).message).slice(0, 120)); throw e; }
-    },
-    async createTransfer(a) {
-      const f = take('createTransfer');
-      if (f === 'unknown_before') throw lost('createTransfer');
-      if (f.startsWith('refuse:')) throw Object.assign(new AppError(502, `Payout service: ${f.slice(7)}`, 'wise_error', f.slice(7)), { httpStatus: 422 });
-      const tr = await real.createTransfer(a);
-      if (f === 'unknown_after') throw lost('createTransfer');
-      return tr;
-    },
-    async fund(id) {
-      const f = take('fund');
-      if (f === 'unknown_before') throw lost('fund');
-      if (f === 'created') return { status: 'CREATED' };
-      if (f.startsWith('rejected:')) return { status: 'REJECTED', errorCode: f.slice(9) };
-      if (f.startsWith('throw:')) throw Object.assign(new AppError(502, `Payout service: ${f.slice(6)}`, 'wise_error', f.slice(6)), { httpStatus: 403 });
-      const r = await real.fund(id);
-      if (f === 'unknown_after') throw lost('fund');
-      return r;
-    },
-    async transferRequirements(a) {
-      const f = take('transferRequirements');
-      if (f === 'unknown') throw lost('transferRequirements');
-      const list = await real.transferRequirements(a);
-      return f === 'purpose' ? [...list, { key: 'sourceOfFunds', required: true, refresh: false, values: [{ key: 'GIFT', name: 'A gift' }, { key: 'LOAN', name: 'A loan' }] }] : list;
-    },
-    async getTransfer(id) { if (take('getTransfer') === 'unknown') throw lost('getTransfer'); return real.getTransfer(id); },
-    async findTransfer(a) { if (take('findTransfer') === 'unknown') throw lost('findTransfer'); return real.findTransfer(a); },
-    async cancelTransfer(id) { if (take('cancelTransfer') === 'unknown') throw lost('cancelTransfer'); return real.cancelTransfer(id); },
-    async gbpBalance() { if (take('gbpBalance') === 'unknown') throw lost('gbpBalance'); return real.gbpBalance(); },
-  };
-  return api;
-}
-
-function leaseHandover(db: D1Database, unhold: string | null, rehold: { holder: string; ms: number } | null) {
-  const ACQ = 'WHERE job_locks.expires_at <= ?4 OR job_locks.holder = ?2', REL = 'DELETE FROM job_locks WHERE name = ? AND holder = ?';
-  const st = { ok: acquire.toString().includes(ACQ) && release.toString().includes(REL), db: db };
-  const bound = <T extends object>(t: T) => new Proxy(t, { get(o, k) { const v = Reflect.get(o, k, o); return typeof v === 'function' ? v.bind(o) : v; } });
-  const withBind = (real: D1PreparedStatement, bind: (...v: unknown[]) => D1PreparedStatement) =>
-    new Proxy(real, { get(o, k) { if (k === 'bind') return bind; const v = Reflect.get(o, k, o); return typeof v === 'function' ? v.bind(o) : v; } });
-  st.db = new Proxy(db, {
-    get(o, k) {
-      if (k !== 'prepare') { const v = Reflect.get(o, k, o); return typeof v === 'function' ? v.bind(o) : v; }
-      return (sql: string) => {
-        if (st.ok && unhold && sql.includes('INSERT INTO job_locks') && sql.includes(ACQ)) {
-          const sql2 = sql.replace(ACQ, `${ACQ} OR (job_locks.name = '${PAYOUT_LEASE}' AND job_locks.holder = ?5)`);
-          return withBind(o.prepare(sql2), (...v) => o.prepare(sql2).bind(...v, unhold));
-        }
-        if (st.ok && rehold && sql.trim() === REL) {
-          return withBind(o.prepare(sql), (...v) => {
-            if (v[0] !== PAYOUT_LEASE) return o.prepare(sql).bind(...v);
-            return o.prepare('UPDATE job_locks SET holder = ?, expires_at = ? WHERE name = ? AND holder = ?').bind(rehold.holder, now() + rehold.ms, v[0], v[1]);
-          });
-        }
-        return bound(o.prepare(sql));
-      };
-    },
-  });
-  return st;
-}
-
+// ---- scheduled jobs on demand -------------------------------------------------------------------------------------
 const JOBS: Record<string, (env: Env) => Promise<unknown>> = {
   'stripe events': (env) => retryStripeEvents(env),
-  'cash in transit': (env) => reconcileCash(env),
-  'processing fees': (env) => fillProcessingFees(env, 50),
-  'risk model': async (env) => runRiskQueue(env, await getSettings(env)),
-  'refund exchange': (env) => fillRefundFx(env),
-  payouts: async (env) => runPayouts(env, await getSettings(env)),
+  'sale charges': (env) => readSaleCharges(env),
+  'sale risk retry': (env) => retrySaleRisk(env),
+  'takedown awards': (env) => finishTakedowns(env),
   'removal refunds': (env) => removalRefunds(env),
+  'risk model': async (env) => runRiskQueue(env, await getSettings(env)),
   'risk daily': async (env) => dailyRisk(env, await getSettings(env)),
-  'final settlements': (env) => settlementRounds(env),
 };
 
 async function cron(hooks: PlatformHooks, env: Env, line: string, allowAi = false) {
@@ -376,95 +310,75 @@ async function cron(hooks: PlatformHooks, env: Env, line: string, allowAi = fals
   return (await env.DB.prepare('SELECT job, last_run_at, last_ok_at, last_error, last_error_at FROM job_runs WHERE last_run_at >= ? ORDER BY job').bind(t).all()).results;
 }
 
-async function wiseCall(env: Env, method: string, path: string, body?: string) {
-  const r = await fetch(String(env.WISE_API_BASE).replace(/\/$/, '') + path, { method, headers: { authorization: `Bearer ${env.WISE_API_TOKEN}`, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body || undefined });
-  const text = await r.text(); let json: any = null; try { json = JSON.parse(text); } catch { /* not JSON */ }
-  return { status: r.status, json, text: json ? undefined : text.slice(0, 600) };
-}
-
-let wiseKeys: { priv: CryptoKey; pem: string } | null = null;
-async function wiseEvent(hooks: PlatformHooks, env: Env, origin: string, b: any) {
-  if (!wiseKeys) {
-    const kp = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']) as CryptoKeyPair;
-    const der = new Uint8Array(await crypto.subtle.exportKey('spki', kp.publicKey) as ArrayBuffer);
-    wiseKeys = { priv: kp.privateKey, pem: '-----BEGIN PUBLIC KEY-----\n' + btoa(String.fromCharCode(...der)) + '\n-----END PUBLIC KEY-----' };
-  }
-  const payload = typeof b.raw === 'string' ? b.raw : JSON.stringify(b.event || {});
-  const sig = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', wiseKeys.priv, new TextEncoder().encode(b.tamper ? payload + ' ' : payload)))));
-  const h: Record<string, string> = { 'content-type': 'application/json', 'user-agent': 'paytest' };
-  if (!b.unsigned) h['x-signature-sha256'] = sig;
-  if (b.delivery) h['x-delivery-id'] = String(b.delivery);
-  const e = b.own_key ? env : { ...env, WISE_WEBHOOK_PUBLIC_KEY: wiseKeys.pem };
-  const waits: Promise<unknown>[] = [];
-  const c2 = { waitUntil: (p: Promise<unknown>) => { waits.push(p); }, passThroughOnException: () => {}, props: {} } as unknown as Ctx;
-  const r = await jsonOf(await hooks.fetch(new Request(origin + '/api/wise/webhook', { method: 'POST', headers: h, body: payload }), e, c2));
-  await Promise.allSettled(waits);
-  return r;
-}
-
+// ---- state & env inspection ---------------------------------------------------------------------------------------
 async function state(env: Env, q: URLSearchParams) {
   const all = async (sql: string, ...p: unknown[]) => (await env.DB.prepare(sql).bind(...p).all()).results as any[];
   const out: any = {};
   const creator = q.get('creator'), buyer = q.get('buyer'), purchase = q.get('purchase');
   if (creator) {
-    const s = await getSettings(env);
-    out.balance = await balanceOf(env, creator);
-    out.withdrawable = await withdrawable(env, s, creator).then((w) => ({ reserve: w.reserve, available: w.available })).catch((e) => ({ error: String((e as Error).message) }));
-    out.ledger = await all('SELECT id, kind, amount_cents, ref, available_at, evidence_hold, event_key, note, created_at FROM creator_ledger WHERE user_id = ? ORDER BY id DESC LIMIT 200', creator);
-    out.sales = await all('SELECT id, project_id, user_id, status, price_cents, fee_cents, net_cents, currency, presentment_currency, presentment_amount, payment_intent, risk_hold, settlement_issue, processing_cents, refunded_cents, dispute_ref, dispute_open_at, efw_ref, radar_level, created_at FROM purchases WHERE owner_id = ? ORDER BY created_at DESC LIMIT 100', creator);
-    out.payouts = await all('SELECT * FROM payouts WHERE user_id = ? ORDER BY requested_at DESC LIMIT 50', creator);
-    out.profile = await env.DB.prepare('SELECT * FROM payout_profiles WHERE user_id = ?').bind(creator).first();
+    out.seller = await env.DB.prepare('SELECT stripe_account, stripe_country, stripe_charges_enabled, stripe_requirements_due, seller_agreement_version, selling_locked_at FROM users WHERE id = ?').bind(creator).first();
+    out.sales = await all('SELECT id, project_id, user_id, status, price_cents, fee_cents, net_cents, currency, stripe_account, presentment_currency, presentment_amount, payment_intent, refunded_cents, dispute_ref, dispute_open_at, dispute_outcome, efw_ref, radar_level, risk_flags, created_at FROM purchases WHERE owner_id = ? ORDER BY created_at DESC LIMIT 100', creator);
+    out.skill_sales = await all('SELECT id, project_id, user_id, status, price_cents, fee_cents, net_cents, stripe_account, payment_intent, refunded_cents, created_at FROM skill_purchases WHERE owner_id = ? ORDER BY created_at DESC LIMIT 100', creator);
     out.risk_cases = await all('SELECT * FROM risk_cases WHERE creator_id = ?', creator).catch(() => []);
   }
   if (buyer) {
-    out.orders = await all('SELECT id, kind, project_id, amount_pence, status, session_id, paid_at, created_at FROM orders WHERE user_id = ? ORDER BY created_at DESC LIMIT 50', buyer);
-    out.purchases = await all('SELECT id, project_id, owner_id, status, price_cents, payment_intent, refunded_cents, dispute_ref, created_at FROM purchases WHERE user_id = ? ORDER BY created_at DESC LIMIT 50', buyer);
+    out.orders = await all('SELECT id, kind, project_id, amount_cents, platform_cents, creator_cents, stripe_account, status, session_id, paid_at, created_at FROM orders WHERE user_id = ? ORDER BY created_at DESC LIMIT 50', buyer);
+    out.purchases = await all('SELECT id, project_id, owner_id, status, price_cents, stripe_account, payment_intent, refunded_cents, dispute_ref, created_at FROM purchases WHERE user_id = ? ORDER BY created_at DESC LIMIT 50', buyer);
     out.refund_requests = await all('SELECT * FROM refund_requests WHERE user_id = ? ORDER BY created_at DESC LIMIT 50', buyer).catch(() => []);
     out.payment_failures = await all('SELECT * FROM payment_failures WHERE buyer_id = ? ORDER BY created_at DESC LIMIT 20', buyer).catch(() => []);
   }
   if (purchase) {
     out.purchase = await env.DB.prepare('SELECT * FROM purchases WHERE id = ?').bind(purchase).first();
-    out.ledger = await all('SELECT id, kind, amount_cents, available_at, evidence_hold, event_key, note FROM creator_ledger WHERE ref = ? ORDER BY id', purchase);
-    out.journal = await all('SELECT entry, kind, account, amount FROM finance_journal WHERE ref = ? ORDER BY id', purchase);
-    out.journal_sum = out.journal.reduce((n: number, r: any) => n + r.amount, 0);
     out.refunds = out.purchase?.payment_intent ? await all('SELECT * FROM stripe_refunds WHERE payment_intent = ?', out.purchase.payment_intent).catch(() => []) : [];
   }
   if (q.get('events')) {
-    out.stripe_events = await all('SELECT id, type, received_at, processed_at, attempts, error FROM stripe_events ORDER BY received_at DESC LIMIT ?', Math.min(200, Number(q.get('events')) || 30));
-    out.wise_events = await all('SELECT * FROM wise_events ORDER BY rowid DESC LIMIT ?', Math.min(200, Number(q.get('events')) || 30)).catch(() => []);
+    out.stripe_events = await all('SELECT id, type, stripe_account, payment_intent, received_at, processed_at, attempts, error FROM stripe_events ORDER BY received_at DESC LIMIT ?', Math.min(200, Number(q.get('events')) || 30));
     out.jobs = await all('SELECT job, last_run_at, last_ok_at, last_error, last_error_at, runs FROM job_runs ORDER BY job');
   }
   if (q.get('users')) out.users = await all('SELECT * FROM paytest_users ORDER BY created_at DESC LIMIT 100');
-  if (q.get('books')) {
-    out.journal_total = (await env.DB.prepare('SELECT COALESCE(SUM(amount), 0) AS n FROM finance_journal').first<{ n: number }>())?.n;
-    out.accounts = await all('SELECT account, SUM(amount) AS amount, COUNT(*) AS n FROM finance_journal GROUP BY account ORDER BY account');
-    out.unbalanced_entries = await all('SELECT ref, entry, SUM(amount) AS off FROM finance_journal GROUP BY ref, entry HAVING SUM(amount) != 0 LIMIT 20');
-  }
   return out;
 }
 
 async function envReport(env: Env) {
   const e = env as unknown as Record<string, unknown>;
-  const names = ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'WISE_API_BASE', 'WISE_API_TOKEN', 'WISE_PROFILE_ID', 'WISE_WEBHOOK_PUBLIC_KEY', 'SESSION_SECRET', 'TEST_MAIL_TOKEN', 'PAYTEST_KEY'];
+  const names = ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'STRIPE_CONNECT_WEBHOOK_SECRET', 'STRIPE_ACCOUNTS_WEBHOOK_SECRET', 'SESSION_SECRET', 'TEST_MAIL_TOKEN', 'PAYTEST_KEY', 'PAYTEST_ACCOUNTS'];
   const bal = await stripe<any>(env, 'GET', '/balance').catch((x) => ({ error: String((x as Error).message) }));
   const acct = await stripe<any>(env, 'GET', '/account').catch(() => null);
-  const wb = await wiseCall(env, 'GET', `/v4/profiles/${env.WISE_PROFILE_ID}/balances?types=STANDARD`).catch((x) => ({ status: 0, json: null, text: String((x as Error).message) }));
   const s = await getSettings(env);
+  const sellers = await Promise.all(accounts(env).map(async (id) => {
+    const a = await stripeV2<any>(env, 'GET', `/core/accounts/${id}`, { include: ['configuration.merchant', 'identity', 'defaults'] }).catch((x) => ({ error: String((x as Error).message).slice(0, 200) }));
+    return { id, country: a.identity?.country || null, currency: a.defaults?.currency || null, card_payments: a.configuration?.merchant?.capabilities?.card_payments?.status || null, fees: a.defaults?.responsibilities?.fees_collector || null, losses: a.defaults?.responsibilities?.losses_collector || null, dashboard: a.dashboard || null, error: a.error || null };
+  }));
   return {
-    sandbox_only: sandboxProblem(env) === null, problem: sandboxProblem(env),
+    sandbox_only: sandboxProblem(env) === null,
+    problem: sandboxProblem(env),
+    currency: 'usd',
+    payment_model: 'stripe_connect_direct',
+    webhooks: {
+      platform: !!env.STRIPE_WEBHOOK_SECRET,
+      connect: !!env.STRIPE_CONNECT_WEBHOOK_SECRET,
+      accounts: !!env.STRIPE_ACCOUNTS_WEBHOOK_SECRET,
+    },
     stripe: { key_mode: keyMode(env), api_base: env.STRIPE_API_BASE || 'https://api.stripe.com', livemode: bal.livemode ?? null, account: acct?.id || null, default_currency: acct?.default_currency || null, error: bal.error || null },
-    wise: { base: env.WISE_API_BASE, mode: wiseMode(env), profile: env.WISE_PROFILE_ID, reachable: wb.status === 200, balances: Array.isArray(wb.json) ? wb.json.map((x: any) => ({ currency: x.currency, amount: x.amount?.value })) : null, error: wb.status === 200 ? null : wb.text || wb.status },
+    sellers,
     variables_set: Object.fromEntries(names.map((n) => [n, !!e[n]])),
     origins: { play: env.PUBLIC_ORIGIN, creator: env.CREATOR_ORIGIN, admin: env.ADMIN_ORIGIN },
-    settings: { payouts_enabled: s.payouts_enabled, paid_games_enabled: s.paid_games_enabled, earnings_hold_days: s.earnings_hold_days, platform_fee_percent: s.platform_fee_percent, payout_min_cents: s.payout_min_cents, dispute_fee_cents: s.dispute_fee_cents },
-    crons: ['* * * * *', '*/10 * * * *', '7,17,27,37,47,57 * * * *', '17 3 * * *'], background_ai_guarded: true, jobs_on_demand: Object.keys(JOBS),
+    settings: { paid_games_enabled: s.paid_games_enabled, paid_skills_enabled: s.paid_skills_enabled, usd_prices_confirmed: s.usd_prices_confirmed, platform_fee_percent: s.platform_fee_percent, platform_fee_open_percent: s.platform_fee_open_percent, skill_fee_percent: s.skill_fee_percent },
+    crons: ['* * * * *', '*/10 * * * *', '4,14,24,34,44,54 * * * *', '7,17,27,37,47,57 * * * *', '17 3 * * *'],
+    background_ai_guarded: true,
+    jobs_on_demand: Object.keys(JOBS),
   };
 }
 
+// ---- /t/* router --------------------------------------------------------------------------------------------------
 /** Handles all `/t` and `/t/*` paytest harness routes. Authenticates `PAYTEST_KEY` first, then enforces fail-closed sandbox safety. */
 export async function handlePaytestRequest(req: Request, rawEnv: Env, ctx: Ctx, hooks: PlatformHooks): Promise<Response> {
   const url = new URL(req.url);
-  const origin = url.origin, p = url.pathname.replace(/^\/t\/?/, ''), m = req.method;
+  const origin = rawEnv.PUBLIC_ORIGIN && !/workers\.dev$/.test(url.hostname) ? rawEnv.PUBLIC_ORIGIN : url.origin;
+  const p = url.pathname.replace(/^\/t\/?/, '');
+  const m = req.method;
+
+  // 1. Constant-time PAYTEST_KEY authentication FIRST (always 401 before revealing config state)
   const k = paytestKey(rawEnv);
   const cookieKey = (req.headers.get('cookie') || '').match(/(?:^|;\s*)paytest=([^;]+)/)?.[1] || '';
   const queryKey = url.searchParams.get('key') || '';
@@ -475,25 +389,38 @@ export async function handlePaytestRequest(req: Request, rawEnv: Env, ctx: Ctx, 
   if (k.length < 24 || (!safeEqual(headerKey, k) && !safeEqual(cookieKey, k))) {
     return J({ error: 'The payments test harness needs its key (x-paytest-key, or /t/?key=...).' }, 401);
   }
+
+  // 2. Fail-closed sandbox safety check (refuses live Stripe keys, prod origins, CF_API_TOKEN, EMAIL)
   const safetyProblems = sandboxConfigProblems(rawEnv);
   if (safetyProblems.length) {
     return J({ error: `The payments test harness refuses to run: ${safetyProblems.join('; ')}.` }, 503);
   }
+
   const env = withOutbox(rawEnv);
   const body = async () => (m === 'GET' || m === 'HEAD' ? {} : await req.json<any>().catch(() => ({})));
 
+  // 3. POST /t/ai decoupled from Stripe credentials (uses default $0.00 sandbox-mock unless sandbox_real_ai_enabled === 'true')
   if (p === 'ai' && m === 'POST') {
-    const b = await body(), e = { ...env, ...('gateway' in b ? { AI_GATEWAY_ID: String(b.gateway || '') } : {}) } as Env;
+    const b = await body();
     const started = Date.now();
     const task = String(b.task || 'implementation_summary') as TaskId, models = Array.isArray(b.models) ? b.models.map(String) : undefined;
     const fail = (x: unknown) => ({ error: String((x as Error)?.message || x) });
     const r = AI_TASKS[task]?.kind === 'decide'
-      ? await aiDecideTask(e, task, b.state ?? {}, b.questions || {}, b.extra || {}, models).catch(fail)
-      : await aiWrite(e, task, String(b.system || 'Answer in five words or fewer.'), String(b.text || 'Say hello to the HearthCade AI Gateway.'), Number(b.max) || 40, models).catch(fail);
-    const last = await env.DB.prepare('SELECT model, ok, error, ms, tokens_in FROM ai_calls WHERE at >= ? ORDER BY id DESC LIMIT 8').bind(started).all().catch(() => null);
-    return J({ gateway: e.AI_GATEWAY_ID || null, result: r, logId: (e.AI as any)?.aiGatewayLogId ?? null, calls: last?.results ?? null });
+      ? await aiDecideTask(env, task, b.state ?? {}, b.questions || {}, b.extra || {}, models).catch(fail)
+      : await aiWrite(env, task, String(b.system || 'Answer in five words or fewer.'), String(b.text || 'Say hello to the HearthCade AI Gateway.'), Number(b.max) || 40, models).catch(fail);
+    const last = await env.DB.prepare('SELECT model, provider, ok, error, ms, tokens_in, tokens_out, cost_micro FROM ai_calls WHERE at >= ? ORDER BY id DESC LIMIT 8').bind(started).all<{ provider?: string }>().catch(() => null);
+    const calls = last?.results ?? null;
+    const usedRealAi = Array.isArray(calls) && calls.some((c) => c.provider === 'workers-ai');
+    return J({
+      gateway: usedRealAi ? (String(env.AI_GATEWAY_ID || '').trim() || null) : null,
+      mode: usedRealAi ? 'workers-ai' : 'sandbox-mock',
+      result: r,
+      logId: null,
+      calls,
+    });
   }
 
+  // 4. Stripe Connect sandbox check for /t/env and payment routes
   const problem = sandboxProblem(env);
   if (problem) return J({ error: `The payments test harness refuses to run: ${problem}.` }, 503);
   await ready(env);
@@ -504,90 +431,40 @@ export async function handlePaytestRequest(req: Request, rawEnv: Env, ctx: Ctx, 
   if (p === 'two-factor' && m === 'POST') return J(await twoFactor(hooks, env, ctx, origin, String((await body()).user || '')));
   if (p === 'pay' && m === 'POST') return J(await pay(hooks, env, ctx, origin, await body()));
   if (p === 'event' && m === 'POST') { const b = await body(); return J(await deliver(hooks, env, ctx, origin, b.event || b, b.event ? b : {})); }
-  if (p === 'cron' && m === 'POST') { const b = await body(); return J({ ran: await cron(hooks, env, String(b.cron || '*/10 * * * *'), b.ai === true) }); }
+  if (p === 'cron' && m === 'POST') { const b = await body(); return J({ ran: await cron(hooks, env, String(b.cron || '*/10 * * * *'), false) }); }
   if (p === 'job' && m === 'POST') {
     const b = await body(), name = String(b.job || ''), fn = JOBS[name];
     if (!fn) return J({ error: 'unknown job', jobs: Object.keys(JOBS) }, 400);
     let result: unknown = null;
-    const faults: string[] = [];
-    const rehold = name === 'payouts' && b.rehold?.holder ? { holder: String(b.rehold.holder), ms: Math.min(600000, Number(b.rehold.ms) || 180000) } : null;
-    const hand = name === 'payouts' ? leaseHandover(env.DB, b.unhold ? String(b.unhold) : null, rehold) : null;
-    const renv = hand ? { ...env, DB: hand.db } as Env : env;
-    const run = name === 'payouts' && (b.wise || b.max) ? async () => runPayouts(renv, await getSettings(env), b.wise ? faultyWise(renv, b.wise, faults) : wise(renv), Number(b.max) || 20)
-      : name === 'risk model' && b.max ? async () => runRiskQueue(renv, await getSettings(env), Math.max(1, Math.min(40, Number(b.max) || 1)))
-      : () => fn(renv);
-    if (name === 'payouts' && b.unhold && !hand?.ok) await env.DB.prepare('DELETE FROM job_locks WHERE name = ? AND holder = ?').bind(PAYOUT_LEASE, String(b.unhold)).run();
+    const run = name === 'risk model' && b.max ? async () => runRiskQueue(env, await getSettings(env), Math.max(1, Math.min(40, Number(b.max) || 1))) : () => fn(env);
     await runJob(env, name, async () => { result = await run(); });
-    const held = rehold ? !!(await acquire(env, PAYOUT_LEASE, rehold.ms, rehold.holder)) : undefined;
-    return J({ job: name, result, faults, held, handover: hand ? hand.ok : undefined, run: await env.DB.prepare('SELECT * FROM job_runs WHERE job = ?').bind(name).first() });
+    return J({ job: name, result, run: await env.DB.prepare('SELECT * FROM job_runs WHERE job = ?').bind(name).first() });
   }
-  if (p === 'payout' && m === 'POST') {
-    const b = await body(), faults: string[] = [], api = faultyWise(env, b.wise || {}, faults), s = await getSettings(env), user = String(b.user || '');
-    try {
-      const result = b.action === 'bind' ? await bindRecipient(env, s, user, { type: b.type, details: b.details }, api)
-        : b.action === 'request' ? await requestPayout(env, s, user, Number(b.amount_pence), api)
-        : b.action === 'authorize' ? await authorizePayout(env, user, String(b.id || ''), api)
-        : null;
-      if (result === null) return J({ error: 'action is bind, request or authorize' }, 400);
-      return J({ ok: true, result, faults });
-    } catch (e) {
-      const a = e as AppError & { fields?: unknown };
-      if (!(e instanceof AppError)) throw e;
-      return J({ ok: false, status: a.status, code: a.code, error: a.message, hint: a.hint ?? null, fields: a.fields ?? null, faults }, 200);
-    }
-  }
-  if (p === 'checks' && m === 'POST') {
-    const b = await body(), faults: string[] = [], user = String(b.user || ''), s = await getSettings(env);
-    const during = b.during && typeof b.during === 'object' ? b.during : null;
-    let rebound: unknown = null;
-    const checkHooks = during ? { duringAccept: async () => {
-      try { const pr = await bindRecipient(env, s, user, { type: during.type, details: during.details }, faultyWise(env, during.wise || {}, faults)); rebound = { ok: true, recipient: pr.wise_recipient_id, verification_status: pr.verification_status }; }
-      catch (e) { rebound = { ok: false, error: String((e as Error).message).slice(0, 200), code: (e as AppError).code ?? null }; }
-    } } : {};
-    try {
-      const profile = await recordChecks(env, String(b.admin || 'paytest'), user, b.body || {}, faultyWise(env, b.wise || {}, faults, checkHooks));
-      return J({ ok: true, profile, faults, rebound });
-    } catch (e) {
-      if (!(e instanceof AppError)) throw e;
-      return J({ ok: false, status: e.status, code: e.code, error: e.message, hint: e.hint ?? null, faults, rebound }, 200);
-    }
-  }
-  if (p === 'license-book' && m === 'POST') {
-    const b = await body();
-    const payment = await env.DB.prepare("SELECT p.id, COALESCE(p.order_id, (SELECT o.id FROM orders o WHERE o.session_id = p.provider_ref)) AS order_id FROM payments p WHERE p.id = ? AND p.kind = 'creator_fee'").bind(String(b.payment || '')).first<{ id: string; order_id: string | null }>();
-    if (!payment) return J({ ok: false, error: 'no such license payment' });
-    const pi = await stripe<any>(env, 'GET', '/payment_intents/' + encodeURIComponent(String(b.payment_intent || '')));
-    if (!payment.order_id || pi?.metadata?.order_id !== payment.order_id) return J({ ok: false, error: 'the payment intent is not the one paid for this license' });
-    const action = String(b.action || 'refunds');
-    if (action === 'refunds') return J({ ok: true, statements: await bookLicenseRefunds(env, payment.id, pi.id) });
-    if (action === 'dispute' || action === 'dispute_won') { await bookLicenseChange(env, payment.id, action === 'dispute' ? 'license_dispute' : 'license_dispute_won'); return J({ ok: true }); }
-    return J({ ok: false, error: 'unknown action' });
-  }
+  if (p === 'pull' && m === 'POST') { const b = await body(); return J(await pull(hooks, env, ctx, origin, Number(b.since) || Math.floor(now() / 1000) - 600)); }
+  if (p === 'seller' && m === 'POST') { const b = await body(); return J(await giveSeller(env, String(b.user || ''), b.seller ? String(b.seller) : undefined)); }
   if (p === 'dispute' && m === 'POST') {
     const b = await body();
-    const pi = await stripe<any>(env, 'GET', '/payment_intents/' + encodeURIComponent(String(b.payment_intent || '')));
+    const sold = await env.DB.prepare('SELECT stripe_account FROM purchases WHERE payment_intent = ?1 UNION ALL SELECT stripe_account FROM skill_purchases WHERE payment_intent = ?1').bind(String(b.payment_intent || '')).first<{ stripe_account: string | null }>();
+    const pi = await stripe<any>(env, 'GET', '/payment_intents/' + encodeURIComponent(String(b.payment_intent || '')), {}, { account: sold?.stripe_account });
     if (!pi?.id || pi.status !== 'succeeded') return J({ ok: false, error: 'not a succeeded payment intent of this sandbox' });
     if (!/^dp_paytest_/.test(String(b.id || ''))) return J({ ok: false, error: 'the dispute id must start with dp_paytest_' });
     const d = { id: String(b.id), status: String(b.status || 'needs_response'), amount: Number(b.amount), currency: String(b.currency || pi.currency), reason: 'general', payment_intent: pi.id, balance_transactions: Array.isArray(b.balance_transactions) ? b.balance_transactions : [] };
     return J({ ok: true, result: await applyDispute(env, d) });
   }
-  if (p === 'lease' && m === 'POST') {
-    const b = await body(), holder = String(b.holder || 'paytest');
-    if (b.action === 'drop') { await release(env, { name: PAYOUT_LEASE, holder, ttlMs: 0 }); return J({ held: false }); }
-    const l = await acquire(env, PAYOUT_LEASE, Math.min(600000, Number(b.ms) || 180000), holder);
-    return J({ held: !!l, lock: await env.DB.prepare('SELECT holder, expires_at FROM job_locks WHERE name = ?').bind(PAYOUT_LEASE).first() });
-  }
-  if (p === 'exposure') return J({ exposure: await reserveFloor(env, { ...(await getSettings(env)), payout_reserve_floor_cents: 0 }) });
   if (p === 'state') return J(await state(env, url.searchParams));
   if (p === 'mail' && m === 'GET') {
     await env.DB.prepare(MAIL_TABLE).run();
-    const rows = (await env.DB.prepare('SELECT at, to_addr AS "to", subject, text FROM paytest_mail ORDER BY id DESC LIMIT 200').all()).results;
-    return J({ mail: rows.length ? rows : getOutbox().slice().reverse() });
-  }
-  if (p === 'mature' && m === 'POST') {
-    const b = await body(), t = now();
-    const r = await env.DB.prepare('UPDATE creator_ledger SET available_at = ? WHERE user_id = ? AND available_at > ?').bind(t - 1000, String(b.creator || ''), t).run();
-    return J({ ok: true, rows: r.meta.changes });
+    const rows = (await env.DB.prepare('SELECT at, to_addr AS "to", subject, text FROM paytest_mail ORDER BY id DESC LIMIT 200').all<{ at: number; to: string; subject: string; text: string }>()).results;
+    const sbx = (await readSandboxInbox(env, 'email', { limit: 200 }).catch(() => [])).map((m) => ({
+      at: Number(m.at) || 0,
+      to: String(m.to || ''),
+      subject: String(m.subject || ''),
+      text: String(m.text || ''),
+    }));
+    const merged = [...sbx, ...rows]
+      .sort((a, b) => (b.at || 0) - (a.at || 0))
+      .slice(0, 200);
+    return J({ mail: merged.length ? merged : getOutbox().slice().reverse() });
   }
   if (p === 'sql' && m === 'POST') {
     const b = await body(), sql = String(b.sql || '');
@@ -596,30 +473,29 @@ export async function handlePaytestRequest(req: Request, rawEnv: Env, ctx: Ctx, 
     catch (e) { return J({ error: String((e as Error).message) }, 400); }
   }
   if (p.startsWith('stripe/')) {
-    const path = '/' + p.slice(7), params = m === 'GET' ? Object.fromEntries(url.searchParams) : await body();
-    if (m === 'DELETE') { const r = await fetch('https://api.stripe.com/v1' + path, { method: 'DELETE', headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY}` } }); return J(await r.json(), r.status); }
-    try { return J(await stripe(env, m === 'GET' ? 'GET' : 'POST', path, params)); }
+    const path = '/' + p.slice(7), params = m === 'GET' ? Object.fromEntries(url.searchParams) : await body(), as = req.headers.get('x-paytest-account'), account = isAccountId(as) ? as : null;
+    if (m === 'DELETE') { assertSandboxStripe(env); const r = await fetch('https://api.stripe.com/v1' + path, { method: 'DELETE', headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, ...(account ? { 'stripe-account': account } : {}) } }); return J(await r.json(), r.status); }
+    try { return J(path.startsWith('/v2/') ? await stripeV2(env, m === 'GET' ? 'GET' : 'POST', path.slice(3), params) : await stripe(env, m === 'GET' ? 'GET' : 'POST', path, params, { account })); }
     catch (e) { return J({ error: String((e as Error).message), code: (e as any)?.stripeCode || null }, 400); }
   }
   if (p === 'unblock' && m === 'POST') {
     const removed: string[] = [];
-    const lists = await stripe<any>(env, 'GET', '/radar/value_lists', { limit: 100 });
-    for (const alias of ['card_fingerprint_blocklist', 'email_blocklist']) {
-      const vl = (lists.data || []).find((v: any) => v.alias === alias);
-      const l = vl ? await stripe<any>(env, 'GET', '/radar/value_list_items', { value_list: vl.id, limit: 100 }) : { data: [] };
-      for (const it of l.data || []) { await fetch('https://api.stripe.com/v1/radar/value_list_items/' + it.id, { method: 'DELETE', headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY}` } }); removed.push(`${alias}:${it.id}`); }
+    for (const account of [null, ...accounts(env)]) {
+      const lists = await stripe<any>(env, 'GET', '/radar/value_lists', { limit: 100 }, { account }).catch(() => ({ data: [] }));
+      for (const alias of ['card_fingerprint_blocklist', 'email_blocklist']) {
+        const vl = (lists.data || []).find((v: any) => v.alias === alias);
+        const l = vl ? await stripe<any>(env, 'GET', '/radar/value_list_items', { value_list: vl.id, limit: 100 }, { account }) : { data: [] };
+        for (const it of l.data || []) { assertSandboxStripe(env); await fetch('https://api.stripe.com/v1/radar/value_list_items/' + it.id, { method: 'DELETE', headers: { authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, ...(account ? { 'stripe-account': account } : {}) } }); removed.push(`${account || 'platform'}:${alias}:${it.id}`); }
+      }
     }
     return J({ removed });
   }
-  if (p === 'wise-event' && m === 'POST') return J(await wiseEvent(hooks, env, origin, await body()));
-  if (p.startsWith('wise/')) return J(await wiseCall(env, m, '/' + p.slice(5) + url.search, m === 'GET' ? undefined : await req.text()));
-  if (p.startsWith('tb/')) return J(await tbRoute(req, env, ctx, origin, p.slice(3), hooks.fetch));
   if (p.startsWith('as/')) {
     const i = p.indexOf('/', 3), user = p.slice(3, i < 0 ? undefined : i), path = (i < 0 ? '/' : p.slice(i)) + url.search;
     if (!(await env.DB.prepare('SELECT 1 FROM users WHERE id = ?').bind(user).first())) return J({ error: 'no such account' }, 404);
     const raw = m === 'GET' || m === 'HEAD' ? undefined : await req.text();
     const pass: Record<string, string> = {};
-    for (const h of ['content-type', 'stripe-signature', 'x-signature-sha256', 'x-delivery-id', 'idempotency-key']) { const v = req.headers.get(h); if (v) pass[h] = v; }
+    for (const h of ['content-type', 'stripe-signature', 'idempotency-key']) { const v = req.headers.get(h); if (v) pass[h] = v; }
     return call(hooks, env, ctx, origin, { method: m, path, raw, user, ip: req.headers.get('x-paytest-ip') || undefined, fresh: req.headers.get('x-paytest-fresh') === '1', headers: pass, country: req.headers.get('x-paytest-country') || undefined, region: req.headers.get('x-paytest-region') || undefined });
   }
   return J({ error: 'Unknown test route.' }, 404);

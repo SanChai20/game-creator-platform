@@ -1,7 +1,7 @@
 // Integration tests for Wave 2 Jam Prizes API routes (src/routes/api.ts, src/routes/admin.ts),
 // Phase 1B promo_holds checkout/slow-pay/expiry/blocked-refund lifecycle, term->lifetime license checkout,
-// /api/me has_earnings, dual-pool payouts, admin official jam/judge/jury/freeze/award routes, and Cron wiring.
-// Real migrations, in-memory SQLite, stubbed Stripe/Wise HTTP fetch.
+// /api/me has_earnings, cash claims, admin official jam/judge/jury/freeze/award routes, and Cron wiring.
+// Real migrations, in-memory SQLite, stubbed Stripe HTTP fetch.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -21,8 +21,7 @@ const { admin } = await import('../src/routes/admin.ts');
 const { withLicense } = await import('../src/license.ts');
 const { runJamJudgeTick, runJamAwardsTick, bindPassToProject } = await import('../src/jam-prizes.ts');
 const { SLOW_PAY_HOLD_MS } = await import('../src/coupons.js');
-const { seedFixtureCreator, bindRecipient } = await import('../src/payouts.ts');
-const { mockWise } = await import('../src/wise.ts');
+const { savePayee } = await import('../src/prize-payee.ts');
 const { getSettings, putSettings } = await import('../src/settings.ts');
 
 function d1() {
@@ -63,9 +62,9 @@ function makeStripeMock() {
           const m = /^metadata\[([^\]]+)\]$/.exec(k);
           if (m) metadata[m[1]] = v;
         }
-        const sess = { id, url: `https://checkout.stripe.test/${id}`, status: 'open', payment_status: 'unpaid', amount_subtotal: unitAmount, amount_total: unitAmount, currency: 'gbp', expires_at: expiresAt, metadata };
+        const sess = { id, url: `https://checkout.stripe.test/${id}`, status: 'open', payment_status: 'unpaid', amount_subtotal: unitAmount, amount_total: unitAmount, currency: 'usd', expires_at: expiresAt, metadata };
         sessions.set(id, sess);
-        createdPayloads.push({ id, unitAmount, expiresAt, metadata, params });
+        createdPayloads.push({ id, unitAmount, expiresAt, metadata, params, account: new Headers(init.headers).get('stripe-account') });
         return Response.json(sess);
       }
       const getMatch = /^\/v1\/checkout\/sessions\/([^/]+)$/.exec(u.pathname);
@@ -75,26 +74,10 @@ function makeStripeMock() {
         return Response.json(s);
       }
       if (method === 'POST' && u.pathname === '/v1/refunds') {
-        const ref = { id: `re_test_${refunds.length + 1}`, payment_intent: params.payment_intent, amount: Number(params.amount || 0) || 1000, currency: 'gbp', status: 'succeeded' };
+        const ref = { id: `re_test_${refunds.length + 1}`, payment_intent: params.payment_intent, amount: Number(params.amount || 0) || 1000, currency: 'usd', status: 'succeeded', account: new Headers(init.headers).get('stripe-account') };
         refunds.push(ref);
         return Response.json(ref);
       }
-    }
-    if (u.hostname === 'api.sandbox.transferwise.tech') {
-      if (u.pathname.includes('/quotes')) {
-        const body = JSON.parse(String(init.body || '{}'));
-        const amt = Number(body.sourceAmount || 150);
-        return Response.json({
-          id: `qt_${++seq}`,
-          sourceCurrency: 'GBP',
-          targetCurrency: body.targetCurrency || 'GBP',
-          sourceAmount: amt,
-          rate: 1,
-          expirationTime: new Date(Date.now() + 30 * 60_000).toISOString(),
-          paymentOptions: [{ payIn: 'BALANCE', payOut: 'BANK_TRANSFER', disabled: false, fee: { total: 0.5 }, sourceAmount: amt, targetAmount: amt - 0.5 }],
-        });
-      }
-      return Response.json({});
     }
     return Response.json({});
   };
@@ -110,9 +93,6 @@ async function createHarness() {
     SESSION_SECRET: 'test-session-secret',
     STRIPE_API_BASE: 'https://api.stripe.com',
     STRIPE_SECRET_KEY: 'sk_test_123',
-    WISE_API_BASE: 'https://api.sandbox.transferwise.tech',
-    WISE_API_TOKEN: 'wise_tok',
-    WISE_PROFILE_ID: '12345',
     PUBLIC_ORIGIN: 'https://hearthcade.com',
     DEPLOY_DRIVER: 'local',
     DEV_MAIL: '1',
@@ -223,7 +203,7 @@ async function createHarness() {
   return { DB, env, mock, q, setSettings, addUser, addSession, addGame, call };
 }
 
-test('GET /api/me returns has_earnings for ledger/payout/cash_gbp award & has_jam_pass for free pass', async () => {
+test('GET /api/me returns has_earnings for past sales and cash awards, & has_jam_pass for free pass', async () => {
   const h = await createHarness();
   const past = Date.now() - 86400_000;
   h.addUser('u_plain');
@@ -232,15 +212,15 @@ test('GET /api/me returns has_earnings for ledger/payout/cash_gbp award & has_ja
   h.addUser('u_pass', { creator: 0 });
   h.addUser('u_admin', { role: 'admin', creator: 1, creator_plan: 'lifetime' });
 
-  // Ledger row for expired-license creator
-  h.q("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u_expired', 'sale', 850, 'pur_1', 'sale', 0, 1, 'gbp', 'sale:pur_1')");
+  // A sale of the expired-license creator
+  h.q("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, status, created_at, currency, stripe_account) VALUES ('pur_1', 'u_plain', 'g_old', 'u_expired', 1000, 100, 900, 'stripe', 'cs_1', 'paid', 1, 'usd', 'acct_expired')");
 
-  // Official jam + cash_gbp award for unlicensed winner + free pass for u_pass
+  // Official jam + cash award for unlicensed winner + free pass for u_pass
   const nowMs = Date.now();
   h.q("INSERT INTO jams (id, slug, host_id, kind, title, theme, criteria, starts_at, ends_at, voting_ends_at, featured, status, allow_free_entry, judging_mode, created_at) VALUES ('j1', 'winter-jam', 'u_admin', 'jam', 'Winter', 'Ice', '[\"Fun\"]', ?, ?, ?, 1, 'active', 1, 'jury', ?)", nowMs - 1000, nowMs + 86400_000, nowMs + 2 * 86400_000, nowMs - 2000);
   h.addGame('g_win', 'u_winner');
-  h.q("INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_pence, config_json, created_at) VALUES ('p_cash', 'j1', 'first', 'overall', 'creator', 1, 1, 'cash_gbp', '{\"en\":\"1st Place\"}', 25000, '{}', ?)", nowMs);
-  h.q("INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_pence, status, created_at, updated_at) VALUES ('aw_1', 'j1', 'p_cash', 'g_win', 'u_winner', 'creator', 1, 'cash_gbp', 25000, 'awaiting_claim', ?, ?)", nowMs, nowMs);
+  h.q("INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_cents, config_json, created_at) VALUES ('p_cash', 'j1', 'first', 'overall', 'creator', 1, 1, 'cash', '{\"en\":\"1st Place\"}', 25000, '{}', ?)", nowMs);
+  h.q("INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_cents, status, created_at, updated_at) VALUES ('aw_1', 'j1', 'p_cash', 'g_win', 'u_winner', 'creator', 1, 'cash', 25000, 'awaiting_claim', ?, ?)", nowMs, nowMs);
   h.q("INSERT INTO jam_publish_passes (id, jam_id, user_id, status, issued_at, expires_at) VALUES ('jpp_1', 'j1', 'u_pass', 'issued', ?, ?)", nowMs, nowMs + 86400_000);
 
   assert.equal((await h.call('GET', '/me', { user: 'u_plain' })).body.user.has_earnings, false);
@@ -285,7 +265,7 @@ test('POST /api/console/projects/:id/online uses currentLicense (not raw users.c
 test('POST /api/billing/license permits active term -> lifetime upgrade while blocking duplicate term or lifetime', async () => {
   const h = await createHarness();
   const future = Date.now() + 180 * 86400_000;
-  await h.setSettings({ gbp_prices_confirmed: true, license_term_cents: 1000, license_lifetime_cents: 5000 });
+  await h.setSettings({ usd_prices_confirmed: true, license_term_cents: 1000, license_lifetime_cents: 5000 });
   h.addUser('u_term', { creator: 1, creator_plan: 'term', creator_until: future });
   h.addUser('u_life', { creator: 1, creator_plan: 'lifetime' });
 
@@ -294,11 +274,12 @@ test('POST /api/billing/license permits active term -> lifetime upgrade while bl
   assert.equal(dupTerm.status, 409);
   assert.equal(dupTerm.body.code, 'already');
 
-  // Active term upgrading to lifetime -> 200 Stripe checkout URL at £50 (5000p)
+  // Active term upgrading to lifetime -> 200 Stripe checkout URL at $50, HearthCade's own sale
   const upg = await h.call('POST', '/billing/license', { user: 'u_term', body: { plan: 'lifetime', declaration: { individual: true, country: 'GB', truthful: true } } });
   assert.equal(upg.status, 200);
   assert.ok(upg.body.url.includes('checkout.stripe.test'));
   assert.equal(h.mock.createdPayloads.at(-1).unitAmount, 5000);
+  assert.equal(h.mock.createdPayloads.at(-1).account, null);
 
   // Active lifetime requesting lifetime -> 409 already
   const dupLife = await h.call('POST', '/billing/license', { user: 'u_life', body: { plan: 'lifetime', declaration: { individual: true, country: 'GB', truthful: true } } });
@@ -369,8 +350,8 @@ test('Public Jam API: pledge, PATCH, free pass + deleted-abuse check, collab vs 
   const jid = offJam.body.id;
   const slug = offJam.body.slug;
   // Add a creator badge + a 13+ player critic badge (min 1 voted game, 30s)
-  h.q("INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_pence, config_json, created_at) VALUES ('pr_top', ?, 'top1', 'overall', 'creator', 1, 1, 'badge', '{\"en\":\"Champion\"}', 0, '{}', ?)", jid, nowMs);
-  h.q("INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_pence, config_json, created_at) VALUES ('pr_critic', ?, 'critic_1', 'player', 'player', 1, 1, 'badge', '{\"en\":\"Jam Critic\"}', 0, '{\"min_games\":1,\"min_seconds_per_game\":30}', ?)", jid, nowMs);
+  h.q("INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_cents, config_json, created_at) VALUES ('pr_top', ?, 'top1', 'overall', 'creator', 1, 1, 'badge', '{\"en\":\"Champion\"}', 0, '{}', ?)", jid, nowMs);
+  h.q("INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_cents, config_json, created_at) VALUES ('pr_critic', ?, 'critic_1', 'player', 'player', 1, 1, 'badge', '{\"en\":\"Jam Critic\"}', 0, '{\"min_games\":1,\"min_seconds_per_game\":30}', ?)", jid, nowMs);
 
   // GET /jams/featured returns 0-entry official jam with prizes
   const feat = await h.call('GET', '/jams/featured');
@@ -454,7 +435,7 @@ test('Phase 1B commercial promos: voucher activation, promo_holds budget/reuse/e
   const h = await createHarness();
   const nowMs = Date.now();
   await h.setSettings({
-    gbp_prices_confirmed: true,
+    usd_prices_confirmed: true,
     paid_games_enabled: true,
     min_paid_price_cents: 100,
     jam_commercial_promos_enabled: true,
@@ -466,14 +447,15 @@ test('Phase 1B commercial promos: voucher activation, promo_holds budget/reuse/e
   h.addUser('u_buyer1');
   h.addUser('u_buyer2');
   h.addUser('u_friend');
-  h.q("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, tax_form_ref, currency, submitted_at, updated_at) VALUES ('u_creator', 'Creator', 'GB', 'W-8BEN', 'tf_1', 'GBP', 0, 0)");
+  h.q("UPDATE users SET stripe_account = 'acct_creator', stripe_country = 'GB', stripe_charges_enabled = 1 WHERE id = 'u_creator'");
+  const onAccount = (ev) => processStripeEvent(h.env, { ...ev, account: 'acct_creator' });   // direct charges: Stripe names the account
   h.addGame('g_paid', 'u_creator', { slug: 'paid-hit', title: 'Paid Hit', price_cents: 1000, status: 'live' });
   h.addGame('g_comm', 'u_creator', { slug: 'comm-hit', title: 'Comm Hit', price_cents: 1000, status: 'live' });
 
-  // Seed pending_activation subsidy_pool (10% off £10 -> 100p subsidy, cap = 100p so only 1 order fits at a time!)
-  h.q("INSERT INTO project_promos (id, project_id, kind, status, value_int, cap_pence, spent_pence, activate_by, duration_days) VALUES ('prm_sub', 'g_paid', 'subsidy_pool', 'pending_activation', 10, 100, 0, ?, 90)", nowMs + 86400_000);
-  // Seed active commission_bps promo (500 bps vs 1500 bps standard -> 100p saved commission on £10)
-  h.q("INSERT INTO project_promos (id, project_id, kind, status, value_int, cap_pence, spent_pence, starts_at, ends_at, duration_days) VALUES ('prm_bps', 'g_comm', 'commission_bps', 'active', 500, 500, 0, ?, ?, 90)", nowMs - 1000, nowMs + 86400_000);
+  // Seed pending_activation subsidy_pool (10% off $10 -> $1 subsidy, cap = $1 so only 1 order fits at a time!)
+  h.q("INSERT INTO project_promos (id, project_id, kind, status, value_int, cap_cents, spent_cents, activate_by, duration_days) VALUES ('prm_sub', 'g_paid', 'subsidy_pool', 'pending_activation', 10, 100, 0, ?, 90)", nowMs + 86400_000);
+  // Seed active commission_bps promo (500 bps vs 1500 bps standard -> $1 of commission saved on $10)
+  h.q("INSERT INTO project_promos (id, project_id, kind, status, value_int, cap_cents, spent_cents, starts_at, ends_at, duration_days) VALUES ('prm_bps', 'g_comm', 'commission_bps', 'active', 500, 500, 0, ?, ?, 90)", nowMs - 1000, nowMs + 86400_000);
 
   // List & activate via /me/promos & /console/promos
   const listRes = await h.call('GET', '/me/promos', { user: 'u_creator' });
@@ -485,7 +467,7 @@ test('Phase 1B commercial promos: voucher activation, promo_holds budget/reuse/e
   assert.equal(actRes.status, 200);
   assert.equal(actRes.body.promo.status, 'active');
 
-  // Buyer 1 opens checkout -> gets 100p platform subsidy (pays 900p), promo_holds reserved, spent_pence STILL 0, Stripe expires_at set
+  // Buyer 1 opens checkout -> gets $1 platform subsidy (pays $9), promo_holds reserved, spent_cents STILL 0, Stripe expires_at set
   const b1 = await h.call('POST', '/games/paid-hit/buy', { user: 'u_buyer1', body: { consent: true } });
   assert.equal(b1.status, 200);
   const p1 = h.mock.createdPayloads.at(-1);
@@ -493,11 +475,14 @@ test('Phase 1B commercial promos: voucher activation, promo_holds budget/reuse/e
   assert.ok(p1.expiresAt && p1.expiresAt <= Math.floor((nowMs + 3700_000) / 1000));
   const ord1 = h.DB.sql.prepare('SELECT * FROM orders WHERE id = ?').get(p1.metadata.order_id);
   assert.equal(ord1.promo_id, 'prm_sub');
-  assert.equal(ord1.platform_subsidy_pence, 100);
+  assert.equal(ord1.platform_subsidy_cents, 100);
+  // the discount comes out of HearthCade's commission: 15% of $10 less the $1, and the creator keeps what $10 gives
+  assert.deepEqual([ord1.platform_cents, ord1.creator_cents, ord1.stripe_account], [50, 850, 'acct_creator']);
+  assert.deepEqual([p1.account, p1.params['payment_intent_data[application_fee_amount]']], ['acct_creator', '50']);
   assert.equal(JSON.parse(ord1.discount).funded_by, 'platform');
-  assert.equal(h.DB.sql.prepare("SELECT spent_pence FROM project_promos WHERE id = 'prm_sub'").get().spent_pence, 0);
+  assert.equal(h.DB.sql.prepare("SELECT spent_cents FROM project_promos WHERE id = 'prm_sub'").get().spent_cents, 0);
   const hold1 = h.DB.sql.prepare('SELECT * FROM promo_holds WHERE order_id = ?').get(ord1.id);
-  assert.equal(hold1.held_pence, 100);
+  assert.equal(hold1.held_cents, 100);
   assert.equal(hold1.session_id, p1.id);
 
   // Buyer 1 repeats checkout -> reuses open session without double-holding
@@ -506,7 +491,7 @@ test('Phase 1B commercial promos: voucher activation, promo_holds budget/reuse/e
   assert.equal(b1Again.body.reused, true);
   assert.equal(h.DB.sql.prepare("SELECT COUNT(*) AS n FROM promo_holds WHERE promo_id = 'prm_sub'").get().n, 1);
 
-  // Buyer 2 opens checkout while cap (100p) is fully held by Buyer 1 -> falls back cleanly to 1000p (no subsidy, no cap breach!)
+  // Buyer 2 opens checkout while the cap ($1) is fully held by Buyer 1 -> falls back cleanly to $10 (no subsidy, no cap breach!)
   const b2 = await h.call('POST', '/games/paid-hit/buy', { user: 'u_buyer2', body: { consent: true } });
   assert.equal(b2.status, 200);
   const p2 = h.mock.createdPayloads.at(-1);
@@ -515,7 +500,7 @@ test('Phase 1B commercial promos: voucher activation, promo_holds budget/reuse/e
 
   // Slow payment (checkout.session.completed + unpaid) extends promo_holds.expires_at by SLOW_PAY_HOLD_MS (14d)
   const beforeExp = hold1.expires_at;
-  await processStripeEvent(h.env, {
+  await onAccount({
     id: 'evt_slow_1',
     type: 'checkout.session.completed',
     data: { object: { id: p1.id, status: 'complete', payment_status: 'unpaid', metadata: p1.metadata } },
@@ -524,7 +509,7 @@ test('Phase 1B commercial promos: voucher activation, promo_holds budget/reuse/e
   assert.ok(afterSlowExp >= beforeExp + SLOW_PAY_HOLD_MS - 120 * 60_000, 'slow pay extends hold by ~14d');
 
   // checkout.session.expired releases promo_holds immediately so budget is freed!
-  await processStripeEvent(h.env, {
+  await onAccount({
     id: 'evt_exp_1',
     type: 'checkout.session.expired',
     data: { object: { id: p1.id, metadata: p1.metadata } },
@@ -538,9 +523,9 @@ test('Phase 1B commercial promos: voucher activation, promo_holds budget/reuse/e
   assert.equal(giftRes.status, 200);
   const pGift = h.mock.createdPayloads.at(-1);
   assert.equal(pGift.unitAmount, 1000);
-  const giftOrd = h.DB.sql.prepare('SELECT promo_id, platform_subsidy_pence FROM orders WHERE id = ?').get(pGift.metadata.order_id);
+  const giftOrd = h.DB.sql.prepare('SELECT promo_id, platform_subsidy_cents FROM orders WHERE id = ?').get(pGift.metadata.order_id);
   assert.equal(giftOrd.promo_id, null);
-  assert.equal(giftOrd.platform_subsidy_pence, 0);
+  assert.equal(giftOrd.platform_subsidy_cents, 0);
 
   // Blocked country payment releases promo_holds via blockedRefund
   const b1Blocked = await h.call('POST', '/games/paid-hit/buy', { user: 'u_buyer1', body: { consent: true } });
@@ -548,7 +533,7 @@ test('Phase 1B commercial promos: voucher activation, promo_holds budget/reuse/e
   const pBlk = h.mock.createdPayloads.at(-1);
   assert.equal(pBlk.unitAmount, 900);
   assert.equal(h.DB.sql.prepare('SELECT COUNT(*) AS n FROM promo_holds WHERE order_id = ?').get(pBlk.metadata.order_id).n, 1);
-  await processStripeEvent(h.env, {
+  await onAccount({
     id: 'evt_blk_1',
     type: 'checkout.session.completed',
     data: {
@@ -559,7 +544,7 @@ test('Phase 1B commercial promos: voucher activation, promo_holds budget/reuse/e
         payment_intent: 'pi_blk_1',
         amount_subtotal: 900,
         amount_total: 900,
-        currency: 'gbp',
+        currency: 'usd',
         customer_details: { address: { country: 'KP' } },
         metadata: pBlk.metadata,
       },
@@ -568,13 +553,13 @@ test('Phase 1B commercial promos: voucher activation, promo_holds budget/reuse/e
   assert.equal(h.DB.sql.prepare('SELECT COUNT(*) AS n FROM promo_holds WHERE order_id = ?').get(pBlk.metadata.order_id).n, 0);
   assert.equal(h.DB.sql.prepare('SELECT status FROM orders WHERE id = ?').get(pBlk.metadata.order_id).status, 'blocked');
 
-  // Paid purchase commits spent_pence and clears promo_holds atomically
-  h.q("UPDATE project_promos SET cap_pence = 500 WHERE id = 'prm_sub'");
+  // Paid purchase commits spent_cents and clears promo_holds atomically
+  h.q("UPDATE project_promos SET cap_cents = 500 WHERE id = 'prm_sub'");
   const b1Paid = await h.call('POST', '/games/paid-hit/buy', { user: 'u_buyer1', body: { consent: true } });
   assert.equal(b1Paid.status, 200);
   const pPaid = h.mock.createdPayloads.at(-1);
   assert.equal(pPaid.unitAmount, 900);
-  await processStripeEvent(h.env, {
+  await onAccount({
     id: 'evt_paid_1',
     type: 'checkout.session.completed',
     data: {
@@ -585,16 +570,16 @@ test('Phase 1B commercial promos: voucher activation, promo_holds budget/reuse/e
         payment_intent: 'pi_paid_1',
         amount_subtotal: 900,
         amount_total: 900,
-        currency: 'gbp',
+        currency: 'usd',
         customer_details: { address: { country: 'GB' } },
         metadata: pPaid.metadata,
       },
     },
   });
-  assert.equal(h.DB.sql.prepare("SELECT spent_pence FROM project_promos WHERE id = 'prm_sub'").get().spent_pence, 100);
+  assert.equal(h.DB.sql.prepare("SELECT spent_cents FROM project_promos WHERE id = 'prm_sub'").get().spent_cents, 100);
   assert.equal(h.DB.sql.prepare('SELECT COUNT(*) AS n FROM promo_holds WHERE order_id = ?').get(pPaid.metadata.order_id).n, 0);
 
-  // Per-account 1-subsidized-order cap: even after prior purchase is refunded (so user can buy again) with 400p budget left, no 2nd subsidy is granted
+  // Per-account 1-subsidized-order cap: even after prior purchase is refunded (so user can buy again) with $4 budget left, no 2nd subsidy is granted
   h.q("UPDATE purchases SET status = 'refunded' WHERE user_id = 'u_buyer1' AND project_id = 'g_paid'");
   const b1Repeat = await h.call('POST', '/games/paid-hit/buy', { user: 'u_buyer1', body: { consent: true } });
   assert.equal(b1Repeat.status, 200);
@@ -602,7 +587,7 @@ test('Phase 1B commercial promos: voucher activation, promo_holds budget/reuse/e
   assert.equal(pRep.unitAmount, 1000);
   assert.equal(h.DB.sql.prepare('SELECT promo_id FROM orders WHERE id = ?').get(pRep.metadata.order_id).promo_id, null);
 
-  // commission_bps promo checkout locks 500 bps, holds saved 100p, commits 100p on payment
+  // commission_bps promo checkout locks 500 bps, holds the $1 saved, commits $1 on payment
   const bc = await h.call('POST', '/games/comm-hit/buy', { user: 'u_buyer1', body: { consent: true } });
   assert.equal(bc.status, 200);
   const pc = h.mock.createdPayloads.at(-1);
@@ -611,8 +596,8 @@ test('Phase 1B commercial promos: voucher activation, promo_holds budget/reuse/e
   assert.equal(ordC.commission_bps, 500);
   assert.equal(ordC.promo_id, 'prm_bps');
   assert.equal(JSON.parse(ordC.discount).base_bps, 1500);
-  assert.equal(h.DB.sql.prepare('SELECT held_pence FROM promo_holds WHERE order_id = ?').get(pc.metadata.order_id).held_pence, 100);
-  await processStripeEvent(h.env, {
+  assert.equal(h.DB.sql.prepare('SELECT held_cents FROM promo_holds WHERE order_id = ?').get(pc.metadata.order_id).held_cents, 100);
+  await onAccount({
     id: 'evt_comm_paid',
     type: 'checkout.session.completed',
     data: {
@@ -623,26 +608,22 @@ test('Phase 1B commercial promos: voucher activation, promo_holds budget/reuse/e
         payment_intent: 'pi_comm_1',
         amount_subtotal: 1000,
         amount_total: 1000,
-        currency: 'gbp',
+        currency: 'usd',
         customer_details: { address: { country: 'GB' } },
         metadata: pc.metadata,
       },
     },
   });
-  assert.equal(h.DB.sql.prepare("SELECT spent_pence FROM project_promos WHERE id = 'prm_bps'").get().spent_pence, 100);
+  assert.equal(h.DB.sql.prepare("SELECT spent_cents FROM project_promos WHERE id = 'prm_bps'").get().spent_cents, 100);
+  assert.deepEqual([pc.params['payment_intent_data[application_fee_amount]'], h.mock.refunds.map((r) => r.account)], ['50', ['acct_creator']], 'the blocked payment was given back on the creator\'s account');
   assert.equal(h.DB.sql.prepare('SELECT COUNT(*) AS n FROM promo_holds WHERE order_id = ?').get(pc.metadata.order_id).n, 0);
 });
 
-test('Phase 2 console earnings, zero vendor names, license-free cash claim/fallback, and a prize that never becomes withdrawable', async () => {
+test('Phase 2 console earnings, zero vendor names, and a license-free cash claim and fallback without a selling account', async () => {
   const h = await createHarness();
   const nowMs = Date.now();
   await h.setSettings({
-    gbp_prices_confirmed: true,
-    payouts_enabled: true,
-    payout_first_review: false,
-    payout_reserve_floor_set: true,
-    payout_reserve_floor_cents: 100000,
-    new_creator_reserve_set: true,
+    usd_prices_confirmed: true,
     jam_cash_prizes_enabled: true,
     jam_commercial_promos_enabled: true,
   });
@@ -654,20 +635,15 @@ test('Phase 2 console earnings, zero vendor names, license-free cash claim/fallb
   h.addGame('g_w1', 'u_winner');
   h.addGame('g_w2', 'u_closed');
 
-  const ps = await getSettings(h.env, true);
-  await seedFixtureCreator(h.env, 'u_admin', 'u_winner');
-  await bindRecipient(h.env, ps, 'u_winner', { type: 'sort_code', details: { sortCode: '040004', accountNumber: '87654321' } }, mockWise(true));
-  h.q("UPDATE payout_profiles SET recipient_usable_at = 0 WHERE user_id = 'u_winner'");
-
   h.q("INSERT INTO jams (id, slug, host_id, kind, title, theme, criteria, starts_at, ends_at, voting_ends_at, featured, status, judging_mode, results_status, results_frozen_at, created_at) VALUES ('j_cash', 'grand-jam', 'u_admin', 'jam', 'Grand Jam', 'Gold', '[\"Fun\"]', ?, ?, ?, 1, 'active', 'jury', 'frozen', ?, ?)", nowMs - 20 * 86400_000, nowMs - 16 * 86400_000, nowMs - 15 * 86400_000, nowMs - 10 * 86400_000, nowMs - 21 * 86400_000);
-  h.q("INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_pence, config_json, created_at) VALUES ('pr_grand', 'j_cash', 'grand_1', 'overall', 'creator', 1, 2, 'cash_gbp', '{\"en\":\"Grand Prize\"}', 25000, '{}', ?)", nowMs - 20 * 86400_000);
-  h.q("INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_pence, status, claim_due_at, created_at, updated_at) VALUES ('aw_open', 'j_cash', 'pr_grand', 'g_w1', 'u_winner', 'creator', 1, 'cash_gbp', 25000, 'awaiting_claim', ?, ?, ?)", nowMs + 30 * 86400_000, nowMs - 10 * 86400_000, nowMs - 10 * 86400_000);
-  h.q("INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_pence, status, claim_due_at, created_at, updated_at) VALUES ('aw_closed', 'j_cash', 'pr_grand', 'g_w2', 'u_closed', 'creator', 2, 'cash_gbp', 25000, 'awaiting_claim', ?, ?, ?)", nowMs + 30 * 86400_000, nowMs - 10 * 86400_000, nowMs - 10 * 86400_000);
+  h.q("INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_cents, config_json, created_at) VALUES ('pr_grand', 'j_cash', 'grand_1', 'overall', 'creator', 1, 2, 'cash', '{\"en\":\"Grand Prize\"}', 25000, '{}', ?)", nowMs - 20 * 86400_000);
+  h.q("INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_cents, status, claim_due_at, created_at, updated_at) VALUES ('aw_open', 'j_cash', 'pr_grand', 'g_w1', 'u_winner', 'creator', 1, 'cash', 25000, 'awaiting_claim', ?, ?, ?)", nowMs + 30 * 86400_000, nowMs - 10 * 86400_000, nowMs - 10 * 86400_000);
+  h.q("INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_cents, status, claim_due_at, created_at, updated_at) VALUES ('aw_closed', 'j_cash', 'pr_grand', 'g_w2', 'u_closed', 'creator', 2, 'cash', 25000, 'awaiting_claim', ?, ?, ?)", nowMs + 30 * 86400_000, nowMs - 10 * 86400_000, nowMs - 10 * 86400_000);
 
-  // Earnings view shows jam_awards and promos apart from the balance, and ZERO vendor names in string values
+  // Earnings view shows jam_awards and promos beside the sales, and ZERO vendor names in string values
   const earnRes = await h.call('GET', '/console/earnings', { user: 'u_winner' });
   assert.equal(earnRes.status, 200);
-  for (const k of ['pools', 'prize_gate', 'prize_min_cents']) assert.ok(!(k in earnRes.body), k);
+  for (const k of ['balance', 'pools', 'prize_gate', 'payouts']) assert.ok(!(k in earnRes.body), k);
   assert.equal(earnRes.body.jam_cash_prizes_enabled, true);
   assert.equal(earnRes.body.jam_commercial_promos_enabled, true);
   assert.equal(earnRes.body.jam_awards.length, 1);
@@ -702,18 +678,14 @@ test('Phase 2 console earnings, zero vendor names, license-free cash claim/fallb
   assert.equal(claimOk.body.status, 'checking');
   assert.equal(claimOk.body.award_id, 'aw_open');
 
-  // The prize is nowhere near the balance: nothing in the ledger, and asking to withdraw it is refused
-  assert.equal(h.DB.sql.prepare("SELECT COUNT(*) AS n FROM creator_ledger WHERE user_id = 'u_winner'").get().n, 0);
+  // Nothing is paid by the claim itself, and it opens no selling account
+  assert.equal(h.DB.sql.prepare('SELECT COUNT(*) AS n FROM jam_prize_payments').get().n, 0);
   const after = await h.call('GET', '/console/earnings', { user: 'u_winner' });
-  assert.equal(after.body.balance.total, 0);
-  assert.equal(after.body.balance.available, 0);
-  const prizePayout = await h.call('POST', '/console/payouts', { user: 'u_winner', cookie: freshCookie, body: { amount_pence: 25000, payout_kind: 'prize', award_id: 'aw_open' } });
-  assert.ok(prizePayout.status >= 400, 'no withdrawal without royalties');
-  assert.equal(h.DB.sql.prepare("SELECT COUNT(*) AS n FROM payouts WHERE user_id = 'u_winner'").get().n, 0);
+  assert.deepEqual([after.body.jam_awards[0].status, after.body.summary.total_net_cents, after.body.seller.block], ['checking', 0, 'seller_setup_required']);
 
-  // Closed-country winner converts cash award to fallback non-cash package without license. Since review 2026-12-19
-  // C1 the switch takes the country from the payout details, needs fresh two-step verification and the rules + 18+ ticks.
-  h.q("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, agreement_version, agreement_accepted_at, submitted_at, updated_at) VALUES ('u_closed', 'Chen Closed', 'CN', 'W-8BEN', 'GBP', 'v1', ?, ?, ?)", nowMs, nowMs, nowMs);
+  // Closed-country winner converts cash award to fallback non-cash package without license. Since review 2026-12-19 C1
+  // the switch takes the country an admin recorded, needs fresh two-step verification and the rules + 18+ ticks.
+  await savePayee(h.env, 'u_admin', 'u_closed', { country: 'CN', payable: false, note: 'Cash cannot be sent there.' });
   const closedCookie = h.addSession('u_closed', 'tok_closed', { mfaAt: nowMs, confirmedAt: nowMs });
   const fbRes = await h.call('POST', '/console/awards/aw_closed/fallback', {
     user: 'u_closed',
@@ -780,7 +752,7 @@ test('Admin official jam CRUD, prizes, judges, jury scores/rankings, disqualify,
   assert.equal(patched.status, 200);
   assert.equal(patched.body.jam.audit_hours, 72);
 
-  // Add prizes (badge + £250 cash_gbp) and test delete
+  // Add prizes (badge + $250 cash) and test delete
   const pBadge = await aCall('POST', `/admin/jams/${jid}/prizes`, {
     slot_key: 'winner_badge',
     track: 'overall',
@@ -797,9 +769,9 @@ test('Admin official jam CRUD, prizes, judges, jury scores/rankings, disqualify,
     recipient_role: 'creator',
     rank_from: 1,
     rank_to: 1,
-    kind: 'cash_gbp',
+    kind: 'cash',
     label_i18n: { en: 'Grand Cash Prize' },
-    amount_pence: 25000,
+    amount_cents: 25000,
   });
   assert.equal(pCash.status, 200);
   const pTemp = await aCall('POST', `/admin/jams/${jid}/prizes`, {
@@ -875,7 +847,7 @@ test('Admin official jam CRUD, prizes, judges, jury scores/rankings, disqualify,
   assert.equal(fr.body.result.top_ranks[0].project_id, 'g1');
   assert.equal(fr.body.result.awards_created, 2);
 
-  // Run awards cron tick -> fulfills badge & moves cash_gbp to awaiting_claim
+  // Run awards cron tick -> fulfills badge & moves the cash prize to awaiting_claim
   const tick = await runJamAwardsTick(h.env, nowMs + 1000);
   assert.equal(tick.fulfilled, 1);
 
@@ -896,7 +868,7 @@ test('Admin official jam CRUD, prizes, judges, jury scores/rankings, disqualify,
   const allAwards = await aCall('GET', `/admin/jam-awards?jam_id=${jid}`);
   assert.equal(allAwards.body.awards.length, 2);
   const badgeAward = full.body.awards.find((a) => a.kind === 'badge');
-  const cashAward = full.body.awards.find((a) => a.kind === 'cash_gbp');
+  const cashAward = full.body.awards.find((a) => a.kind === 'cash');
   assert.equal(badgeAward.status, 'fulfilled');
   assert.equal(cashAward.status, 'awaiting_claim');
 

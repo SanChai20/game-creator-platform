@@ -60,169 +60,8 @@ test('Z1: each planned entry is unpacked once and at the size the storage check 
   assert.ok(body.indexOf('dupes.size') < body.indexOf('listFiles('), 'refused before the workspace is read');
 });
 
-// ---- Z2/Z3: payout deadlines ----
-const P = await import('../src/payouts.ts');
-const { mockWise } = await import('../src/wise.ts');
-const { recordPurchase } = await import('../src/earnings.ts');
 const { SETTING_DEFS } = await import('../src/settings.ts');
-const { devOutbox } = await import('../src/mail.ts');
 const DEFAULTS = Object.fromEntries(Object.entries(SETTING_DEFS).map(([k, d]) => [k, d.v]));
-const PS = { ...DEFAULTS, payouts_enabled: true, payout_reserve_floor_set: true, payout_reserve_floor_cents: 100000, payout_first_review: false, new_creator_reserve_set: true };
-const GB = { type: 'sort_code', details: { sortCode: '040004', accountNumber: '87654321' } };
-async function readyToWithdraw() {
-  const DB = d1();
-  DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@studio.test', 'Maker', '', 'user', 'active', 0)");
-  DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'Game', 'live', 1000, 0, 0)");
-  const env = { DB, WISE_API_BASE: 'mock', STRIPE_SECRET_KEY: 'sk_test_x', DEV_MAIL: '1', DEPLOY_DRIVER: 'local' }, wise = mockWise(true);
-  await P.seedFixtureCreator(env, 'admin', 'u_maker');
-  await P.bindRecipient(env, PS, 'u_maker', GB, wise);
-  DB.sql.exec('UPDATE payout_profiles SET recipient_usable_at = 0');
-  for (let i = 0; i < 30; i++) {
-    DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES (?, ?, 'B', '', 'user', 'active', 0)").run('u_b' + i, `b${i}@gmail.com`);
-    await recordPurchase(env, PS, { userId: 'u_b' + i, projectId: 'g1', ownerId: 'u_maker', title: 'Game', priceCents: 1000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_' + i, paymentIntent: 'pi_' + i });
-  }
-  DB.sql.exec('UPDATE creator_ledger SET available_at = 0');
-  const q = await P.requestPayout(env, PS, 'u_maker', 10000, wise);
-  await P.authorizePayout(env, 'u_maker', q.id, wise);
-  return { env, wise, q };
-}
-const row = (env, id) => env.DB.sql.prepare('SELECT status, hold_reason, funded_at, action_due_at FROM payouts WHERE id = ?').get(id);
-const expireTax = (env) => env.DB.sql.exec("UPDATE payout_profiles SET tax_form = 'W-8BEN', tax_expires_at = 1 WHERE user_id = 'u_maker'");
-const renewTax = (env) => env.DB.sql.exec(`UPDATE payout_profiles SET tax_expires_at = ${Date.now() + 365 * 86400000} WHERE user_id = 'u_maker'`);
-const passDeadline = (env, id) => env.DB.sql.exec(`UPDATE payouts SET action_due_at = ${Date.now() - 1} WHERE id = '${id}' AND action_due_at IS NOT NULL`);
-const mails = () => devOutbox.filter((m) => m.to === 'm@studio.test').length;
-
-test('Z2: a payout whose step was done and that waits only for cash keeps no deadline after its claim', async () => {
-  const { env, wise, q } = await readyToWithdraw();
-  expireTax(env);
-  await P.runPayouts(env, PS, wise);
-  assert.equal(row(env, q.id).hold_reason, 'tax_form_expired');
-  assert.ok(row(env, q.id).action_due_at, 'a creator step: a deadline');
-  // the creator renews the form; Wise answers the funding with "not enough in the balance"
-  renewTax(env);
-  wise.fundAnswer = { status: 'REJECTED', errorCode: 'balance.insufficient-funds' };
-  await P.runPayouts(env, PS, wise);
-  const r = row(env, q.id);
-  assert.deepEqual([r.status, r.hold_reason, r.action_due_at], ['funding', 'insufficient_cash', null], 'a cash wait: no deadline, stored as insufficient_cash');
-  // much later, the old deadline would have passed: still waiting, then funded when cash is there
-  passDeadline(env, q.id);
-  await P.runPayouts(env, PS, wise);
-  assert.equal(row(env, q.id).status, 'funding');
-  wise.fundAnswer = null;
-  await P.runPayouts(env, PS, wise);
-  assert.ok(row(env, q.id).funded_at, 'funded once cash is there');
-});
-
-test('Z2: a transfer waiting on a check the creator has since completed is funded, not cancelled under the old deadline', async () => {
-  const { env, wise, q } = await readyToWithdraw();
-  wise.fundAnswer = { status: 'REJECTED', errorCode: 'security.step_required' };
-  await P.runPayouts(env, PS, wise);
-  expireTax(env);
-  await P.runPayouts(env, PS, wise);
-  assert.equal(row(env, q.id).hold_reason, 'prefund:tax_form_expired');
-  renewTax(env); wise.fundAnswer = null;
-  passDeadline(env, q.id);
-  await P.runPayouts(env, PS, wise);
-  assert.notEqual(row(env, q.id).status, 'canceled');
-  assert.ok(row(env, q.id).funded_at);
-  // the control: a reason that still applies after its deadline still cancels
-  const c = await readyToWithdraw();
-  c.wise.fundAnswer = { status: 'REJECTED', errorCode: 'security.step_required' };
-  await P.runPayouts(c.env, PS, c.wise);
-  expireTax(c.env);
-  await P.runPayouts(c.env, PS, c.wise);
-  passDeadline(c.env, c.q.id);
-  await P.runPayouts(c.env, PS, c.wise);
-  assert.equal(row(c.env, c.q.id).status, 'canceled');
-});
-
-test('Z3: a hold that moves to another reason the creator must act on gets a new deadline and a new email', async () => {
-  const { env, wise, q } = await readyToWithdraw();
-  expireTax(env);
-  const m0 = mails();
-  await P.runPayouts(env, PS, wise);
-  assert.equal(mails(), m0 + 1, 'told once for the tax form');
-  // the old deadline is close; the creator renews the form, but their payout account no longer matches
-  const soon = Date.now() + 3600000;
-  env.DB.sql.exec(`UPDATE payouts SET action_due_at = ${soon} WHERE id = '${q.id}'`);
-  renewTax(env);
-  env.DB.sql.exec("UPDATE payout_profiles SET wise_recipient_id = 'other' WHERE user_id = 'u_maker'");
-  await P.runPayouts(env, PS, wise);
-  const r = row(env, q.id);
-  assert.equal(r.hold_reason, 'recipient_changed');
-  assert.ok(r.action_due_at > soon + 86400000, 'a new action period for the new reason');
-  assert.equal(mails(), m0 + 2, 'and a new email');
-  // the same reason on the next run: the deadline and the email are not repeated
-  await P.runPayouts(env, PS, wise);
-  assert.equal(row(env, q.id).action_due_at, r.action_due_at);
-  assert.equal(mails(), m0 + 2);
-  // still the same reason after its deadline: cancelled and the amount returned
-  passDeadline(env, q.id);
-  await P.runPayouts(env, PS, wise);
-  assert.equal(row(env, q.id).status, 'canceled');
-});
-
-test('Z2/Z3: nextDue keeps a deadline only for the reason it was given for', () => {
-  const t = Date.now() + 1000;
-  assert.deepEqual(P.nextDue({ action_due_at: t, hold_reason: 'identity_check' }, 'insufficient_cash', 7), { due: null, fresh: false });
-  assert.deepEqual(P.nextDue({ action_due_at: t, hold_reason: 'prefund:identity_check' }, 'identity_check', 7), { due: t, fresh: false });
-  const n = P.nextDue({ action_due_at: t, hold_reason: 'identity_check' }, 'tax_form_expired', 7);
-  assert.ok(n.fresh && n.due > t + 6 * 86400000);
-  assert.equal(P.reasonKey('fund_refused:1765000000000'), 'fund_refused');
-});
-
-// ---- Z4: creator refunds and the balance ----
-const H = await import('../src/purchase-help.ts');
-async function shop() {
-  const DB = d1();
-  DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 0), ('u_alt', 'alt@x.test', 'Alt', '', 'user', 'active', 0), ('u_alt2', 'alt2@x.test', 'Alt2', '', 'user', 'active', 0)");
-  DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'G', 'live', 1000, 0, 0), ('g2', 'u_maker', 'g2', 'G2', 'live', 1000, 0, 0)");
-  const env = { DB, DEV_MAIL: '1', DEPLOY_DRIVER: 'local', PUBLIC_ORIGIN: 'https://hearthcade.test' };
-  const buy = async (user, game, n) => {
-    await recordPurchase(env, DEFAULTS, { userId: user, projectId: game, ownerId: 'u_maker', title: game, priceCents: 1000, provider: 'stripe', providerRef: 'cs_' + n, paymentIntent: 'pi_' + n });
-    const p = DB.sql.prepare('SELECT * FROM purchases WHERE payment_intent = ?').get('pi_' + n);
-    DB.sql.prepare('UPDATE purchases SET created_at = ? WHERE id = ?').run(Date.now() - 10 * 86400000, p.id);
-    DB.sql.exec(`UPDATE creator_ledger SET available_at = 0, created_at = ${n} WHERE ref = '${p.id}'`);
-    return p;
-  };
-  const share = (id) => DB.sql.prepare("SELECT SUM(amount_cents) AS n FROM creator_ledger WHERE ref = ? AND user_id = 'u_maker'").get(id).n;
-  const payout = (id, amount, funded) => {
-    DB.sql.prepare(`INSERT INTO payouts (id, user_id, amount_pence, withholding_pence, net_pence, status, recipient_id, target_currency, requested_at, updated_at, funded_at) VALUES (?, 'u_maker', ?, 0, ?, ?, 'r1', 'GBP', 1, 1, ?)`).run(id, amount, amount, funded ? 'sent' : 'authorized', funded ? 100 : null);
-    DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, note, available_at, created_at, currency, event_key) VALUES ('u_maker', 'payout', ?, ?, 'paid out', 0, 50, 'gbp', 'payout:' || ?)").run(-amount, id, id);
-  };
-  const pay = { calls: [], async refund(pi, purchaseId) { this.calls.push(purchaseId); return { id: 're_' + purchaseId, status: 'succeeded' }; } };
-  return { env, buy, share, payout, pay };
-}
-const bal = async (env) => (await P.balanceOf(env, 'u_maker')).total;
-
-test('Z4: a "cushion" sale from a second account cannot pay for refunding a sale that was already paid out', async () => {
-  const { env, buy, share, payout, pay } = await shop();
-  const a = await buy('u_alt', 'g1', 1);
-  payout('po_1', share(a.id), true);           // sale A's share was withdrawn
-  const b = await buy('u_alt2', 'g2', 2);         // the cushion: the creator's other account buys their other game
-  assert.equal(await bal(env), share(b.id));
-  const c = await H.buyerWrite(env, 'u_alt', a.id, { body: 'Refund please', topic: 'refund' });
-  const r = await H.creatorRefund(env, DEFAULTS, 'u_maker', c.id, '', pay);
-  assert.equal(r.status, 'escalated', 'the platform checks it first');
-  assert.deepEqual(pay.calls, [], 'nothing was sent');
-  assert.equal(await bal(env), share(b.id), 'the balance is untouched');
-  // the control: refunding a sale whose own share is unpaid goes straight through
-  const c2 = await H.buyerWrite(env, 'u_alt2', b.id, { body: 'Refund please', topic: 'refund' });
-  assert.equal((await H.creatorRefund(env, DEFAULTS, 'u_maker', c2.id, '', pay)).resolution, 'refunded');
-  assert.deepEqual(pay.calls, [b.id]);
-});
-
-test('Z4: two refunds sent at once cannot both pass a balance that covers only one', async () => {
-  const { env, buy, share, payout, pay } = await shop();
-  const a = await buy('u_alt', 'g1', 1), b = await buy('u_alt2', 'g2', 2);
-  payout('po_1', share(a.id), false);          // a withdrawal waiting to be funded reserves one share
-  const ca = await H.buyerWrite(env, 'u_alt', a.id, { body: 'Refund please', topic: 'refund' });
-  const cb = await H.buyerWrite(env, 'u_alt2', b.id, { body: 'Refund please', topic: 'refund' });
-  const out = await Promise.allSettled([H.creatorRefund(env, DEFAULTS, 'u_maker', ca.id, '', pay), H.creatorRefund(env, DEFAULTS, 'u_maker', cb.id, '', pay)]);
-  assert.ok(pay.calls.length <= 1, `at most one refund sent at once (sent ${pay.calls.length})`);
-  assert.ok(await bal(env) >= 0, 'the balance never goes below zero');
-  assert.ok(out.some((o) => o.status === 'fulfilled'));
-});
 
 // ---- Z6: a refund landing after a partial chargeback was lost ----
 const E = await import('../src/earnings.ts');
@@ -230,10 +69,10 @@ async function lostPartly() {
   const DB = d1();
   DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 0), ('u_buyer', 'b@buyer.test', 'Buyer', '', 'user', 'active', 0)");
   DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'G', 'live', 1000, 0, 0)");
-  const env = { DB, WISE_API_BASE: 'mock' };
-  await E.recordPurchase(env, { ...DEFAULTS, platform_fee_percent: 15, refund_window_hours: 0 }, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_1', paymentIntent: 'pi_1' });
-  const wd = [{ id: 'txn_w', amount: -200, fee: 0, currency: 'gbp' }];
-  const d = (status) => ({ id: 'dp_1', status, amount: 200, currency: 'gbp', payment_intent: 'pi_1', balance_transactions: wd });
+  const env = { DB, STRIPE_SECRET_KEY: 'sk_test_x' };
+  await E.recordPurchase(env, { ...DEFAULTS, platform_fee_percent: 15, refund_window_hours: 0 }, { userId: 'u_buyer', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, currency: 'usd', provider: 'stripe', providerRef: 'cs_1', paymentIntent: 'pi_1' });
+  const wd = [{ id: 'txn_w', amount: -200, fee: 0, currency: 'usd' }];
+  const d = (status) => ({ id: 'dp_1', status, amount: 200, currency: 'usd', payment_intent: 'pi_1', balance_transactions: wd });
   await E.applyDispute(env, d('needs_response'));
   assert.equal(await E.applyDispute(env, d('lost')), 'lost');
   assert.equal(await E.owns(env, 'u_buyer', 'g1'), true, 'a partial loss keeps the game as a no-charge copy');
@@ -295,59 +134,6 @@ test('2026-12-19: a smaller late refund whose follow-up was cut off asks the adm
   assert.deepEqual(await alerts(() => E.partialRefund(env, 'pi_1', 300)), []);
 });
 
-// ---- Z7: a takedown's hold is released once its refunds are done ----
-const R = await import('../src/refunds.ts');
-const TD = await import('../src/takedown.ts');
-const RA = await import('../src/risk-admin.ts');
-test('Z7: after a takedown\'s in-window refunds, the frozen earnings outside the window go back to the creator; the refunds came from them first', async () => {
-  const DB = d1();
-  DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 0)");
-  DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, live_version, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'G', 'live', 1000, 1, 0, 0), ('g2', 'u_maker', 'g2', 'G2', 'live', 1000, 1, 0, 0)");
-  const env = { DB, WISE_API_BASE: 'mock' }, S = { ...DEFAULTS, platform_fee_percent: 15, refund_window_hours: 0 };
-  const DAY = 86400000, t0 = Date.now();
-  const buy = async (user, game, pi, at) => {
-    DB.sql.prepare("INSERT OR IGNORE INTO users (id, email, name, pw_hash, role, status, created_at) VALUES (?, ?, 'B', '', 'user', 'active', 0)").run(user, user + '@buyer.test');
-    await E.recordPurchase(env, S, { userId: user, projectId: game, ownerId: 'u_maker', title: game, priceCents: 1000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_' + pi, paymentIntent: pi });
-    DB.sql.prepare('UPDATE purchases SET created_at = ? WHERE payment_intent = ?').run(at, pi);
-  };
-  await buy('u_old', 'g1', 'pi_old', t0 - 90 * DAY);      // outside the 60-day refund window
-  await buy('u_new', 'g1', 'pi_new', t0 - 10 * DAY);      // inside it: refunded
-  await buy('u_b2', 'g2', 'pi_b2', t0 - 10 * DAY);        // another game
-  DB.sql.exec('UPDATE creator_ledger SET available_at = 0');
-  const share = DB.sql.prepare("SELECT SUM(amount_cents) AS n FROM creator_ledger WHERE ref = (SELECT id FROM purchases WHERE payment_intent = 'pi_old')").get().n;
-  const avail = async () => (await P.balanceOf(env, 'u_maker')).available;
-  assert.equal(await avail(), 3 * share);
-  const g = DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get();
-  await TD.takedownGame(env, g, 'broken', 'core feature broken', 'admin', (o, id, why) => RA.holdGameEarnings(env, o, id, why), t0 - DAY);
-  assert.equal(await avail(), share, 'the game\'s earnings are frozen; the other game\'s stay available');
-  const pay = { refund: async (pi) => ({ id: 're_' + pi, status: 'succeeded', amount: 1000, currency: 'gbp' }) };
-  await R.removalRefunds(env, pay, 40);
-  const st = (pi) => DB.sql.prepare('SELECT status, risk_hold FROM purchases WHERE payment_intent = ?').get(pi);
-  assert.equal(st('pi_new').status, 'refunded');
-  assert.equal(st('pi_old').status, 'paid');
-  assert.match(st('pi_old').risk_hold, /^resolved:/, 'released once the refunds are done');
-  assert.equal(await avail(), 2 * share, 'the frozen sale outside the window is available again');
-  // released only once and never again held by a later run
-  await R.removalRefunds(env, pay, 40);
-  assert.equal(await avail(), 2 * share);
-});
-
-test('Z7: a takedown over an earlier risk hold gives that hold back when it is released', async () => {
-  const DB = d1();
-  DB.sql.exec("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_maker', 'm@x.test', 'Maker', '', 'user', 'active', 0), ('u_old', 'o@b.test', 'B', '', 'user', 'active', 0)");
-  DB.sql.exec("INSERT INTO projects (id, owner_id, slug, title, status, price_cents, live_version, created_at, updated_at) VALUES ('g1', 'u_maker', 'g', 'G', 'live', 1000, 1, 0, 0)");
-  const env = { DB, WISE_API_BASE: 'mock' }, t0 = Date.now();
-  await E.recordPurchase(env, { ...DEFAULTS, platform_fee_percent: 15 }, { userId: 'u_old', projectId: 'g1', ownerId: 'u_maker', title: 'G', priceCents: 1000, currency: 'gbp', provider: 'stripe', providerRef: 'cs_o', paymentIntent: 'pi_o' });
-  DB.sql.prepare('UPDATE purchases SET created_at = ? WHERE payment_intent = ?').run(t0 - 90 * 86400000, 'pi_o');
-  const id = DB.sql.prepare('SELECT id FROM purchases').get().id;
-  await E.holdSale(env, 'game', id, 'same card as the creator');
-  const g = DB.sql.prepare("SELECT * FROM projects WHERE id = 'g1'").get();
-  await TD.takedownGame(env, g, 'broken', 'x', 'admin', (o, gid, why) => RA.holdGameEarnings(env, o, gid, why), t0 - 86400000);
-  assert.match(DB.sql.prepare('SELECT risk_hold FROM purchases').get().risk_hold, /^takedown:.*same card as the creator$/);
-  await R.removalRefunds(env, { refund: async () => ({ id: 're', status: 'succeeded' }) }, 40);
-  assert.equal(DB.sql.prepare('SELECT risk_hold FROM purchases').get().risk_hold, 'same card as the creator', 'the earlier reason is back, not lost');
-});
-
 // ---- Z10: admin reads need the second factor and are logged ----
 test('Z10: an admin signed in with only an emailed code cannot read admin data; reads with the factor are logged', async () => {
   const { admin } = await import('../src/routes/admin.ts');
@@ -363,7 +149,7 @@ test('Z10: an admin signed in with only an emailed code cannot read admin data; 
   app.route('/api/admin', admin);
   app.onError((e) => Response.json({ error: e.message, code: e.code }, { status: e.status || 500 }));
   const get = async (tok, path) => { const r = await app.request('https://admin.hearthcade.com/api/admin' + path, { headers: { cookie: '__Host-gcp_admin=' + tok } }, env); return { status: r.status, text: await r.text() }; };
-  for (const path of ['/users?q=secret', '/payouts', '/risk/cases']) {
+  for (const path of ['/users?q=secret', '/sellers', '/risk/cases']) {
     const r = await get('emailonly', path);
     assert.equal(r.status, 403, path);
     assert.match(r.text, /mfa_required/);

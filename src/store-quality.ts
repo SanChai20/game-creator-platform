@@ -343,8 +343,8 @@ export async function autoHide(env: Env, s: R, p: Pick<Project, 'id' | 'owner_id
   const r = await env.DB.prepare("UPDATE projects SET hidden_at = ?, hidden_reason = 'reports' WHERE id = ? AND hidden_at IS NULL").bind(t, p.id).run();
   if (r.meta.changes) {
     await logEvent(env, p.id, 'auto_hidden', `Hidden from the store: ${open} players reported it. It stays playable by its link, and comes back by itself when a new version goes live (or when a platform admin reviews the reports).`, p.live_version ?? null, 'system');
-    // Unverified player reports hide the listing and alert admins immediately, but never auto-freeze creator earnings
-    // before an admin upholds serious reports (MOD-2).
+    // Unverified player reports hide the listing and alert admins immediately, but never auto-trigger creator risk
+    // enforcement before an admin upholds serious reports (MOD-2).
     const title = row?.title || p.title || p.id, slug = row?.slug || p.slug || p.id;
     await moneyAlertMail(env, `Game auto-hidden by reports: ${title}`, [
       `"${title}" (${p.id}, /g/${slug}) was automatically hidden from the store after reaching ${open} open player reports (threshold: ${th}).`,
@@ -355,10 +355,9 @@ export async function autoHide(env: Env, s: R, p: Pick<Project, 'id' | 'owner_id
 }
 
 /**
- * Revokes report-triggered risk events and releases any report-triggered content_redline_live sale holds (both game
- * purchases and build-skill purchases) on this game when an admin dismisses reports or unhides the game (MOD-2).
- * Never touches takedown holds, other risk signals, or holds backed by an independent live_refused redline event
- * (including 'minors'). Uses constant-query set-based SQL so large sales volumes stay well within D1's query limit.
+ * Revokes report-triggered risk events and clears any report-triggered content_redline_live risk signal / sale links
+ * on this game when an admin dismisses reports or unhides the game (MOD-2). Never disturbs signals backed by an
+ * independent live_refused redline event (including 'minors'). Uses O(1) set-based SQL under D1's query limit.
  */
 async function revokeReportRisk(env: Env, adminId: string, projectId: string, action: 'dismiss' | 'unhide', t: number): Promise<void> {
   const db = env.DB;
@@ -366,13 +365,10 @@ async function revokeReportRisk(env: Env, adminId: string, projectId: string, ac
   if (!proj) return;
   const ownerId = proj.owner_id;
   const del = await db.prepare("DELETE FROM risk_content_events WHERE project_id = ? AND kind = 'reports_hidden'").bind(projectId).run();
-  const hasHeld = del.meta.changes ? true : !!(await db.prepare(
-    `SELECT 1 FROM purchases WHERE project_id = ?1 AND risk_hold = 'risk model: content_redline_live'
-     UNION ALL
-     SELECT 1 FROM skill_purchases WHERE project_id = ?1 AND risk_hold = 'risk model: content_redline_live'
-     LIMIT 1`,
-  ).bind(projectId).first());
-  if (!hasHeld) return;
+  const hasSignal = del.meta.changes ? true : !!(await db.prepare(
+    "SELECT 1 FROM risk_signals WHERE creator_id = ? AND code = 'content_redline_live' AND status = 'active' LIMIT 1",
+  ).bind(ownerId).first());
+  if (!hasSignal) return;
 
   // Check remaining redline events using the canonical REDLINE_CATEGORIES set from src/risk.ts (including 'minors').
   const redlineCats = [...REDLINE_CATEGORIES];
@@ -403,55 +399,6 @@ async function revokeReportRisk(env: Env, adminId: string, projectId: string, ac
          WHERE item = 'skill'
            AND sale_id IN (SELECT id FROM skill_purchases WHERE project_id = ?1)
            AND signal_id IN (SELECT id FROM risk_signals WHERE creator_id = ?2 AND code = 'content_redline_live' AND status != 'confirmed')`,
-      ).bind(projectId, ownerId),
-      db.prepare(
-        `UPDATE purchases
-         SET risk_hold = NULL, hold_free_pence = 0
-         WHERE project_id = ?1
-           AND risk_hold = 'risk model: content_redline_live'
-           AND NOT EXISTS (
-             SELECT 1 FROM projects tg
-             WHERE tg.id = purchases.project_id AND tg.takedown_category IS NOT NULL AND tg.takedown_category != 'minor'
-               AND purchases.created_at >= COALESCE(tg.removal_refund_since, 0) AND purchases.created_at <= COALESCE(tg.takedown_at, purchases.created_at)
-           )
-           AND NOT EXISTS (
-             SELECT 1 FROM risk_signal_sales l JOIN risk_signals s ON s.id = l.signal_id
-             WHERE l.item = 'game' AND l.sale_id = purchases.id
-               AND s.status IN ('active', 'confirmed') AND s.shadow = 0 AND s.strength != 'weak'
-           )`,
-      ).bind(projectId),
-      db.prepare(
-        `UPDATE skill_purchases
-         SET risk_hold = NULL, hold_free_pence = 0
-         WHERE project_id = ?1
-           AND risk_hold = 'risk model: content_redline_live'
-           AND NOT EXISTS (
-             SELECT 1 FROM risk_signal_sales l JOIN risk_signals s ON s.id = l.signal_id
-             WHERE l.item = 'skill' AND l.sale_id = skill_purchases.id
-               AND s.status IN ('active', 'confirmed') AND s.shadow = 0 AND s.strength != 'weak'
-           )`,
-      ).bind(projectId),
-      db.prepare(
-        `UPDATE creator_ledger
-         SET evidence_hold = 0
-         WHERE user_id = ?2
-           AND evidence_hold = 1
-           AND (
-             ref IN (SELECT id FROM purchases WHERE project_id = ?1)
-             OR ref IN (SELECT id FROM skill_purchases WHERE project_id = ?1)
-           )
-           AND NOT EXISTS (
-             SELECT 1 FROM purchases x
-             WHERE x.id = creator_ledger.ref
-               AND ((x.risk_hold IS NOT NULL AND x.risk_hold NOT LIKE 'resolved:%')
-                 OR (x.settlement_issue IS NOT NULL AND x.settlement_issue NOT LIKE 'resolved:%'))
-           )
-           AND NOT EXISTS (
-             SELECT 1 FROM skill_purchases x
-             WHERE x.id = creator_ledger.ref
-               AND ((x.risk_hold IS NOT NULL AND x.risk_hold NOT LIKE 'resolved:%')
-                 OR (x.settlement_issue IS NOT NULL AND x.settlement_issue NOT LIKE 'resolved:%'))
-           )`,
       ).bind(projectId, ownerId),
     ]);
   }

@@ -79,7 +79,7 @@ export type Action =
   | 'finance_read' | 'finance'
   | 'publish'
   | 'manage_members' | 'protection' | 'audit_log'
-  | 'grant_admin' | 'grant_finance' | 'open_implementation' | 'bundles' | 'delete_project' | 'confirm_payout' | 'owner_only';
+  | 'grant_admin' | 'grant_finance' | 'open_implementation' | 'bundles' | 'delete_project' | 'owner_only';
 
 type Need = { area: Area; level: Level; merge?: true } | { switch: 'publish' } | { both: [Area, Level][] } | 'member' | 'admin' | 'owner';
 /** What each action needs. The owner and admins have every area at edit; a few things stay the owner's alone. */
@@ -98,9 +98,8 @@ export const NEEDS: Record<Action, Need> = {
   finance_read: { area: 'finance', level: 1 }, finance: { area: 'finance', level: 2 },
   publish: { switch: 'publish' },
   manage_members: 'admin', protection: 'admin', audit_log: 'admin',
-  // the owner's alone: who is an admin, who handles money, the cut and its method, cross-game prices, the project itself,
-  // and confirming a payout or tax change a finance member prepared
-  grant_admin: 'owner', grant_finance: 'owner', open_implementation: 'owner', bundles: 'owner', delete_project: 'owner', confirm_payout: 'owner', owner_only: 'owner',
+  // the owner's alone: who is an admin, who handles money, the cut and its method, cross-game prices, the project itself
+  grant_admin: 'owner', grant_finance: 'owner', open_implementation: 'owner', bundles: 'owner', delete_project: 'owner', owner_only: 'owner',
 };
 export const isAction = (a: unknown): a is Action => typeof a === 'string' && Object.prototype.hasOwnProperty.call(NEEDS, a);
 

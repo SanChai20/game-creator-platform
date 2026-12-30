@@ -28,12 +28,30 @@ function app(env) {
   a.route('/oauth/norulo', noruloToken(async () => { throw new Error('no mint in these tests'); }));
   return (body) => a.request('/oauth/norulo', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(body).toString() }, env);
 }
-function env(users = {}) {
+function env(users = {}, { failJtiStore = false } = {}) {
   const kv = new Map();
+  const marks = new Map();
   return {
     NORULO_TOKEN_SIGNING_KEY: KEY,
     OAUTH_KV: { get: async (k) => kv.get(k) ?? null, put: async (k, v) => { kv.set(k, v); }, delete: async (k) => { kv.delete(k); } },
-    DB: { prepare: () => ({ bind: (id) => ({ first: async () => users[id] ?? null }) }) },
+    DB: {
+      prepare: (sql) => ({
+        bind: (...args) => ({
+          first: async () => users[args[0]] ?? null,
+          run: async () => {
+            if (/INSERT INTO rate_limits/i.test(sql)) {
+              if (failJtiStore) throw new Error('d1 unavailable');
+              const [k, resetAt, nowMs] = args;
+              const prev = marks.get(k);
+              if (prev !== undefined && prev > nowMs) return { meta: { changes: 0 } };
+              marks.set(k, resetAt);
+              return { meta: { changes: 1 } };
+            }
+            return { meta: { changes: 0 } };
+          },
+        }),
+      }),
+    },
   };
 }
 const GRANT = 'urn:ietf:params:oauth:grant-type:token-exchange';
@@ -60,7 +78,18 @@ test('token exchange refuses wrong grants, targets and claims', async () => {
   const err = async (body) => { const r = await post(body); return [r.status, (await r.json()).error]; };
   assert.deepEqual(await err({ grant_type: 'client_credentials' }), [400, 'unsupported_grant_type']);
   assert.deepEqual(await err({ grant_type: GRANT, resource: 'https://evil.example/mcp', subject_token: await jwt(good()) }), [400, 'invalid_target']);
-  for (const bad of [{ iss: 'https://evil.example' }, { aud: `${ORIGIN}/oauth/token` }, { exp: Math.floor(Date.now() / 1000) - 5 }, { sub: 7 }, { jti: '' }]) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  for (const bad of [
+    { iss: 'https://evil.example' },
+    { aud: `${ORIGIN}/oauth/token` },
+    { exp: nowSec - 5 },
+    { exp: nowSec + 7200 },
+    { exp: '9999999999' },
+    { nbf: nowSec + 300 },
+    { sub: 7 },
+    { sub: '' },
+    { jti: '' },
+  ]) {
     assert.deepEqual(await err({ grant_type: GRANT, subject_token: await jwt(good(bad)) }), [400, 'invalid_grant'], JSON.stringify(bad));
   }
   assert.deepEqual(await err({ grant_type: GRANT, subject_token: await jwt(good(), { key: 'other' }) }), [400, 'invalid_grant']);
@@ -75,6 +104,13 @@ test('an assertion works once, and never for an unknown or inactive account', as
   assert.equal(r.status, 400); assert.match((await r.json()).error_description, /already used/);
   r = await post({ grant_type: GRANT, subject_token: await jwt(good({ sub: 'u_nobody' })) });
   assert.equal(r.status, 400); assert.equal((await r.json()).error, 'invalid_grant');
+});
+
+test('token exchange fails closed 503 when jti replay store errors', async () => {
+  const post = app(env({ u_test: { id: 'u_test', status: 'active' } }, { failJtiStore: true }));
+  const r = await post({ grant_type: GRANT, subject_token: await jwt(good({ sub: 'u_test' })) });
+  assert.equal(r.status, 503);
+  assert.equal((await r.json()).error, 'server_error');
 });
 
 // ----- the game preview beside the bench (web/src/bench-games.ts): which game it shows, and that only a newer preview,
@@ -100,10 +136,15 @@ test('the game shown: picked, then deployed, then the first', () => {
   assert.equal(shownGame([], 'a', 'a', 'a'), null);
 });
 
-test('the workbench page loads the player only when a preview opens, and hears when the bench fails to start', () => {
+test('the workbench page loads the player only when a preview opens, hears bench events, and wires V2 host tools', () => {
   const page = readFileSync(new URL('../web/src/pages/Bench.tsx', import.meta.url), 'utf8');
   assert.match(page, /lazy\(\(\) => import\('\.\.\/bench-preview'\)/);
   assert.doesNotMatch(page, /^import .*from '\.\.\/(player|bench-preview)';/m);
   assert.match(page, /on\?\.\('ready'/);
   assert.match(page, /on\?\.\('error'/);
+  assert.match(page, /on\?\.\('plugin'/);
+  assert.match(page, /registerClientTools\?\.\(/);
+  assert.match(page, /setLocale\?\.\(/);
+  assert.match(page, /zh-Hans/);
+  assert.match(page, /zh-Hant/);
 });

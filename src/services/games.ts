@@ -19,7 +19,7 @@ import { deviceFilter } from '../go-live';
 import { listingLangs, listingCoverage, hasDesignedCover, missingBaseListing } from '../listing';
 import { matureList } from '../mature';
 import { matureOf, missingToPublish } from '../contracts/game';
-import { freeSkillShared, owns, splitSale, splitSkillSale } from '../earnings';
+import { freeSkillShared, keptGrossSql, keptNetSql, owns, splitSale, splitSkillSale } from '../earnings';
 import { currentLicense } from '../license';
 import { currentChecks, gateView, storedGate } from '../release-gate';
 import { saleOf, saleView, PRICE_NOW_SQL } from '../sales';
@@ -578,6 +578,7 @@ export function memberView(full: Record<string, any>, access: Access, owner: str
     access: accessView(access),
     owner,
     owner_licensed: full.owner_licensed,
+    ...(pricing ? { owner_ready: full.owner_ready } : {}),
     active_jam: full.active_jam,
     project: {
       ...rest,
@@ -632,12 +633,12 @@ export async function getConsoleOverviewData(env: Env, u: User, origin: string, 
           .all<Record<string, any>>()
       : Promise.resolve({ results: [] as Record<string, any>[] }),
     env.DB.prepare(
-      "SELECT COUNT(*) AS n, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net FROM purchases WHERE owner_id = ? AND status = 'paid' AND COALESCE(currency, 'gbp') = 'gbp' AND provider != 'kept'",
+      `SELECT COUNT(*) AS n, COALESCE(SUM(${keptNetSql()}), 0) AS net FROM purchases WHERE owner_id = ? AND status = 'paid' AND currency = 'usd' AND provider NOT IN ('kept', 'chargeback_kept')`,
     )
       .bind(u.id)
       .first<{ n: number; net: number }>(),
     env.DB.prepare(
-      "SELECT COUNT(*) AS n, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net FROM skill_purchases WHERE owner_id = ? AND status = 'paid' AND COALESCE(currency, 'gbp') = 'gbp'",
+      `SELECT COUNT(*) AS n, COALESCE(SUM(${keptNetSql()}), 0) AS net FROM skill_purchases WHERE owner_id = ? AND status = 'paid' AND currency = 'usd'`,
     )
       .bind(u.id)
       .first<{ n: number; net: number }>(),
@@ -677,7 +678,7 @@ export async function getConsoleProjectDetailData(env: Env, u: User, p: Project,
     listFiles(env, p.id),
     db
       .prepare(
-        "SELECT COUNT(*) AS n, COALESCE(SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS gross, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net FROM purchases WHERE project_id = ? AND status = 'paid' AND COALESCE(currency, 'gbp') = 'gbp' AND provider != 'kept'",
+        `SELECT COUNT(*) AS n, COALESCE(SUM(${keptGrossSql()}), 0) AS gross, COALESCE(SUM(${keptNetSql()}), 0) AS net FROM purchases WHERE project_id = ? AND status = 'paid' AND currency = 'usd' AND provider NOT IN ('kept', 'chargeback_kept')`,
       )
       .bind(p.id)
       .first(),
@@ -685,10 +686,10 @@ export async function getConsoleProjectDetailData(env: Env, u: User, p: Project,
     db.prepare('SELECT COUNT(*) AS n FROM events WHERE project_id = ?').bind(p.id).first<{ n: number }>(),
     db.prepare('SELECT COUNT(*) AS n FROM client_errors WHERE project_id = ?').bind(p.id).first<{ n: number }>(),
   ]);
-  const [skillSales, skillRows, skillTrLangs, ownerLic, activeJam] = await Promise.all([
+  const [skillSales, skillRows, skillTrLangs, ownerLic, activeJam, ownerSell] = await Promise.all([
     db
       .prepare(
-        "SELECT COUNT(*) AS n, COALESCE(SUM(price_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS gross, COALESCE(SUM(net_cents * MAX(0, price_cents - refunded_cents) / MAX(price_cents, 1)), 0) AS net FROM skill_purchases WHERE project_id = ? AND status = 'paid' AND COALESCE(currency, 'gbp') = 'gbp'",
+        `SELECT COUNT(*) AS n, COALESCE(SUM(${keptGrossSql()}), 0) AS gross, COALESCE(SUM(${keptNetSql()}), 0) AS net FROM skill_purchases WHERE project_id = ? AND status = 'paid' AND currency = 'usd'`,
       )
       .bind(p.id)
       .first(),
@@ -706,6 +707,7 @@ export async function getConsoleProjectDetailData(env: Env, u: User, p: Project,
       )
       .bind(p.id, now())
       .first<{ slug: string; title: string; voting_ends_at: number }>(),
+    db.prepare('SELECT stripe_account IS NOT NULL AND stripe_charges_enabled = 1 AS ready FROM users WHERE id = ?').bind(p.owner_id).first<{ ready: number }>(),
   ]);
   const s = await getSettings(env);
   const trials = await trialStats(env, p.id);
@@ -753,6 +755,8 @@ export async function getConsoleProjectDetailData(env: Env, u: User, p: Project,
 
   const full = {
     owner_licensed: ownerLic.active,
+    // buyers pay on the owner's own selling account: without one there is nothing to price (src/earnings.ts sellerBlock)
+    owner_ready: !!ownerSell?.ready,
     active_jam: activeJam ?? null,
     metadata,
     store: await storeStatus(env, s, p),

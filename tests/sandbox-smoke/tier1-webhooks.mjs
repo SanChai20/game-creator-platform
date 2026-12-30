@@ -1,7 +1,6 @@
-// Track 2 Smoke Module 3: Tier-1 Provider Webhooks Negative/Rejection Matrix
-// Covers Stripe, Wise, Didit, and TaxBandits: missing signature, bad signature,
-// expired timestamp, oversized >1 MiB payload (413), malformed JSON, legacy alias parity,
-// and optional signed wrong-mode (livemode:true / foreign account) rejection — leaving ZERO dirty DB state!
+// Track 2 Smoke Module 3: Tier-1 Stripe Connect Webhook Negative/Rejection & Endpoint-Mixup Matrix
+// Covers Stripe Connect ONLY (all 3 webhook endpoints: platform, connect, accounts) plus
+// explicit 404 verification for all removed legacy vendor webhook paths — leaving ZERO dirty DB state!
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { assertRobotsNoindex, createSuiteRunner } from './lib.mjs';
@@ -11,9 +10,23 @@ export const SUITE_NAME = 'tier1-webhooks';
 export const MAX_WEBHOOK_BYTES = 1024 * 1024;
 export const OVERSIZED_BYTES = MAX_WEBHOOK_BYTES + 256;
 
+// Must satisfy src/stripe.ts isAccountId (`/^acct_[A-Za-z0-9]+$/`, alphanumeric only after `acct_`).
+export const UNKNOWN_CONNECT_ACCOUNT_ID = 'acct_SmokeUnknown00001';
+
+export const REMOVED_LEGACY_WEBHOOK_PATHS = Object.freeze([
+  '/webhooks/wise',
+  '/api/wise/webhook',
+  '/webhooks/didit',
+  '/api/didit/webhook',
+  '/webhooks/taxbandits',
+  '/api/taxbandits/webhook',
+]);
+
 export const TIER1_WEBHOOK_CONTRACT = Object.freeze({
   suite: SUITE_NAME,
   maxBytes: MAX_WEBHOOK_BYTES,
+  endpoints: Object.freeze(['platform', 'connect', 'accounts']),
+  removedLegacyPaths: REMOVED_LEGACY_WEBHOOK_PATHS,
   providers: Object.freeze([
     {
       name: 'stripe',
@@ -21,41 +34,15 @@ export const TIER1_WEBHOOK_CONTRACT = Object.freeze({
       legacy: '/api/stripe/webhook',
       sigHeader: 'stripe-signature',
       rejectStatus: 400,
-    },
-    {
-      name: 'wise',
-      canonical: '/webhooks/wise',
-      legacy: '/api/wise/webhook',
-      sigHeader: 'x-signature-sha256',
-      rejectStatus: 400,
-    },
-    {
-      name: 'didit',
-      canonical: '/webhooks/didit',
-      legacy: '/api/didit/webhook',
-      sigHeader: 'x-signature',
-      rejectStatus: 400,
-    },
-    {
-      name: 'taxbandits',
-      canonical: '/webhooks/taxbandits',
-      legacy: '/api/taxbandits/webhook',
-      sigHeader: 'signature',
-      rejectStatus: 401,
+      endpoints: Object.freeze(['platform', 'connect', 'accounts']),
     },
   ]),
 });
 
-/** Produces a valid Stripe v1 HMAC-SHA256 signature header for signed wrong-mode negative probes. */
+/** Produces a valid Stripe v1 HMAC-SHA256 signature header for signed negative & endpoint-mixup probes. */
 export function signStripePayload(secret, payload, timestamp = Math.floor(Date.now() / 1000)) {
   const sig = createHmac('sha256', secret).update(`${timestamp}.${payload}`).digest('hex');
   return `t=${timestamp},v1=${sig}`;
-}
-
-/** Produces a valid Didit HMAC-SHA256 signature + timestamp header pair. */
-export function signDiditPayload(secret, payload, timestamp = Math.floor(Date.now() / 1000)) {
-  const sig = createHmac('sha256', secret).update(`${timestamp}.${payload}`).digest('hex');
-  return { 'x-signature': sig, 'x-timestamp': String(timestamp) };
 }
 
 function makeOversizedBody() {
@@ -71,65 +58,77 @@ export async function runTier1Webhooks({ config, http, quiet = false }) {
   const sampleJson = JSON.stringify({ id: 'evt_smoke_negative', type: 'smoke.test', data: {} });
   const malformedJson = '{"id": "evt_smoke_malformed", broken';
 
-  const postWebhook = (origin, path, body, headers = {}) =>
+  const postWebhook = (origin, path, body, headers = {}, opts = {}) =>
     http.post(`${origin}${path}`, {
       body,
       noRetry: true,
+      anonymous: opts.anonymous ?? (origin === playOrigin && path === '/webhooks/stripe'),
+      unauthenticated: opts.unauthenticated ?? (origin === playOrigin && path === '/api/stripe/webhook'),
       headers: { 'content-type': 'application/json', ...headers },
     });
 
-  // ---- 1. Stripe ----
-  await r.check('Stripe webhook: missing signature rejected (400)', async () => {
-    const res = await postWebhook(playOrigin, '/webhooks/stripe', sampleJson);
-    assert.equal(res.status, 400, `Stripe missing sig expected 400, got ${res.status}: ${res.text.slice(0, 200)}`);
-    assertRobotsNoindex(res, 'Stripe missing sig');
-  });
-
-  await r.check('Stripe webhook: bad HMAC signature rejected (400)', async () => {
-    const res = await postWebhook(playOrigin, '/webhooks/stripe', sampleJson, {
-      'stripe-signature': `t=${nowSec},v1=${'0'.repeat(64)}`,
+  // ---- 1. Removed legacy vendor webhook paths MUST return 404 ----
+  for (const removedPath of REMOVED_LEGACY_WEBHOOK_PATHS) {
+    await r.check(`removed legacy webhook ${removedPath} returns 404`, async () => {
+      const res = await postWebhook(playOrigin, removedPath, sampleJson);
+      assert.equal(res.status, 404, `removed webhook ${removedPath} expected 404, got ${res.status}: ${res.text.slice(0, 200)}`);
+      assertRobotsNoindex(res, `removed ${removedPath}`);
     });
-    assert.equal(res.status, 400, `Stripe bad sig expected 400, got ${res.status}: ${res.text.slice(0, 200)}`);
-  });
+  }
 
-  await r.check('Stripe webhook: expired timestamp (>300s skew) rejected (400)', async () => {
-    const res = await postWebhook(playOrigin, '/webhooks/stripe', sampleJson, {
-      'stripe-signature': `t=1000000000,v1=${'a'.repeat(64)}`,
+  // ---- 2. Stripe Connect canonical (/webhooks/stripe) & legacy (/api/stripe/webhook) negative matrix ----
+  for (const [label, path] of [
+    ['Stripe webhook (/webhooks/stripe)', '/webhooks/stripe'],
+    ['Stripe legacy alias (/api/stripe/webhook)', '/api/stripe/webhook'],
+  ]) {
+    await r.check(`${label}: missing signature rejected (400)`, async () => {
+      const res = await postWebhook(playOrigin, path, sampleJson);
+      assert.equal(res.status, 400, `${path} missing sig expected 400, got ${res.status}: ${res.text.slice(0, 200)}`);
+      assertRobotsNoindex(res, `${path} missing sig`);
     });
-    assert.equal(res.status, 400, `Stripe expired ts expected 400, got ${res.status}`);
-  });
 
-  await r.check('Stripe webhook: wrong signature scheme (v0) rejected (400)', async () => {
-    const res = await postWebhook(playOrigin, '/webhooks/stripe', sampleJson, {
-      'stripe-signature': `t=${nowSec},v0=${'b'.repeat(64)}`,
+    await r.check(`${label}: bad HMAC signature rejected (400)`, async () => {
+      const res = await postWebhook(playOrigin, path, sampleJson, {
+        'stripe-signature': `t=${nowSec},v1=${'0'.repeat(64)}`,
+      });
+      assert.equal(res.status, 400, `${path} bad sig expected 400, got ${res.status}: ${res.text.slice(0, 200)}`);
     });
-    assert.equal(res.status, 400, `Stripe v0 scheme expected 400, got ${res.status}`);
-  });
 
-  await r.check('Stripe webhook: malformed JSON rejected (400)', async () => {
-    const res = await postWebhook(playOrigin, '/webhooks/stripe', malformedJson, {
-      'stripe-signature': `t=${nowSec},v1=${'0'.repeat(64)}`,
+    await r.check(`${label}: expired timestamp (>300s skew) rejected (400)`, async () => {
+      const res = await postWebhook(playOrigin, path, sampleJson, {
+        'stripe-signature': `t=1000000000,v1=${'a'.repeat(64)}`,
+      });
+      assert.equal(res.status, 400, `${path} expired ts expected 400, got ${res.status}`);
     });
-    assert.equal(res.status, 400, `Stripe malformed JSON expected 400, got ${res.status}`);
-  });
 
-  await r.check('Stripe webhook: oversized >1 MiB payload rejected (413 too_large)', async () => {
-    const res = await postWebhook(playOrigin, '/webhooks/stripe', oversized, {
-      'stripe-signature': `t=${nowSec},v1=${'0'.repeat(64)}`,
+    await r.check(`${label}: wrong signature scheme (v0) rejected (400)`, async () => {
+      const res = await postWebhook(playOrigin, path, sampleJson, {
+        'stripe-signature': `t=${nowSec},v0=${'b'.repeat(64)}`,
+      });
+      assert.equal(res.status, 400, `${path} v0 scheme expected 400, got ${res.status}`);
     });
-    assert.equal(res.status, 413, `Stripe >1 MiB expected 413, got ${res.status}: ${res.text.slice(0, 200)}`);
-    assert.equal(res.json?.code, 'too_large');
-  });
 
-  await r.check('Stripe webhook: legacy alias /api/stripe/webhook rejects missing sig (400)', async () => {
-    const res = await postWebhook(playOrigin, '/api/stripe/webhook', sampleJson);
-    assert.equal(res.status, 400, `legacy /api/stripe/webhook expected 400, got ${res.status}`);
-  });
+    await r.check(`${label}: malformed JSON rejected (400)`, async () => {
+      const res = await postWebhook(playOrigin, path, malformedJson, {
+        'stripe-signature': `t=${nowSec},v1=${'0'.repeat(64)}`,
+      });
+      assert.equal(res.status, 400, `${path} malformed JSON expected 400, got ${res.status}`);
+    });
 
+    await r.check(`${label}: oversized >1 MiB payload rejected (413 too_large)`, async () => {
+      const res = await postWebhook(playOrigin, path, oversized, {
+        'stripe-signature': `t=${nowSec},v1=${'0'.repeat(64)}`,
+      });
+      assert.equal(res.status, 413, `${path} >1 MiB expected 413, got ${res.status}: ${res.text.slice(0, 200)}`);
+      assert.equal(res.json?.code, 'too_large');
+    });
+  }
+
+  // ---- 3. Signed Platform endpoint probes (STRIPE_WEBHOOK_SECRET) ----
   if (config.stripeWebhookSecret) {
-    await r.check('Stripe webhook (signed): livemode:true rejected/ignored on test key with zero DB writes', async () => {
+    await r.check('Stripe platform webhook (signed): livemode:true ignored ("mode") with zero DB writes', async () => {
       const liveEvt = JSON.stringify({
-        id: 'evt_smoke_wrong_mode_live',
+        id: 'evt_smoke_platform_livemode',
         object: 'event',
         type: 'checkout.session.completed',
         livemode: true,
@@ -138,163 +137,141 @@ export async function runTier1Webhooks({ config, http, quiet = false }) {
       const res = await postWebhook(playOrigin, '/webhooks/stripe', liveEvt, {
         'stripe-signature': signStripePayload(config.stripeWebhookSecret, liveEvt, nowSec),
       });
-      assert.equal(res.status, 200, `signed livemode:true expected 200 ignored, got ${res.status}: ${res.text.slice(0, 200)}`);
+      assert.equal(res.status, 200, `platform livemode:true expected 200 ignored, got ${res.status}: ${res.text.slice(0, 200)}`);
       assert.equal(res.json?.ignored, 'mode', `expected ignored="mode", got ${JSON.stringify(res.json)}`);
     });
 
-    await r.check('Stripe webhook (signed): foreign Connect event.account ignored with zero DB writes', async () => {
+    await r.check('Stripe platform webhook (signed): connected event.account mixup ignored ("endpoint")', async () => {
       const acctEvt = JSON.stringify({
-        id: 'evt_smoke_wrong_account',
+        id: 'evt_smoke_platform_connect_mixup',
         object: 'event',
         type: 'checkout.session.completed',
         livemode: false,
-        account: 'acct_smoke_foreign',
+        account: UNKNOWN_CONNECT_ACCOUNT_ID,
         data: { object: {} },
       });
       const res = await postWebhook(playOrigin, '/webhooks/stripe', acctEvt, {
         'stripe-signature': signStripePayload(config.stripeWebhookSecret, acctEvt, nowSec),
       });
-      assert.equal(res.status, 200, `signed foreign account expected 200 ignored, got ${res.status}`);
+      assert.equal(res.status, 200, `platform connected event expected 200 ignored, got ${res.status}: ${res.text.slice(0, 200)}`);
+      assert.equal(res.json?.ignored, 'endpoint', `expected ignored="endpoint", got ${JSON.stringify(res.json)}`);
+    });
+
+    await r.check('Stripe platform webhook (signed): v2.core.account thin event mixup ignored ("endpoint")', async () => {
+      const v2Evt = JSON.stringify({
+        id: 'evt_smoke_platform_v2_mixup',
+        object: 'v2.core.event',
+        type: 'v2.core.account.updated',
+        livemode: false,
+        related_object: { id: UNKNOWN_CONNECT_ACCOUNT_ID, type: 'v2.core.account' },
+      });
+      const res = await postWebhook(playOrigin, '/webhooks/stripe', v2Evt, {
+        'stripe-signature': signStripePayload(config.stripeWebhookSecret, v2Evt, nowSec),
+      });
+      assert.equal(res.status, 200, `platform v2.core.account expected 200 ignored, got ${res.status}: ${res.text.slice(0, 200)}`);
+      assert.equal(res.json?.ignored, 'endpoint', `expected ignored="endpoint", got ${JSON.stringify(res.json)}`);
+    });
+  }
+
+  // ---- 4. Signed Connect endpoint probes (STRIPE_CONNECT_WEBHOOK_SECRET) ----
+  if (config.stripeConnectWebhookSecret) {
+    await r.check('Stripe connect webhook (signed): livemode:true ignored ("mode") with zero DB writes', async () => {
+      const liveEvt = JSON.stringify({
+        id: 'evt_smoke_connect_livemode',
+        object: 'event',
+        type: 'checkout.session.completed',
+        livemode: true,
+        account: UNKNOWN_CONNECT_ACCOUNT_ID,
+        data: { object: {} },
+      });
+      const res = await postWebhook(playOrigin, '/webhooks/stripe', liveEvt, {
+        'stripe-signature': signStripePayload(config.stripeConnectWebhookSecret, liveEvt, nowSec),
+      });
+      assert.equal(res.status, 200, `connect livemode:true expected 200 ignored, got ${res.status}: ${res.text.slice(0, 200)}`);
+      assert.equal(res.json?.ignored, 'mode', `expected ignored="mode", got ${JSON.stringify(res.json)}`);
+    });
+
+    await r.check('Stripe connect webhook (signed): platform event without account mixup ignored ("endpoint")', async () => {
+      const noAcctEvt = JSON.stringify({
+        id: 'evt_smoke_connect_no_account_mixup',
+        object: 'event',
+        type: 'checkout.session.completed',
+        livemode: false,
+        data: { object: {} },
+      });
+      const res = await postWebhook(playOrigin, '/webhooks/stripe', noAcctEvt, {
+        'stripe-signature': signStripePayload(config.stripeConnectWebhookSecret, noAcctEvt, nowSec),
+      });
+      assert.equal(res.status, 200, `connect no-account event expected 200 ignored, got ${res.status}: ${res.text.slice(0, 200)}`);
+      assert.equal(res.json?.ignored, 'endpoint', `expected ignored="endpoint", got ${JSON.stringify(res.json)}`);
+    });
+
+    await r.check('Stripe connect webhook (signed): unknown acct_* ignored ("account") with zero DB writes', async () => {
+      const unknownAcctEvt = JSON.stringify({
+        id: 'evt_smoke_connect_unknown_account',
+        object: 'event',
+        type: 'checkout.session.completed',
+        livemode: false,
+        account: UNKNOWN_CONNECT_ACCOUNT_ID,
+        data: { object: {} },
+      });
+      const res = await postWebhook(playOrigin, '/webhooks/stripe', unknownAcctEvt, {
+        'stripe-signature': signStripePayload(config.stripeConnectWebhookSecret, unknownAcctEvt, nowSec),
+      });
+      assert.equal(res.status, 200, `connect unknown acct expected 200 ignored, got ${res.status}: ${res.text.slice(0, 200)}`);
       assert.equal(res.json?.ignored, 'account', `expected ignored="account", got ${JSON.stringify(res.json)}`);
     });
   }
 
-  // ---- 2. Wise ----
-  await r.check('Wise webhook: missing signature rejected (400)', async () => {
-    const res = await postWebhook(playOrigin, '/webhooks/wise', sampleJson);
-    assert.equal(res.status, 400, `Wise missing sig expected 400, got ${res.status}: ${res.text.slice(0, 200)}`);
-    assertRobotsNoindex(res, 'Wise missing sig');
-  });
-
-  await r.check('Wise webhook: bad RSA signature rejected (400)', async () => {
-    const res = await postWebhook(playOrigin, '/webhooks/wise', sampleJson, {
-      'x-signature-sha256': Buffer.from('not-a-valid-wise-rsa-signature').toString('base64'),
+  // ---- 5. Signed Accounts v2 endpoint probes (STRIPE_ACCOUNTS_WEBHOOK_SECRET) ----
+  if (config.stripeAccountsWebhookSecret) {
+    await r.check('Stripe accounts webhook (signed): livemode:true ignored ("mode") with zero DB writes', async () => {
+      const liveEvt = JSON.stringify({
+        id: 'evt_smoke_accounts_livemode',
+        object: 'v2.core.event',
+        type: 'v2.core.account.updated',
+        livemode: true,
+        related_object: { id: UNKNOWN_CONNECT_ACCOUNT_ID, type: 'v2.core.account' },
+      });
+      const res = await postWebhook(playOrigin, '/webhooks/stripe', liveEvt, {
+        'stripe-signature': signStripePayload(config.stripeAccountsWebhookSecret, liveEvt, nowSec),
+      });
+      assert.equal(res.status, 200, `accounts livemode:true expected 200 ignored, got ${res.status}: ${res.text.slice(0, 200)}`);
+      assert.equal(res.json?.ignored, 'mode', `expected ignored="mode", got ${JSON.stringify(res.json)}`);
     });
-    assert.equal(res.status, 400, `Wise bad sig expected 400, got ${res.status}`);
-  });
 
-  await r.check('Wise webhook: unsigned x-test-notification:true still rejected (400)', async () => {
-    const res = await postWebhook(playOrigin, '/webhooks/wise', sampleJson, {
-      'x-test-notification': 'true',
+    await r.check('Stripe accounts webhook (signed): non-v2.core.account snapshot mixup ignored ("endpoint")', async () => {
+      const snapEvt = JSON.stringify({
+        id: 'evt_smoke_accounts_snapshot_mixup',
+        object: 'event',
+        type: 'checkout.session.completed',
+        livemode: false,
+        data: { object: {} },
+      });
+      const res = await postWebhook(playOrigin, '/webhooks/stripe', snapEvt, {
+        'stripe-signature': signStripePayload(config.stripeAccountsWebhookSecret, snapEvt, nowSec),
+      });
+      assert.equal(res.status, 200, `accounts snapshot mixup expected 200 ignored, got ${res.status}: ${res.text.slice(0, 200)}`);
+      assert.equal(res.json?.ignored, 'endpoint', `expected ignored="endpoint", got ${JSON.stringify(res.json)}`);
     });
-    assert.equal(res.status, 400, `Wise unsigned test notification expected 400, got ${res.status}`);
-  });
 
-  await r.check('Wise webhook: malformed JSON rejected (400)', async () => {
-    const res = await postWebhook(playOrigin, '/webhooks/wise', malformedJson, {
-      'x-signature-sha256': Buffer.from('bad').toString('base64'),
-    });
-    assert.equal(res.status, 400, `Wise malformed JSON expected 400, got ${res.status}`);
-  });
-
-  await r.check('Wise webhook: oversized >1 MiB payload rejected (413 too_large)', async () => {
-    const res = await postWebhook(playOrigin, '/webhooks/wise', oversized);
-    assert.equal(res.status, 413, `Wise >1 MiB expected 413, got ${res.status}: ${res.text.slice(0, 200)}`);
-    assert.equal(res.json?.code, 'too_large');
-  });
-
-  await r.check('Wise webhook: legacy alias /api/wise/webhook rejects missing sig (400)', async () => {
-    const res = await postWebhook(playOrigin, '/api/wise/webhook', sampleJson);
-    assert.equal(res.status, 400, `legacy /api/wise/webhook expected 400, got ${res.status}`);
-  });
-
-  // ---- 3. Didit ----
-  await r.check('Didit webhook: missing signature/timestamp rejected (400)', async () => {
-    const res = await postWebhook(playOrigin, '/webhooks/didit', sampleJson);
-    assert.equal(res.status, 400, `Didit missing sig expected 400 (check DIDIT_WEBHOOK_SECRET if 503), got ${res.status}: ${res.text.slice(0, 200)}`);
-    assertRobotsNoindex(res, 'Didit missing sig');
-  });
-
-  await r.check('Didit webhook: bad HMAC signature rejected (400)', async () => {
-    const res = await postWebhook(playOrigin, '/webhooks/didit', sampleJson, {
-      'x-signature': '0'.repeat(64),
-      'x-timestamp': String(nowSec),
-    });
-    assert.equal(res.status, 400, `Didit bad sig expected 400, got ${res.status}`);
-  });
-
-  await r.check('Didit webhook: expired timestamp rejected (400)', async () => {
-    const res = await postWebhook(playOrigin, '/webhooks/didit', sampleJson, {
-      'x-signature': 'f'.repeat(64),
-      'x-timestamp': '1000000000',
-    });
-    assert.equal(res.status, 400, `Didit expired ts expected 400, got ${res.status}`);
-  });
-
-  await r.check('Didit webhook: malformed JSON rejected (400)', async () => {
-    const res = await postWebhook(playOrigin, '/webhooks/didit', malformedJson, {
-      'x-signature': '0'.repeat(64),
-      'x-timestamp': String(nowSec),
-    });
-    assert.equal(res.status, 400, `Didit malformed JSON expected 400, got ${res.status}`);
-  });
-
-  await r.check('Didit webhook: oversized >1 MiB payload rejected (413 too_large)', async () => {
-    const res = await postWebhook(playOrigin, '/webhooks/didit', oversized, {
-      'x-signature': '0'.repeat(64),
-      'x-timestamp': String(nowSec),
-    });
-    assert.equal(res.status, 413, `Didit >1 MiB expected 413, got ${res.status}: ${res.text.slice(0, 200)}`);
-    assert.equal(res.json?.code, 'too_large');
-  });
-
-  await r.check('Didit webhook: legacy alias /api/didit/webhook rejects missing sig (400)', async () => {
-    const res = await postWebhook(playOrigin, '/api/didit/webhook', sampleJson);
-    assert.equal(res.status, 400, `legacy /api/didit/webhook expected 400, got ${res.status}`);
-  });
-
-  if (config.diditWebhookSecret) {
-    await r.check('Didit webhook (signed): missing session_id ignored cleanly with zero DB writes', async () => {
-      const noSess = JSON.stringify({ environment: 'live', status: 'Approved' });
-      const res = await postWebhook(playOrigin, '/webhooks/didit', noSess, signDiditPayload(config.diditWebhookSecret, noSess, nowSec));
-      assert.equal(res.status, 200, `signed Didit empty session expected 200 ignored, got ${res.status}`);
-      assert.equal(res.json?.ignored, 'session');
+    await r.check('Stripe accounts webhook (signed): v2.core.account unknown acct_* ignored ("account")', async () => {
+      const v2UnknownEvt = JSON.stringify({
+        id: 'evt_smoke_accounts_v2_unknown_account',
+        object: 'v2.core.event',
+        type: 'v2.core.account.updated',
+        livemode: false,
+        related_object: { id: UNKNOWN_CONNECT_ACCOUNT_ID, type: 'v2.core.account' },
+      });
+      const res = await postWebhook(playOrigin, '/webhooks/stripe', v2UnknownEvt, {
+        'stripe-signature': signStripePayload(config.stripeAccountsWebhookSecret, v2UnknownEvt, nowSec),
+      });
+      assert.equal(res.status, 200, `accounts v2 unknown acct expected 200 ignored, got ${res.status}: ${res.text.slice(0, 200)}`);
+      assert.equal(res.json?.ignored, 'account', `expected ignored="account", got ${JSON.stringify(res.json)}`);
     });
   }
 
-  // ---- 4. TaxBandits ----
-  await r.check('TaxBandits webhook: missing signature/timestamp rejected (401)', async () => {
-    const res = await postWebhook(playOrigin, '/webhooks/taxbandits', sampleJson);
-    assert.equal(res.status, 401, `TaxBandits missing sig expected 401 (check TAXBANDITS_* secrets if 404), got ${res.status}: ${res.text.slice(0, 200)}`);
-    assertRobotsNoindex(res, 'TaxBandits missing sig');
-  });
-
-  await r.check('TaxBandits webhook: bad signature rejected (401)', async () => {
-    const res = await postWebhook(playOrigin, '/webhooks/taxbandits', sampleJson, {
-      signature: Buffer.from('bad-taxbandits-signature').toString('base64'),
-      timestamp: new Date().toUTCString(),
-    });
-    assert.equal(res.status, 401, `TaxBandits bad sig expected 401, got ${res.status}`);
-  });
-
-  await r.check('TaxBandits webhook: expired timestamp rejected (401)', async () => {
-    const res = await postWebhook(playOrigin, '/webhooks/taxbandits', sampleJson, {
-      signature: Buffer.from('bad-taxbandits-signature').toString('base64'),
-      timestamp: 'Thu, 01 Jan 2020 00:00:00 GMT',
-    });
-    assert.equal(res.status, 401, `TaxBandits expired ts expected 401, got ${res.status}`);
-  });
-
-  await r.check('TaxBandits webhook: malformed JSON with bad sig rejected (401)', async () => {
-    const res = await postWebhook(playOrigin, '/webhooks/taxbandits', malformedJson, {
-      signature: 'invalid',
-      timestamp: new Date().toUTCString(),
-    });
-    assert.equal(res.status, 401, `TaxBandits malformed JSON expected 401, got ${res.status}`);
-  });
-
-  await r.check('TaxBandits webhook: oversized >1 MiB payload rejected (413 too_large)', async () => {
-    const res = await postWebhook(playOrigin, '/webhooks/taxbandits', oversized);
-    assert.equal(res.status, 413, `TaxBandits >1 MiB expected 413, got ${res.status}: ${res.text.slice(0, 200)}`);
-    assert.equal(res.json?.code, 'too_large');
-  });
-
-  await r.check('TaxBandits webhook: legacy alias /api/taxbandits/webhook rejects missing sig (401)', async () => {
-    const res = await postWebhook(playOrigin, '/api/taxbandits/webhook', sampleJson);
-    assert.equal(res.status, 401, `legacy /api/taxbandits/webhook expected 401, got ${res.status}`);
-  });
-
-  // ---- 5. Admin host isolation on legacy webhook paths ----
+  // ---- 6. Admin host isolation on legacy webhook path ----
   await r.check('Admin host refuses legacy /api/stripe/webhook (404)', async () => {
     const res = await postWebhook(adminOrigin, '/api/stripe/webhook', sampleJson);
     assert.equal(res.status, 404, `Admin /api/stripe/webhook expected 404, got ${res.status}`);

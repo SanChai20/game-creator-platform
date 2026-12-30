@@ -39,7 +39,7 @@ export async function livePatrol(env: Env, at = now(), opts: { filesPage?: numbe
   for (const w of waived) out.push({ kind: 'waived_release', game: w.project_id, slug: w.slug, version: w.version, detail: String(w.detail || '').slice(0, 200) });
   const paidJam = (await env.DB.prepare(`SELECT DISTINCT p.id, p.slug, p.live_version, p.price_cents, j.title FROM jam_entries e JOIN jams j ON j.id = e.jam_id JOIN projects p ON p.id = e.project_id
       WHERE e.disqualified_at IS NULL AND j.kind = 'jam' AND j.status = 'active' AND j.results_status != 'frozen' AND (j.featured = 1 OR j.voting_ends_at > ?) AND p.price_cents > 0 LIMIT 200`).bind(at).all<{ id: string; slug: string; live_version: number | null; price_cents: number; title: string }>()).results;
-  for (const g of paidJam) out.push({ kind: 'paid_jam_entry', game: g.id, slug: g.slug, version: g.live_version, detail: `priced at ${g.price_cents} pence while entered in the jam "${g.title}", which keeps it free` });
+  for (const g of paidJam) out.push({ kind: 'paid_jam_entry', game: g.id, slug: g.slug, version: g.live_version, detail: `priced at ${g.price_cents} cents while entered in the jam "${g.title}", which keeps it free` });
 
   // one page of the bucket audit a day, from where the last run stopped; back to the start once it reaches the end
   let checked = 0;

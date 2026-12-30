@@ -1,6 +1,6 @@
 import { Skeleton, SkBtn, SkLines, SkT, SkText } from '../ui/skeleton';
 import { useState } from 'react';
-import { t, gbp, useApp } from '../lib';
+import { t, usd, useApp } from '../lib';
 import { Badge, Button, Code, Icon, Segmented, Steps, Ticks } from '../ui';
 import { gameCommission, releaseTerms } from '../license-terms';
 
@@ -218,9 +218,9 @@ export function Creators() {
               'Choose {term} for {len} or {life} for lifetime access — one-time payments, never auto-renewed.',
               '{term} 有效 {len}，或 {life} 永久有效——一次性付清，绝不自动续费。',
               {
-                term: termCents > 0 ? gbp(termCents) : t('Free', '免费'),
+                term: termCents > 0 ? usd(termCents) : t('Free', '免费'),
                 len: formatTerm(termDays),
-                life: lifeCents > 0 ? gbp(lifeCents) : t('Free', '免费'),
+                life: lifeCents > 0 ? usd(lifeCents) : t('Free', '免费'),
               },
             ),
             releaseTerms(s),

@@ -24,7 +24,8 @@ export function pubUser(u: User) {
     creator: !!u.creator,
     creator_since: u.creator_since,
     license: licenseOf({ ...u, creator: u.creator_licensed ?? u.creator }),
-    seller_ready: !!u.payout_ready,
+    // their selling account takes payments now (src/sellers.ts)
+    seller_ready: !!u.stripe_account && !!u.stripe_charges_enabled,
     two_factor: !!u.totp_enabled_at,
     prefs: { lang: u.lang ?? null, theme: u.theme ?? null },
   };

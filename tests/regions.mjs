@@ -1,23 +1,25 @@
-// Where creator payouts are open (src/regions.ts, terms §8).
+// Where paid purchases and creators' selling accounts are open (src/regions.ts, terms §8, selling and payout policy §1).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
 register('./ts-hook.mjs', import.meta.url);
-const { countryOpen, countryList, PAYOUT_COUNTRIES_DEFAULT, SANCTIONED, prohibitedPlace, prohibitedAddress, requestPlace } = await import('../src/regions.ts');
-const { payoutCountryOpen } = await import('../src/payouts.ts');
+const { countryList, sellerCountries, sellerCountryOpen, SELLER_COUNTRIES_DEFAULT, SANCTIONED, prohibitedPlace, prohibitedAddress, requestPlace } = await import('../src/regions.ts');
 
-test('sanctioned countries are never open, even with an empty list', () => {
-  for (const c of SANCTIONED) { assert.ok(!countryOpen('', c)); assert.ok(!countryOpen(c, c)); }
-  assert.ok(countryOpen('', 'BR'));
+test('a selling account is never opened in a sanctioned country, whatever the admin setting says', () => {
+  for (const c of SANCTIONED) { assert.ok(!sellerCountryOpen('', c), c); assert.ok(!sellerCountryOpen(c, c), c); }
   assert.deepEqual(countryList(' gb, de ,x1,fra'), ['GB', 'DE']);
 });
 
-test('payouts open where Wise pays locally, and mainland China only with Alipay on', () => {
-  const s = { payout_countries: PAYOUT_COUNTRIES_DEFAULT, payout_alipay_enabled: false };
-  for (const c of ['GB', 'FR', 'HU', 'US', 'KR', 'IL', 'NO', 'VN']) assert.ok(payoutCountryOpen(s, c), c);
-  // closed with their currencies (owner's rule 2026-12-12: only sandbox-passed currencies)
-  for (const c of ['CN', 'BR', 'NG', 'RU', 'IR', 'IN', 'JP', 'MX', 'ID', 'AE']) assert.ok(!payoutCountryOpen(s, c), c);
-  assert.ok(payoutCountryOpen({ ...s, payout_alipay_enabled: true }, 'CN'));
+test('selling accounts open where Stripe opens one for this platform; the admin setting only narrows the list', async () => {
+  for (const c of ['GB', 'FR', 'HU', 'US', 'JP', 'HK', 'SG', 'MX']) assert.ok(sellerCountryOpen(SELLER_COUNTRIES_DEFAULT, c), c);
+  // Stripe takes no application fee from Brazilian accounts, and opens none for this platform in the others
+  for (const c of ['CN', 'BR', 'IN', 'AE', 'NG', 'RU', 'IR', '', 'xx']) assert.ok(!sellerCountryOpen(SELLER_COUNTRIES_DEFAULT, c), c);
+  assert.deepEqual(sellerCountries(''), sellerCountries(SELLER_COUNTRIES_DEFAULT), 'an empty setting is the built-in list');
+  assert.deepEqual(sellerCountries('us, gb, cn'), ['GB', 'US'].sort((a, b) => SELLER_COUNTRIES_DEFAULT.indexOf(a) - SELLER_COUNTRIES_DEFAULT.indexOf(b)), 'a country outside the built-in list cannot be added');
+  assert.ok(sellerCountryOpen('us', 'us') && !sellerCountryOpen('us', 'GB'));
+  const { SETTING_DEFS } = await import('../src/settings.ts');
+  assert.equal(SETTING_DEFS.seller_countries.public, true, 'the license page and the policy read it');
+  assert.equal(SETTING_DEFS.seller_countries.v, SELLER_COUNTRIES_DEFAULT);
 });
 
 test('purchases are refused only where Stripe prohibits dealings', () => {
@@ -40,12 +42,4 @@ test('a billing address in a prohibited place is caught by country, or by region
   assert.ok(!prohibitedAddress({ country: 'UA', state: 'Kyiv' }));
   assert.ok(!prohibitedAddress({ country: 'GB', city: 'Donetsk Road' }));
   assert.ok(!prohibitedAddress(null));
-});
-
-test('payout currencies: only the sandbox-passed ones are open by default (owner\'s rule 2026-12-12)', async () => {
-  const { SETTING_DEFS } = await import('../src/settings.ts');
-  const open = SETTING_DEFS.payout_recipient_currencies.v.split(',');
-  assert.equal(open.length, 23);
-  for (const c of ['INR', 'JPY', 'MXN', 'IDR', 'HUF', 'AED', 'BRL', 'CNY']) assert.ok(!open.includes(c), c);
-  assert.equal(SETTING_DEFS.payout_recipient_currencies.public, true, 'the payout form and policy read it');
 });

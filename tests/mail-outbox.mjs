@@ -358,7 +358,7 @@ test('refundFailedMail formats non-GBP currencies; commissionChangeMail filters 
   const rfSent = await MailMod.refundFailedMail(env);
   assert.equal(rfSent, 1);
   const rfMail = sent.at(-1);
-  assert.ok(rfMail.text.includes('USD 12.34'), `expected USD 12.34 in ${rfMail.text}`);
+  assert.ok(rfMail.text.includes('$12.34'), `expected $12.34 in ${rfMail.text}`);
   assert.ok(rfMail.text.includes('JPY 1500'), `expected JPY 1500 in ${rfMail.text}`);
   assert.doesNotMatch(rfMail.text, /£12\.34|£15\.00/);
 
@@ -631,7 +631,7 @@ test('ai.ts budget preserved when !provider.available, untrusted/ai-tasks/jam-i1
 
   // 5) rankings.ts JOBS includes new scheduled jobs
   const jobNames = new Set(JOBS.map((j) => j.job));
-  for (const name of ['email outbox', 'push outbox', 'blocklist retries', 'sanctions bootstrap', 'sanctions list', 'payouts', 'removal refunds', 'stripe events', 'trials', 'challenges']) {
+  for (const name of ['email outbox', 'push outbox', 'sale charges', 'sale risk retry', 'removal refunds', 'stripe events', 'trials', 'challenges']) {
     assert.ok(jobNames.has(name), `JOBS includes ${name}`);
   }
 

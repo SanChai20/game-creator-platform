@@ -63,7 +63,7 @@ function world({ report = FULL, status = 'verified', project = {}, user = {}, ve
   const creator = user.creator ?? 1;
   const plan = user.creator_plan !== undefined ? user.creator_plan : (creator ? 'lifetime' : null);
   const until = user.creator_until ?? null;
-  DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, creator, creator_plan, creator_until, status, created_at) VALUES ('u1', 'm@x', 'Maker', '', ?, ?, ?, ?, 0)").run(creator, plan, until, user.status ?? 'active');
+  DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, creator, creator_plan, creator_until, status, stripe_account, stripe_charges_enabled, created_at) VALUES ('u1', 'm@x', 'Maker', '', ?, ?, ?, ?, ?, ?, 0)").run(creator, plan, until, user.status ?? 'active', user.stripe_account ?? null, user.stripe_charges_enabled ?? 0);
   const p = { id: 'g1', owner_id: 'u1', slug: 'bloom', title: 'Bloom', status: 'draft', price_cents: 0, live_version: null, open_implementation: 0, tags: '["fantasy","cozy"]', ...project };
   DB.sql.prepare('INSERT INTO projects (id, owner_id, slug, title, status, price_cents, live_version, open_implementation, tags, removed_reason, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0)').run(p.id, p.owner_id, p.slug, p.title, p.status, p.price_cents, p.live_version, p.open_implementation, p.tags, p.removed_reason ?? null);
   const v = { project_id: 'g1', n: 3, manifest: JSON.stringify(MANIFEST), files: JSON.stringify(FILES), file_count: 1, bytes: 5, status, report: JSON.stringify(report), human_ok: 0, created_at: 2000, published_at: null, ...version };
@@ -206,9 +206,9 @@ test('account, license, removal, storage, build skill and metadata are each enfo
   assert.deepEqual(await codes(world({ user: { status: 'suspended' } })), ['account_suspended']);
   assert.deepEqual(await codes(world({ user: { creator: 0 }, project: { price_cents: 0 } })), [], 'free game publishes without a creator license');
   assert.deepEqual(await codes(world({ user: { creator: 1, creator_plan: 'term', creator_until: 1 }, project: { price_cents: 0 } })), [], 'free game publishes with an expired term license');
-  assert.deepEqual(await codes(world({ user: { creator: 0 }, project: { price_cents: 499 } })), ['license_required'], 'paid game without license fails license rule');
-  assert.deepEqual(await codes(world({ user: { creator: 1, creator_plan: 'term', creator_until: 1 }, project: { price_cents: 499 } })), ['license_required'], 'paid game with expired term license fails license rule');
-  assert.deepEqual(await codes(world({ user: { creator: 0 }, project: { price_cents: 499 } }), { s: { creator_fee_required: false } }), [], 'paid game passes when creator_fee_required is false');
+  assert.deepEqual(await codes(world({ user: { creator: 0, stripe_account: 'acct_1', stripe_charges_enabled: 1 }, project: { price_cents: 499 } })), ['license_required'], 'paid game without license fails license rule');
+  assert.deepEqual(await codes(world({ user: { creator: 1, creator_plan: 'term', creator_until: 1, stripe_account: 'acct_1', stripe_charges_enabled: 1 }, project: { price_cents: 499 } })), ['license_required'], 'paid game with expired term license fails license rule');
+  assert.deepEqual(await codes(world({ user: { creator: 0, stripe_account: 'acct_1', stripe_charges_enabled: 1 }, project: { price_cents: 499 } }), { s: { creator_fee_required: false } }), [], 'paid game passes when creator_fee_required is false');
   assert.deepEqual(await codes(world({ version: { bytes: 900 * 1024 * 1024 } })), ['storage_full']);
   assert.deepEqual(await codes(world({ project: { open_implementation: 1 } })), ['skill_missing']);
   assert.deepEqual(await codes(world(), { openImplementation: true }), ['skill_missing'], 'turning sharing on in the same call');
@@ -450,25 +450,19 @@ test('R19: a report whose phone and tablet pass is an empty list, or that has no
   assert.equal(currentChecks(noContent.v, { ...S, content_check: false }).ok, true, 'not while the platform has the content review off');
 });
 
-test('a paid game goes live without a payout profile or tax form; confirmed sanctions, L4 findings and suspended accounts still stop it', async () => {
+test('a paid game needs a ready selling account; L4 findings and suspended accounts still stop it', async () => {
   const w = world();
   assert.equal(statusOf(await gate(w), 'seller'), 'pass', 'free: nothing asked');
   w.DB.sql.exec("UPDATE projects SET price_cents = 499"); w.p.price_cents = 499;
-  assert.equal(statusOf(await gate(w), 'seller'), 'pass', 'no payout profile or tax form needed to publish a paid game');
-  assert.equal(statusOf(await gate(w, 'restore'), 'seller'), 'pass', 'putting it back online needs no payout profile either');
-  w.DB.sql.exec("INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, tax_status, eligibility, tier2_status, sanctions_status, submitted_at, updated_at) VALUES ('u1', 'Maker', 'GB', 'W-8BEN', 'GBP', 'rejected', 'rejected', 'rejected', 'review', 1, 1)");
-  assert.equal(statusOf(await gate(w), 'seller'), 'pass', 'rejected tax/eligibility/KYC or sanctions review holds withdrawals, not publishing or sales');
-  w.DB.sql.exec("UPDATE payout_profiles SET sanctions_status = 'blocked' WHERE user_id = 'u1'");
-  let g = await gate(w);
-  assert.equal(g.failures.find((r) => r.id === 'seller')?.code, 'seller_barred', 'confirmed sanctions stops publishing a paid game');
-  g = await gate(w, 'restore');
-  assert.equal(g.failures.find((r) => r.id === 'seller')?.code, 'seller_barred', 'confirmed sanctions stops restoring a paid game');
-  w.DB.sql.exec("UPDATE payout_profiles SET sanctions_status = 'clear' WHERE user_id = 'u1'");
+  assert.equal((await gate(w)).failures.find((r) => r.id === 'seller')?.code, 'seller_setup_required', 'paid game requires a selling account');
+  w.DB.sql.exec("UPDATE users SET stripe_account = 'acct_1', stripe_country = 'GB', stripe_charges_enabled = 1 WHERE id = 'u1'");
+  assert.equal(statusOf(await gate(w), 'seller'), 'pass', 'ready selling account passes');
+  assert.equal(statusOf(await gate(w, 'restore'), 'seller'), 'pass', 'putting it back online passes with ready selling account');
   w.DB.sql.exec("INSERT INTO risk_cases (creator_id, level_since, finding_level, updated_at) VALUES ('u1', 1, 4, 1)");
-  g = await gate(w);
+  let g = await gate(w);
   assert.equal(g.failures.find((r) => r.id === 'seller')?.code, 'seller_barred', 'L4 finding stops publishing a paid game');
   w.DB.sql.exec("UPDATE risk_cases SET finding_level = 3 WHERE creator_id = 'u1'");
-  assert.equal(statusOf(await gate(w), 'seller'), 'pass', 'L3 finding only pauses withdrawals');
+  assert.equal((await gate(w)).failures.find((r) => r.id === 'seller')?.code, 'selling_paused', 'L3 finding pauses new sales on Connect');
   w.DB.sql.exec("UPDATE users SET status = 'suspended' WHERE id = 'u1'");
   g = await gate(w);
   assert.equal(g.failures.find((r) => r.id === 'seller')?.code, 'account_suspended', 'suspended account stops publishing');

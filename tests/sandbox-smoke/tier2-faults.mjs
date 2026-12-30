@@ -1,15 +1,14 @@
 // Track 2 Smoke Module 4: Tier-2 Deterministic Mock & Full Fault-Injection Matrix
 // Verifies happy + full error matrix (400/401/403/429/500/503/timeout/malformed/partial)
-// via X-Sandbox-Fault + /__sandbox/faults across all 9 Tier-2 adapters:
+// via X-Sandbox-Fault + /__sandbox/faults across all 8 Tier-2 adapters:
 //   1. Email (Cloudflare Email mock + /__sandbox/inbox/email)
 //   2. Norulo Workbench (POST /api/norulo/session + /oauth/norulo negative checks)
 //   3. Reddit Ads CAPI (Cron Lane C + /__sandbox/inbox/ads)
 //   4. Turnstile (POST /api/copyright/notices siteverify)
 //   5. TURN ICE (GET /api/social/party/ice STUN-only fallback)
-//   6. OFAC/BIS Sanctions (Daily cron refreshSanctions fallback & truncation guard)
-//   7. Web Push VAPID (POST /api/push/subscribe + /api/push/test + 410 auto-prune)
-//   8. Desktop Updater (GET /download/desktop/info.json & latest.json)
-//   9. Workers AI + AI Gateway Fallback (POST /t/ai when PAYTEST_KEY set + AI cron lane)
+//   6. Web Push VAPID (POST /api/push/subscribe + /api/push/test + 410 auto-prune)
+//   7. Desktop Updater (GET /download/desktop/info.json & latest.json)
+//   8. Workers AI + AI Gateway Fallback (POST /t/ai when PAYTEST_KEY set + AI cron lane)
 // Guarantees full fault + ephemeral account cleanup in `finally`.
 import assert from 'node:assert/strict';
 import { randomBytes, webcrypto } from 'node:crypto';
@@ -46,10 +45,6 @@ export const TIER2_FAULT_MATRIX = Object.freeze({
   turn: Object.freeze({
     happy: 'ok',
     errors: Object.freeze(['empty', '401', '403', '429', '500', '503', 'timeout', 'malformed']),
-  }),
-  sanctions: Object.freeze({
-    happy: 'ok',
-    errors: Object.freeze(['csl_503_fallback', 'truncated_csv', '401', '403', '429', '500', 'timeout', 'malformed_csv']),
   }),
   push: Object.freeze({
     happy: 'ok',
@@ -128,6 +123,7 @@ export async function runTier2Faults({ config, http, control, quiet = false }) {
   let playSession = null;
   let creatorSession = null;
   let createdAccount = false;
+  let smokeUserId = '';
 
   // 0. Unauthenticated fault-control & inbox security gates (run even without SANDBOX_CONTROL_TOKEN)
   await r.check('control auth gate: unauthenticated /__sandbox/faults (GET/POST) rejected (401/403)', async () => {
@@ -138,17 +134,30 @@ export async function runTier2Faults({ config, http, control, quiet = false }) {
   });
 
   await r.check('control auth gate: unauthenticated /__sandbox/inbox/email rejected (401/403)', async () => {
-    const res = await http.get(`${playOrigin}/__sandbox/inbox/email`, { noRetry: true });
+    const res = await http.get(`${playOrigin}/__sandbox/inbox/email`, { noRetry: true, unauthenticated: true });
     assert.ok(res.status === 401 || res.status === 403, `unauthenticated /__sandbox/inbox/email expected 401/403, got ${res.status}`);
   });
 
   await r.check('X-Sandbox-Fault without valid X-Sandbox-Token is ignored (fail-closed)', async () => {
+    if (config.paytestKey) {
+      const res = await http.get(`${playOrigin}/download/desktop/info.json`, {
+        unauthenticated: true,
+        noRetry: true,
+        headers: { 'x-paytest-key': config.paytestKey, 'x-sandbox-fault': 'desktop:500' },
+      });
+      assert.equal(res.status, 200, `desktop info.json expected 200, got ${res.status}`);
+      assert.equal(res.json?.available, true, 'unsigned X-Sandbox-Fault header must NOT trigger fault injection');
+      return;
+    }
     const res = await http.get(`${playOrigin}/download/desktop/info.json`, {
+      unauthenticated: true,
       noRetry: true,
       headers: { 'x-sandbox-fault': 'desktop:500' },
     });
-    assert.equal(res.status, 200, `desktop info.json expected 200, got ${res.status}`);
-    assert.equal(res.json?.available, true, 'unsigned X-Sandbox-Fault header must NOT trigger fault injection');
+    assert.ok(
+      res.status === 403 || (res.status === 200 && res.json?.available === true),
+      `unsigned X-Sandbox-Fault expected 403 gate block or ignored 200, got ${res.status}`,
+    );
   });
 
   if (!control.hasToken) {
@@ -239,10 +248,12 @@ export async function runTier2Faults({ config, http, control, quiet = false }) {
       assert.equal(confirm.status, 200, `POST /api/auth/signup/confirm expected 200, got ${confirm.status}: ${confirm.text.slice(0, 300)}`);
       assertHostOnlyCookies(confirm.setCookies, 'Play signup confirm');
       createdAccount = true;
+      if (confirm.json?.user?.id) smokeUserId = String(confirm.json.user.id);
 
       const me = await playSession.get('/api/me');
       assert.equal(me.status, 200);
       assert.equal(me.json?.user?.email?.toLowerCase(), smokeEmail.toLowerCase(), 'ephemeral smoke account not authenticated');
+      if (me.json?.user?.id) smokeUserId = String(me.json.user.id);
     });
 
     await r.check(`Email adapter: full error matrix (${TIER2_FAULT_MATRIX.email.errors.join(', ')}) handled cleanly`, async () => {
@@ -326,9 +337,14 @@ export async function runTier2Faults({ config, http, control, quiet = false }) {
     });
 
     // 5. TURN ICE adapter (happy + full error matrix verifying STUN-only fallback!)
+    let voiceDisabledInSandbox = false;
     await r.check('TURN ICE adapter: happy GET /api/social/party/ice returns STUN + mock TURN server', async () => {
       if (!playSession) return { skip: true, reason: 'Play session unavailable' };
       const res = await playSession.get('/api/social/party/ice', { noRetry: true, headers: control.sandboxTokenHeaders() });
+      if (res.status === 403 && /voice|party/i.test(String(res.json?.code || res.text))) {
+        voiceDisabledInSandbox = true;
+        return { skip: true, reason: 'party_voice_enabled=false (zero-billing sandbox default)' };
+      }
       assert.equal(res.status, 200, `GET /api/social/party/ice expected 200, got ${res.status}: ${res.text.slice(0, 200)}`);
       const servers = res.json?.iceServers;
       assert.ok(Array.isArray(servers) && servers.length >= 2, `expected STUN + mock TURN iceServers (>=2), got ${JSON.stringify(servers)}`);
@@ -339,6 +355,7 @@ export async function runTier2Faults({ config, http, control, quiet = false }) {
 
     await r.check(`TURN ICE adapter: full error matrix (${TIER2_FAULT_MATRIX.turn.errors.join(', ')}) degrades gracefully to STUN-only`, async () => {
       if (!playSession) return { skip: true, reason: 'Play session unavailable' };
+      if (voiceDisabledInSandbox) return { skip: true, reason: 'party_voice_enabled=false (zero-billing sandbox default)' };
       for (const scenario of TIER2_FAULT_MATRIX.turn.errors) {
         const res = await playSession.get('/api/social/party/ice', {
           noRetry: true,
@@ -453,18 +470,7 @@ export async function runTier2Faults({ config, http, control, quiet = false }) {
       }
     });
 
-    // 9. OFAC / BIS Sanctions adapter (happy + csl_503_fallback + truncated_csv + error matrix via Daily cron lane)
-    await r.check(`Sanctions adapter: happy + error matrix (${TIER2_FAULT_MATRIX.sanctions.errors.join(', ')}) handled cleanly by Daily cron`, async () => {
-      for (const scenario of ['ok', 'csl_503_fallback', 'truncated_csv', '429', '500', 'timeout', 'malformed_csv']) {
-        await control.withFault('sanctions', scenario, async () => {
-          const cronRes = await control.runCron('17 3 * * *');
-          assert.equal(cronRes.status, 200, `sanctions:${scenario} daily cron expected 200, got ${cronRes.status}: ${cronRes.text.slice(0, 200)}`);
-          assert.equal(cronRes.json?.ok, true, `sanctions:${scenario} daily cron expected ok=true`);
-        });
-      }
-    });
-
-    // 10. Workers AI + AI Gateway fallback (direct /t/ai when PAYTEST_KEY provided + stateful AI cron lane)
+    // 9. Workers AI + AI Gateway fallback (direct /t/ai when PAYTEST_KEY provided + stateful AI cron lane)
     await r.check(`Workers AI fallback: fault matrix (${TIER2_FAULT_MATRIX.ai.errors.join(', ')})`, async () => {
       if (config.paytestKey) {
         const probeAi = (scenario) =>
@@ -506,7 +512,10 @@ export async function runTier2Faults({ config, http, control, quiet = false }) {
         const delAcct = await playSession.post('/api/account/delete', {}).catch(() => null);
         assert.ok(!delAcct || delAcct.status === 200 || delAcct.status === 401, `ephemeral account delete failed: ${delAcct?.status}`);
       }
-      await control.clearState(runId).catch(() => null);
+      await control.clearState(runId, {
+        user_ids: smokeUserId ? [smokeUserId] : [],
+        emails: [smokeEmail],
+      }).catch(() => null);
       for (const ch of ['email', 'push', 'ads', 'norulo']) {
         await control.clearInbox(ch).catch(() => null);
       }

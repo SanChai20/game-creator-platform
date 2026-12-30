@@ -1,7 +1,7 @@
 #!/bin/bash
 # Deploys HearthCade Sandbox (`game-creator-platform-sandbox` + `hearthcade-assistant-sandbox`) using
-# `wrangler.sandbox.jsonc` & `gcp-sandbox-db`, where the `/t/*` paytest harness is mounted under `if (IS_SANDBOX)`
-# (100% dead-code-eliminated from production bundles).
+# `wrangler.sandbox.jsonc` & `gcp-sandbox-db`, where the Stripe Connect + USD `/t/*` paytest harness is mounted under
+# `if (IS_SANDBOX)` (100% dead-code-eliminated from production bundles).
 #
 # Refuses any production target (`gcp-db`, `game-creator-platform`, `hearthcade.com`).
 # Set PAYTEST_LEGACY_STAGING=1 only if rolling back to the deprecated single-origin `gcp-staging` worker before retirement.
@@ -36,10 +36,9 @@ sub(r'"database_name": "gcp-db", "database_id": "[^"]+"', '"database_name": "%s-
 sub(r'"bucket_name": "gcp-games"', '"bucket_name": "%s-games"' % name)
 sub(r'"binding": "OAUTH_KV", "id": "[^"]+"', '"binding": "OAUTH_KV", "id": "%s"' % os.environ['KV'])
 for a in ('4201', '4202', '4203', '4204', '4205'): sub('"namespace_id": "%s"' % a, '"namespace_id": "5%s"' % a[1:])
-sub(r'^\s*"send_email":.*$', '', flags=re.M)   # no real email from the test Worker: paytest/index.ts keeps an outbox (GET /t/mail)
-sub(r'^\s*"services":.*$', '', flags=re.M)   # the creator assistant Worker is bound to the live database: not bound here
+sub(r'^\s*"send_email":.*$', '', flags=re.M)
+sub(r'^\s*"services":.*$', '', flags=re.M)
 if os.environ.get('PAYTEST_ENABLE_AI_CRON') != '1':
-    # Staging guard: omit Lane B (CRON_AI) from automatic background triggers; paytest runs jobs/crons on demand via /t/job and /t/cron.
     sub(r'(?:,\s*"4,14,24,34,44,54 \* \* \* \*"|"4,14,24,34,44,54 \* \* \* \*",\s*)', '')
 for k in ('PUBLIC_ORIGIN', 'CREATOR_ORIGIN', 'ADMIN_ORIGIN'): sub(r'"%s": "[^"]+"' % k, '"%s": "%s"' % (k, o))
 sub(r'^\s*"GAME_HOST": "hearthcade.app",\s*$', '', flags=re.M); sub(r'^\s*"GAME_ZONE_ID": "[^"]+",\s*$', '', flags=re.M)

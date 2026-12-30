@@ -42,7 +42,7 @@ const PLAYER_STARTERS = () => [
   t('A game I bought does not start. What can I do?', '我买的游戏打不开，该怎么办？'),
   t('How do refunds work, and can I get one for my last purchase?', '退款怎么处理？我最近一次购买能退吗？'),
   t('Which games have I played the most this month?', '这个月我玩得最多的是哪些游戏？'),
-  t('Find me a relaxing puzzle game under £5', '帮我找一款 5 英镑以内的休闲解谜游戏'),
+  t('Find me a relaxing puzzle game under $5', '帮我找一款 5 美元以内的休闲解谜游戏'),
   t('How do I turn on two-factor sign-in?', '怎么开启两步验证？'),
 ];
 const STARTERS = () => [
@@ -284,7 +284,7 @@ function Panel({ onClose, role }: { onClose: () => void; role: Role }) {
               <div className="as-welcome">
                 <p className="as-h">{t('Hi! Ask me anything about HearthCade.', '你好！关于 HearthCade 有什么都可以问我。')}</p>
                 <p className="mute">{role === 'creator'
-                  ? t('I know the docs, the terms and the policies, and I can look at your own account: what you play, your games, players and earnings. I can only read, never change anything.', '我熟悉平台的文档、条款和政策，也能查看你自己账户里的信息：玩过的游戏、你的作品、玩家和收入。我只能读取，不会改动任何东西。')
+                  ? t('I know the docs, the terms and the policies, and I can look at your own account: what you play, your games, players and sales. I can only read, never change anything.', '我熟悉平台的文档、条款和政策，也能查看你自己账户里的信息：玩过的游戏、你的作品、玩家和销售。我只能读取，不会改动任何东西。')
                   : t('I know the help pages and the policies, and I can look at your own account: your library, play time, purchases, gifts and requests. I can only read, never change anything. If I cannot solve something, I can pass it to our support team.', '我熟悉帮助页面和平台政策，也能查看你自己账户里的信息：游戏库、游玩时长、购买、礼物和客服请求。我只能读取，不会改动任何东西。如果我解决不了，可以帮你转给客服团队。')}</p>
                 <div className="as-starters">
                   {(role === 'creator' ? STARTERS() : PLAYER_STARTERS()).map((q) => <button key={q} type="button" className="chip" onClick={() => send(q)}>{q}</button>)}

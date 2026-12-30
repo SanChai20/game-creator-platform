@@ -210,13 +210,14 @@ test('A047 L9: safeDecodeHash never throws URIError on malformed percent-escapes
   assert.match(read('web/src/pages/DocsGuide.tsx'), /safeDecodeHash\(location\.hash\)/);
 });
 
-test('W11: Earnings.tsx uses vendor-free CNY digital wallet copy across all locales', () => {
+test('W11: Earnings.tsx and locale dicts contain zero payment/payout vendor names (Stripe Connect + USD)', () => {
   const earnings = read('web/src/pages/Earnings.tsx');
-  assert.match(earnings, /Receiving payouts to a CNY digital wallet/);
-  assert.match(earnings, /使用人民币电子钱包收款/);
+  assert.doesNotMatch(earnings, /\b(alipay|avalara|paypal|Wise|Didit|TaxBandits)\b/i);
+  assert.doesNotMatch(earnings, /支付宝|支付寶|알리페이|アリペイ/);
+  assert.match(earnings, /Your selling account/);
   for (const lang of ['zh-TW', 'ja', 'ko', 'es']) {
     const dict = JSON.parse(read(`web/src/i18n/${lang}.json`));
-    assert.ok('Receiving payouts to a CNY digital wallet' in dict, `${lang}.json has new CNY wallet key`);
-    assert.ok(!('Receiving CNY to Alipay' in dict), `${lang}.json removed old Alipay key`);
+    assert.ok(!('Receiving CNY to Alipay' in dict), `${lang}.json has no Alipay key`);
+    assert.ok('Cancel "{title}"?' in dict, `${lang}.json has Cancel event dialog key`);
   }
 });

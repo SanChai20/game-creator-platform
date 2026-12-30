@@ -1,11 +1,15 @@
-// Offline unit tests for the Persistent Mirror Sandbox E2E suite (Track 3).
+// Offline unit tests for the Persistent Mirror Sandbox E2E suite (Track 3 — Stripe Connect + USD).
 // Runs automatically under `npm test` with zero external network dependencies.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  ALL_FAULT_VENDORS,
   CleanupVerificationError,
   DISPLAY_NAME_MAX,
   DISPLAY_NAME_MIN,
@@ -22,21 +26,31 @@ import {
   createControlClient,
   createHttpClient,
   createRunIdentity,
+  estimateServerClockSkewMs,
+  fetchTextWithTransportRetry,
+  isTransientTransportError,
   makePkce,
   makePushSubscription,
   parseSseEvents,
+  pinStableIpFamily,
   planCleanupSteps,
   resolveSandboxConfig,
-  signDiditWebhook,
   signNoruloAssertion,
   signStripeWebhook,
-  signTaxBanditsWebhook,
   totpAtStep,
   totpNow,
   validateSandboxOrigin,
+  waitForSafeTotpBaseStep,
 } from './sandbox-e2e/lib.mjs';
 import { SUITES, parseCliArgs, runLiveE2e, runSelfTest } from './sandbox-e2e/run.mjs';
 import { assertGameHostCookies, buildCreateProjectArgs, buildMinimalGameFiles } from './sandbox-e2e/creator-game-host.mjs';
+import {
+  REMOVED_LEGACY_ROUTES,
+  REMOVED_LEGACY_TIER_KEYS,
+  assertConnectSandboxHealth,
+  assertUsdLicenseResponse,
+  runCommercePayoutsSuite,
+} from './sandbox-e2e/commerce-payouts.mjs';
 import { THIRD_PARTY_FAULT_MATRIX } from './sandbox-e2e/third-parties.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -96,12 +110,10 @@ test('prod-host guard: accepts valid sandbox origins and rejects prod, non---san
   );
 });
 
-test('prod-host guard: rejects live Stripe/Wise/TaxBandits keys and prod/paytest CF resource IDs', () => {
+test('prod-host guard: rejects live Stripe keys and prod/paytest CF resource IDs; resolves 3 Connect webhook secrets', () => {
   const badEnvs = [
     { STRIPE_SECRET_KEY: 'sk_live_51abcdef' },
     { STRIPE_SECRET_KEY: 'rk_live_51abcdef' },
-    { WISE_API_BASE: 'https://api.wise.com' },
-    { TAXBANDITS_ENV: 'live' },
     { SANDBOX_DB_ID: '111e0b7d-ed5f-4e81-97bd-8ba0444e54bf' },
     { SANDBOX_DB_ID: '9515f845-fe1a-4f43-879a-e0ae9761fda1' },
     { SANDBOX_KV_ID: 'd573f7e6dbe34a35993fd1ac678687c0' },
@@ -117,15 +129,25 @@ test('prod-host guard: rejects live Stripe/Wise/TaxBandits keys and prod/paytest
     );
   }
 
-  // Safe test/sandbox env passes cleanly
+  // Safe test/sandbox env passes cleanly and parses all 3 Stripe Connect webhook secrets
   assert.doesNotThrow(() =>
     assertNoLiveSecretsOrIds({
       STRIPE_SECRET_KEY: 'sk_test_sandbox_ok',
-      WISE_API_BASE: 'https://api.wise-sandbox.com',
-      TAXBANDITS_ENV: 'sandbox',
       SANDBOX_BUCKET: 'gcp-sandbox-games',
     }),
   );
+
+  const cfg = resolveSandboxConfig({
+    STRIPE_WEBHOOK_SECRET: 'whsec_platform_123',
+    STRIPE_CONNECT_WEBHOOK_SECRET: 'whsec_connect_456',
+    STRIPE_ACCOUNTS_WEBHOOK_SECRET: 'whsec_accounts_789',
+  });
+  assert.equal(cfg.stripeWebhookSecret, 'whsec_platform_123');
+  assert.equal(cfg.stripeConnectWebhookSecret, 'whsec_connect_456');
+  assert.equal(cfg.stripeAccountsWebhookSecret, 'whsec_accounts_789');
+  assert.equal('diditWebhookSecret' in cfg, false);
+  assert.equal('taxbanditsClientId' in cfg, false);
+  assert.equal('taxbanditsClientSecret' in cfg, false);
 });
 
 test('CLI subprocess exits with code 2 when given a production or gcp-staging origin', () => {
@@ -195,9 +217,7 @@ test('signup displayName is ALWAYS 2..16 characters across all roles, long tags,
     );
     assert.match(name, /^[A-Za-z0-9]+$/, `displayName(${JSON.stringify(tag)}) -> "${name}" must be clean alphanumeric`);
   }
-  // Distinct roles produce distinct display names within the same run
   assert.notEqual(run.displayName('creator'), run.displayName('player'));
-  // Emails still preserve the full run prefix for DELETE /__sandbox/state?prefix=<runId>
   assert.ok(run.email('creator').startsWith(`${run.id}_creator@sandbox-e2e.invalid`));
 });
 
@@ -214,7 +234,6 @@ test('cleanup plan invariants: LIFO ordering, full teardown, state delete, and z
   ledger.trackFault('norulo');
 
   const steps = planCleanupSteps(ledger.snapshot(), run.id);
-  // Sockets closed in LIFO order first
   assert.deepEqual(
     steps.slice(0, 2),
     [
@@ -239,7 +258,7 @@ test('cleanup plan invariants: LIFO ordering, full teardown, state delete, and z
 
 test('cleanup execution + verifyZeroResidue: passes when clean and throws CleanupVerificationError on any residue', async () => {
   const calls = [];
-  let residualMode = 'clean'; // 'clean' | 'fault' | 'user' | 'project'
+  let residualMode = 'clean';
 
   const srv = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
@@ -326,20 +345,16 @@ test('cleanup execution + verifyZeroResidue: passes when clean and throws Cleanu
     assert.deepEqual(stateDelBody.user_ids, ['u_mock']);
     assert.deepEqual(stateDelBody.project_ids, ['p_mock']);
 
-    // Clean read-back passes
     residualMode = 'clean';
     const verified = await ledger.verifyZeroResidue(control, config);
     assert.equal(verified.ok, true);
 
-    // Residual fault causes loud CleanupVerificationError
     residualMode = 'fault';
     await assert.rejects(() => ledger.verifyZeroResidue(control, config), CleanupVerificationError);
 
-    // Residual user causes loud CleanupVerificationError
     residualMode = 'user';
     await assert.rejects(() => ledger.verifyZeroResidue(control, config), CleanupVerificationError);
 
-    // Residual project causes loud CleanupVerificationError
     residualMode = 'project';
     await assert.rejects(() => ledger.verifyZeroResidue(control, config), CleanupVerificationError);
   } finally {
@@ -391,7 +406,7 @@ test('cookie jar isolates hosts, detects leaked .hearthcade.com domain cookies, 
   }
 });
 
-test('CLI arg parsing, suite registry, and Tier-2 fault matrix cover every required vendor & scenario', () => {
+test('CLI arg parsing, suite registry, and 8-vendor Tier-2 fault matrix (zero sanctions/legacy vendors)', () => {
   assert.deepEqual(parseCliArgs(['--self-test', '--json']), {
     selfTest: true,
     only: null,
@@ -405,15 +420,309 @@ test('CLI arg parsing, suite registry, and Tier-2 fault matrix cover every requi
     json: false,
   });
   assert.equal(SUITES.length, 4);
-  assert.equal(Object.keys(THIRD_PARTY_FAULT_MATRIX).length, 9);
+  assert.equal(Object.keys(THIRD_PARTY_FAULT_MATRIX).length, 8);
+  assert.equal('sanctions' in THIRD_PARTY_FAULT_MATRIX, false);
+  for (const removed of ['sanctions', ...REMOVED_LEGACY_TIER_KEYS]) {
+    assert.equal(ALL_FAULT_VENDORS.includes(removed), false, `ALL_FAULT_VENDORS must not include "${removed}"`);
+  }
+});
+
+test('Connect + USD health & license assertions enforce USD, stripe_connect_direct, and zero legacy keys', () => {
+  const validHealth = {
+    stage: 'sandbox',
+    currency: 'usd',
+    payment_model: 'stripe_connect_direct',
+    send_email_bound: false,
+    ai_bound: true,
+    ai_gateway_id: 'hearthcade-sandbox',
+    sandbox_real_ai_enabled: false,
+    sandbox_real_ai_daily_limit: 25,
+    sandbox_real_ai_used_today: 0,
+    browser_bound: false,
+    cf_api_token_set: false,
+    tiers: {
+      stripe: 'test',
+      stripe_webhooks: { platform: true, connect: true, accounts: true },
+    },
+  };
+  assert.doesNotThrow(() => assertConnectSandboxHealth(validHealth));
+
+  assert.throws(() => assertConnectSandboxHealth({ ...validHealth, currency: 'gbp' }));
+  assert.throws(() => assertConnectSandboxHealth({ ...validHealth, payment_model: 'legacy' }));
+  assert.throws(() => assertConnectSandboxHealth({ ...validHealth, send_email_bound: true }));
+  assert.throws(() => assertConnectSandboxHealth({ ...validHealth, ai_bound: false }));
+  assert.throws(() => assertConnectSandboxHealth({ ...validHealth, ai_gateway_id: 'hearthcade' }));
+  assert.throws(() => assertConnectSandboxHealth({ ...validHealth, sandbox_real_ai_enabled: true }));
+  assert.throws(() => assertConnectSandboxHealth({ ...validHealth, browser_bound: true }));
+  assert.throws(() => assertConnectSandboxHealth({ ...validHealth, cf_api_token_set: true }));
+  assert.throws(() => assertConnectSandboxHealth({ ...validHealth, tiers: { ...validHealth.tiers, stripe: 'live' } }));
+  for (const legacy of REMOVED_LEGACY_TIER_KEYS) {
+    assert.throws(() =>
+      assertConnectSandboxHealth({ ...validHealth, tiers: { ...validHealth.tiers, [legacy]: 'sandbox' } }),
+    );
+  }
+
+  assert.doesNotThrow(() =>
+    assertUsdLicenseResponse(
+      {
+        license: { active: false, plan: null, until: null, since: null, expired: false },
+        offers: [
+          { plan: 'term', cents: 1000, days: 365 },
+          { plan: 'lifetime', cents: 5000, days: null },
+        ],
+        payments: true,
+      },
+      '{"offers":[{"plan":"term","cents":1000}]}',
+      { usd_prices_confirmed: true, license_term_cents: 1000, min_paid_price_cents: 99 },
+    ),
+  );
+  assert.throws(() =>
+    assertUsdLicenseResponse({ currency: 'gbp', offers: [{ plan: 'term', cents: 1000 }] }, '{"currency":"gbp"}'),
+  );
+  assert.throws(() =>
+    assertUsdLicenseResponse({ offers: [{ plan: 'term', pence: 1000 }] }, '{"offers":[{"pence":1000}]}'),
+  );
+  assert.throws(() =>
+    assertUsdLicenseResponse(
+      { offers: [{ plan: 'term', cents: 1000 }] },
+      '{}',
+      { usd_prices_confirmed: true, gbp_prices_confirmed: true },
+    ),
+  );
+});
+
+test('runCommercePayoutsSuite passes end-to-end against a mock Stripe Connect + USD sandbox server', async () => {
+  const controlToken = 'sbx_ctrl_unit_token_1234567890';
+  const paytestKey = 'paytest_unit_key_1234567890123456';
+  const secrets = {
+    platform: 'whsec_unit_platform_secret',
+    connect: 'whsec_unit_connect_secret',
+    accounts: 'whsec_unit_accounts_secret',
+  };
+  const inboxEmails = [];
+  const seenEvents = new Set();
+  let createdSellerAttempts = 0;
+
+  const verifyStripeSig = (raw, header) => {
+    if (!header) return { ok: false, status: 400 };
+    const parts = Object.fromEntries(
+      header
+        .split(',')
+        .map((p) => p.split('='))
+        .filter((p) => p.length === 2)
+        .map(([k, v]) => [k.trim(), v.trim()]),
+    );
+    const t = Number(parts.t);
+    if (!t || !parts.v1 || Math.abs(Date.now() / 1000 - t) > 300) return { ok: false, status: 400 };
+    for (const [source, sec] of Object.entries(secrets)) {
+      const expect = createHmac('sha256', sec).update(`${t}.${raw}`).digest('hex');
+      if (expect === parts.v1) return { ok: true, source, event: JSON.parse(raw) };
+    }
+    return { ok: false, status: 400 };
+  };
+
+  const srv = createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    const chunks = [];
+    for await (const ch of req) chunks.push(ch);
+    const buf = Buffer.concat(chunks);
+    const raw = buf.toString('utf8');
+    let body = {};
+    try { body = raw ? JSON.parse(raw) : {}; } catch { /* non-JSON */ }
+    const send = (status, obj, extraHeaders = {}) => {
+      res.writeHead(status, { 'content-type': 'application/json', ...extraHeaders });
+      res.end(JSON.stringify(obj));
+    };
+
+    const hasCtrl = req.headers['x-sandbox-token'] === controlToken;
+    const hasCookie = String(req.headers.cookie || '').includes('gcp_session=unit_sess');
+    const hasPaytest = req.headers['x-paytest-key'] === paytestKey;
+
+    if (req.method === 'GET' && url.pathname === '/__sandbox/health') {
+      if (!hasCtrl) return send(401, { error: 'Unauthorized' });
+      return send(200, {
+        stage: 'sandbox',
+        sentinel: 'sbx_mock',
+        currency: 'usd',
+        payment_model: 'stripe_connect_direct',
+        workers: { platform: true, assistant: true },
+        tiers: {
+          stripe: 'test',
+          stripe_webhooks: { platform: true, connect: true, accounts: true },
+        },
+        send_email_bound: false,
+        ai_bound: true,
+        ai_gateway_id: 'hearthcade-sandbox',
+        sandbox_real_ai_enabled: false,
+        sandbox_real_ai_daily_limit: 25,
+        sandbox_real_ai_used_today: 0,
+        browser_bound: false,
+        cf_api_token_set: false,
+        problems: [],
+      });
+    }
+    if (req.method === 'POST' && url.pathname === '/__sandbox/cron') {
+      if (!hasCtrl) return send(401, { error: 'Unauthorized' });
+      return send(200, { ok: true, cron: body.cron, duration_ms: 12 });
+    }
+    if (req.method === 'GET' && url.pathname === '/__sandbox/inbox/email') {
+      if (!hasCtrl) return send(401, { error: 'Unauthorized' });
+      const to = (url.searchParams.get('to') || '').toLowerCase();
+      return send(200, { items: inboxEmails.filter((m) => !to || m.to.toLowerCase() === to) });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/config') {
+      return send(200, {
+        payments: true,
+        settings: {
+          usd_prices_confirmed: true,
+          license_term_cents: 1000,
+          license_lifetime_cents: 5000,
+          creator_fee_required: true,
+          min_paid_price_cents: 99,
+        },
+      });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/auth/signup') {
+      inboxEmails.unshift({ to: body.email, subject: 'Verify', text: 'Click /verify?token=unit_tok_123' });
+      return send(200, { ok: true, sent: true });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/auth/signup/confirm') {
+      return send(200, { ok: true }, { 'set-cookie': 'gcp_session=unit_sess; Path=/; HttpOnly' });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/me') {
+      return send(200, { user: hasCookie ? { id: 'u_unit_buyer', email: 'buyer@sandbox-e2e.invalid' } : null });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/license') {
+      if (!hasCookie) return send(401, { error: 'Sign in required' });
+      return send(200, {
+        license: { active: false, plan: null, until: null, since: null, expired: false },
+        offers: [
+          { plan: 'term', cents: 1000, days: 365 },
+          { plan: 'lifetime', cents: 5000, days: null },
+        ],
+        payments: true,
+      });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/billing/license') {
+      if (!hasCookie) return send(401, { error: 'Sign in required' });
+      if (body?.declaration?.individual !== true) {
+        return send(400, { error: 'Individuals only', code: 'individual_required' });
+      }
+      return send(200, { url: 'https://checkout.stripe.com/c/pay/cs_test_a1UnitConnectUsd001' });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/billing/seller-account') {
+      if (!hasCookie) return send(401, { error: 'Sign in required' });
+      createdSellerAttempts++;
+      return send(403, { error: 'Enable MFA first', code: 'mfa_setup_required' });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/billing/seller-account/refresh') {
+      if (!hasCookie) return send(401, { error: 'Sign in required' });
+      return send(200, { ready: false, requirements_due: false, closed: false, rejected: false });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/console/earnings') {
+      if (!hasCookie) return send(401, { error: 'Sign in required' });
+      return send(403, { error: 'License required', code: 'license_required' });
+    }
+    if (req.method === 'POST' && url.pathname === '/webhooks/stripe') {
+      if (buf.length > 1024 * 1024) return send(413, { error: 'Webhook payload too large.', code: 'too_large' });
+      const v = verifyStripeSig(raw, req.headers['stripe-signature']);
+      if (!v.ok) return send(v.status, { error: 'Bad signature' });
+      const { event, source } = v;
+      if (event.livemode === true) return send(200, { received: true, ignored: 'mode' });
+      if (String(event.type || '').startsWith('v2.core.account')) {
+        if (source !== 'accounts') return send(200, { received: true, ignored: 'endpoint' });
+        return send(200, { received: true, ignored: 'account' });
+      }
+      const account = event.account ? String(event.account) : null;
+      if (account ? source !== 'connect' : source !== 'platform') {
+        return send(200, { received: true, ignored: 'endpoint' });
+      }
+      if (account) return send(200, { received: true, ignored: 'account' });
+      if (seenEvents.has(event.id)) return send(200, { received: true, duplicate: true });
+      seenEvents.add(event.id);
+      return send(200, { received: true });
+    }
+    if (req.method === 'GET' && url.pathname === '/t/env') {
+      if (!hasPaytest) return send(401, { error: 'Missing PAYTEST_KEY' });
+      return send(200, {
+        sandbox_only: true,
+        problem: null,
+        currency: 'usd',
+        payment_model: 'stripe_connect_direct',
+        stripe: { key_mode: 'test', livemode: false },
+        webhooks: { platform: true, connect: true, accounts: true },
+        settings: { usd_prices_confirmed: true },
+      });
+    }
+    if (req.method === 'GET' && url.pathname.startsWith('/t/stripe/checkout/sessions/')) {
+      if (!hasPaytest) return send(401, { error: 'Missing PAYTEST_KEY' });
+      return send(200, { id: url.pathname.split('/').pop(), currency: 'usd', livemode: false });
+    }
+    return send(404, { error: 'Not found', code: 'not_found' });
+  });
+
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const config = resolveSandboxConfig(
+      {
+        SANDBOX_PLAY_ORIGIN: origin,
+        SANDBOX_CREATOR_ORIGIN: origin,
+        SANDBOX_ADMIN_ORIGIN: origin,
+        SANDBOX_PLUGIN_UI_ORIGIN: origin,
+        SANDBOX_GAME_HOST: '127.0.0.1',
+        SANDBOX_GAME_HOST_SUFFIX: '--sandbox',
+        SANDBOX_CONTROL_TOKEN: controlToken,
+        PAYTEST_KEY: paytestKey,
+        STRIPE_WEBHOOK_SECRET: secrets.platform,
+        STRIPE_CONNECT_WEBHOOK_SECRET: secrets.connect,
+        STRIPE_ACCOUNTS_WEBHOOK_SECRET: secrets.accounts,
+      },
+      { allowLocalhost: true },
+    );
+    const run = createRunIdentity(1798200002000, 'faceb00c');
+    const control = createControlClient(config, run);
+    const ledger = createCleanupLedger(run);
+
+    const results = await runCommercePayoutsSuite({ config, run, control, ledger });
+    assert.equal(results.length, 8);
+    const failures = results.filter((r) => r.status !== 'pass');
+    assert.deepEqual(failures, [], `Expected all 8 commerce-payouts checks to pass, got: ${JSON.stringify(failures)}`);
+    assert.equal(createdSellerAttempts, 1);
+    assert.equal(REMOVED_LEGACY_ROUTES.length, 5);
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
+  }
+});
+
+test('hygiene: zero legacy Wise/Didit/TaxBandits/Sanctions helpers or config keys remain in E2E suite', () => {
+  const cleanFiles = [
+    'scripts/e2e/sandbox-full.mjs',
+    'tests/sandbox-e2e/lib.mjs',
+    'tests/sandbox-e2e/auth-sites.mjs',
+    'tests/sandbox-e2e/creator-game-host.mjs',
+    'tests/sandbox-e2e/third-parties.mjs',
+    'tests/sandbox-e2e/run.mjs',
+  ];
+  const forbiddenAnywhere = /\b(wise|didit|taxbandits|sanctions|gbp_prices_confirmed|payout_profiles|creator_ledger|signDiditWebhook|signTaxBanditsWebhook|WISE_API_BASE|TAXBANDITS_ENV|DIDIT_WEBHOOK_SECRET|TAXBANDITS_CLIENT_ID|TAXBANDITS_CLIENT_SECRET)\b/i;
+  for (const rel of cleanFiles) {
+    const src = readFileSync(join(root, rel), 'utf8');
+    const match = src.match(forbiddenAnywhere);
+    assert.equal(match, null, `${rel} must not contain legacy reference "${match?.[0]}"`);
+  }
+
+  // commerce-payouts.mjs explicitly verifies legacy 404 routes and absent health keys,
+  // but must never contain legacy signing helpers, env vars, or paytest Wise routes.
+  const commerceSrc = readFileSync(join(root, 'tests/sandbox-e2e/commerce-payouts.mjs'), 'utf8');
+  const forbiddenInCommerce = /\b(signDiditWebhook|signTaxBanditsWebhook|WISE_API_BASE|TAXBANDITS_ENV|DIDIT_WEBHOOK_SECRET|TAXBANDITS_CLIENT_ID|TAXBANDITS_CLIENT_SECRET|WISE_PROFILE_ID|sanctions|payout_profiles|creator_ledger)\b|\/t\/wise/i;
+  const cm = commerceSrc.match(forbiddenInCommerce);
+  assert.equal(cm, null, `commerce-payouts.mjs must not contain legacy helper/env "${cm?.[0]}"`);
 });
 
 test('crypto helpers and --self-test pass both in-process and via CLI entrypoint scripts/e2e/sandbox-full.mjs', async () => {
   assert.equal(totpAtStep('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', 1), '287082');
   assert.match(totpNow('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'), /^\d{6}$/);
   assert.match(signStripeWebhook('{"a":1}', 'whsec_test', 1700000000), /^t=1700000000,v1=[0-9a-f]{64}$/);
-  assert.match(signDiditWebhook('{"a":1}', 'didit_sec', 1700000000).signature, /^[0-9a-f]{64}$/);
-  assert.ok(signTaxBanditsWebhook('id', 'secret', '1700000000000').signature.length > 20);
   assert.equal(signNoruloAssertion({ sub: 'u1', exp: 9999999999 }, 'k').split('.').length, 3);
   const sub = await makePushSubscription('https://fcm.googleapis.com/fcm/send/unit');
   assert.equal(Buffer.from(sub.keys.p256dh, 'base64url').length, 65);
@@ -421,12 +730,10 @@ test('crypto helpers and --self-test pass both in-process and via CLI entrypoint
   assert.ok(makePkce().challenge.length > 30);
   assert.equal(parseSseEvents('event: done\ndata: {"ok":true}\n\n')[0].json.ok, true);
 
-  // In-process self-test
   const res = await runSelfTest();
   assert.equal(res.ok, true);
   assert.ok(res.checks.length >= 6);
 
-  // Subprocess CLI --self-test via both entrypoints
   for (const entry of ['scripts/e2e/sandbox-full.mjs', 'tests/sandbox-e2e/run.mjs']) {
     const proc = spawnSync(process.execPath, [entry, '--self-test'], {
       cwd: root,
@@ -467,7 +774,6 @@ test('MCP create_project arguments and minimal game bundle match backend contrac
   assert.match(files.find((f) => f.path === 'server/index.js').content, /\/api\/ping/);
   assert.match(files.find((f) => f.path === 'server/index.js').content, /\/api\/ssrf/);
 
-  // Game host cookie invariant: only host-only __Host-gcp_t (no Domain=, never platform session cookies)
   const gameUrl = 'https://gcp-abc12345-preview--sandbox.hearthcade.app/~t/tok/';
   assert.doesNotThrow(() =>
     assertGameHostCookies(['__Host-gcp_t=tok; Path=/; HttpOnly; Secure; SameSite=None; Partitioned'], gameUrl),
@@ -536,4 +842,110 @@ test('runLiveE2e executes mandatory finally cleanup & zero-residue read-back eve
   } finally {
     await new Promise((resolve) => srv.close(resolve));
   }
+});
+
+test('transport retry recovers from UND_ERR_SOCKET / ECONNRESET drops without ever retrying HTTP errors or aborts', async () => {
+  const sockErr = Object.assign(new TypeError('fetch failed'), {
+    cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }),
+  });
+  const resetErr = Object.assign(new TypeError('fetch failed'), {
+    cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }),
+  });
+  const abortErr = Object.assign(new Error('aborted'), { name: 'AbortError' });
+  const timeoutErr = Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+  const refusedErr = Object.assign(new TypeError('fetch failed'), {
+    cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+  });
+
+  assert.equal(isTransientTransportError(sockErr), true);
+  assert.equal(isTransientTransportError(resetErr), true);
+  assert.equal(isTransientTransportError(abortErr), false);
+  assert.equal(isTransientTransportError(timeoutErr), false);
+  assert.equal(isTransientTransportError(refusedErr), false);
+  assert.equal(isTransientTransportError(new ProdGuardError('blocked')), false);
+
+  let attempts = 0;
+  const okAfterDrop = await fetchTextWithTransportRetry(
+    'https://sandbox.hearthcade.com/api/health',
+    { method: 'POST', body: '{}' },
+    {
+      backoffMs: 0,
+      maxRetries: 2,
+      fetchImpl: async () => {
+        attempts++;
+        if (attempts === 1) throw sockErr;
+        return new Response('{"ok":true}', { status: 200 });
+      },
+    },
+  );
+  assert.equal(attempts, 2);
+  assert.equal(okAfterDrop.res.status, 200);
+  assert.equal(okAfterDrop.text, '{"ok":true}');
+
+  // HTTP 500 must NOT be retried (only transport socket errors)
+  let http500Attempts = 0;
+  const fiveHundred = await fetchTextWithTransportRetry(
+    'https://sandbox.hearthcade.com/api/health',
+    { method: 'GET' },
+    {
+      backoffMs: 0,
+      maxRetries: 2,
+      fetchImpl: async () => {
+        http500Attempts++;
+        return new Response('boom', { status: 500 });
+      },
+    },
+  );
+  assert.equal(http500Attempts, 1);
+  assert.equal(fiveHundred.res.status, 500);
+
+  // noRetry=true disables transport retry
+  let noRetryAttempts = 0;
+  await assert.rejects(
+    () =>
+      fetchTextWithTransportRetry(
+        'https://sandbox.hearthcade.com/api/health',
+        { method: 'GET' },
+        {
+          backoffMs: 0,
+          noRetry: true,
+          fetchImpl: async () => {
+            noRetryAttempts++;
+            throw sockErr;
+          },
+        },
+      ),
+    /fetch failed/,
+  );
+  assert.equal(noRetryAttempts, 1);
+});
+
+test('server-clock TOTP alignment and IP-family pinning helpers avoid clock-skew and rollover flakes', async () => {
+  assert.equal(typeof pinStableIpFamily, 'function');
+
+  // HTTP Date truncation midpoint (+500ms) minus local time
+  const serverSecMs = Date.UTC(2026, 11, 26, 12, 30, 17);
+  const resWithDate = { headers: new Headers({ date: new Date(serverSecMs).toUTCString() }) };
+  assert.equal(estimateServerClockSkewMs(resWithDate, serverSecMs - 1500), 2000);
+  assert.equal(estimateServerClockSkewMs({ headers: new Headers() }, serverSecMs), 0);
+
+  // Mid-window (10s into 30s step): zero sleep, returns aligned step directly
+  let slept = 0;
+  let clock = 300_000 + 10_000;
+  const stepMid = await waitForSafeTotpBaseStep(0, {
+    nowFn: () => clock,
+    sleepFn: async (ms) => { slept += ms; clock += ms; },
+  });
+  assert.equal(slept, 0);
+  assert.equal(stepMid, 10);
+
+  // Near rollover (27s into step 10 with +1.5s server skew -> 28.5s into step 10): waits cleanly into step 11
+  slept = 0;
+  clock = 300_000 + 27_000;
+  const stepRolled = await waitForSafeTotpBaseStep(1_500, {
+    nowFn: () => clock,
+    sleepFn: async (ms) => { slept += ms; clock += ms; },
+  });
+  assert.equal(slept, 3_000);
+  assert.equal(stepRolled, 11);
 });

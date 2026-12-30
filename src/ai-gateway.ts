@@ -41,8 +41,7 @@ export const gatewayMissing = (e: unknown) => {
 /** env.AI.run through the gateway, falling back to a direct call only when the named gateway does not exist. */
 export async function runAi(env: GatewayEnv & { AI?: Ai }, model: string, input: unknown, metadata?: Record<string, string | number | boolean>): Promise<any> {
   if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
-    const mocked = await (await import('./sandbox/mocks')).mockSandboxAiIntercept(env, model, input);
-    if (mocked.intercepted) return mocked.result;
+    return (await import('./sandbox/ai')).runSandboxAi(env, model, input, metadata);
   }
   const ai = env.AI as any;
   const opts = gatewayOptions(env, metadata);

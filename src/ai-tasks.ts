@@ -19,7 +19,7 @@ export const SUPPORT_CATEGORIES = {
   account: 'Signing in, the account, email, two-factor sign-in, deleting the account',
   security: 'A hacked account, fraud, a stolen card, a scam, or personal data exposed',
   game_problem: 'A game that does not load, crashes, loses progress or plays wrongly',
-  creator_money: 'A creator asking about earnings, payouts, payout details or the creator license',
+  creator_money: 'A creator asking about their earnings, their selling account, payouts or the creator license',
   creator_publishing: 'A creator asking about uploading, verification, publishing or the store page',
   report_abuse: 'Reporting a person, a game or content that breaks the rules',
   other: 'Anything else, or a question about how the platform works',
@@ -29,7 +29,7 @@ export type SupportCategory = keyof typeof SUPPORT_CATEGORIES;
 export const SUPPORT_QUESTIONS: Record<string, Question> = {
   category: { type: 'choice', instructions: 'What is this support request mainly about?', criteria: SUPPORT_CATEGORIES },
   urgent: { type: 'noul', instructions: 'Is it urgent: money taken wrongly, an account taken over or locked out, a security or safety problem, or the person cannot use something they paid for?' },
-  needs_human: { type: 'noul', instructions: 'Does it need a decision only staff can make (a refund, a payout, unlocking or restoring an account, a policy exception, a legal or safety matter), rather than an explanation?' },
+  needs_human: { type: 'noul', instructions: 'Does it need a decision only staff can make (a refund, unlocking or restoring an account, a policy exception, a legal or safety matter), rather than an explanation?' },
 };
 
 export interface SupportTriage { category: SupportCategory; urgency: number; human: number; model: string }

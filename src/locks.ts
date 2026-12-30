@@ -1,5 +1,5 @@
-// Leases for jobs that move money (migration 0097 job_locks). One holder at a time: the payout run, a Wise webhook that
-// follows a transfer, removal refunds. A lease expires on its own, so a Worker killed mid-run blocks the next run only
+// Leases for jobs that move money (migration 0097 job_locks). One holder at a time: a checkout being opened, a creator
+// license being paid, removal refunds, jam prizes. A lease expires on its own, so a Worker killed mid-run blocks the next run only
 // until then; a long run renews it as it goes and stops as soon as it finds it has lost it.
 import type { Env } from './env';
 import { now } from './util';

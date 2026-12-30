@@ -1,6 +1,7 @@
 // "Was this you?" after a takeover pattern (review 2026-12-22, ACC-1 and ACC-2; src/safety.ts): whoever made the changes
 // cannot answer for the owner, the owner's emergency link works for a week whatever was answered, and saying no takes back
-// every way in added since. The real routes and every migration (tests/audit-harness.mjs).
+// every way in added since. Adapted for Stripe Connect (users.selling_locked_at). The real routes and every migration
+// (tests/audit-harness.mjs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { load, d1 } from './audit-harness.mjs';
@@ -14,7 +15,7 @@ const { default: worker } = await load('src/index.ts');
 const CREATOR = 'https://creator.hearthcade.test', H = 3600000, DAY = 24 * H;
 const CTX = { waitUntil: (p) => { Promise.resolve(p).catch(() => {}); }, passThroughOnException() {} };
 
-/** An account taken over an hour ago: a new device, a new passkey, a new email address and a new payout account. */
+/** An account taken over an hour ago: a new device, a new passkey and a new email address. */
 async function taken(o = {}) {
   const DB = d1(), sql = DB.sql, t = Date.now(), kv = new Map(), grants = new Set(['g_agent', 'g_other']);
   const env = {
@@ -26,10 +27,7 @@ async function taken(o = {}) {
   sql.exec(`INSERT INTO users (id, email, name, pw_hash, role, status, created_at, email_verified_at, creator) VALUES ('u_m', 'owner@x.test', 'M', '', 'user', 'active', 1, 1, 1);
     INSERT INTO passkeys (id, user_id, public_key, alg, name, created_at) VALUES ('pk_owner', 'u_m', '{}', -7, 'Laptop', ${t - 90 * DAY});
     INSERT INTO account_signins (user_id, at, ip_hash, ua_hash) VALUES ('u_m', ${t - 60 * DAY}, 'ip_home', 'ua_home'), ('u_m', ${t - 2 * H}, 'ip_new', 'ua_new');
-    INSERT INTO payout_recipients (id, user_id, currency, type, created_at) VALUES ('rec_new', 'u_m', 'GBP', 'sort_code', ${t - H / 2});
     INSERT INTO uploads (token_hash, project_id, user_id, expires_at) VALUES ('up1', 'g', 'u_m', ${t + H});`);
-  const cols = sql.prepare("SELECT name, type, \"notnull\" AS nn, dflt_value AS d FROM pragma_table_info('payout_profiles')").all().filter((c) => c.name === 'user_id' || (c.nn && c.d == null));
-  sql.prepare(`INSERT INTO payout_profiles (${cols.map((c) => c.name).join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(...cols.map((c) => (c.name === 'user_id' ? 'u_m' : /INT/.test(c.type) ? t : 'x')));
   if (o.passkey !== false) {
     sql.exec(`INSERT INTO passkeys (id, user_id, public_key, alg, name, created_at) VALUES ('pk_thief', 'u_m', '{}', -7, 'New phone', ${t - H})`);
     await S.recordSecurity(env, 'u_m', 'passkey_added', null, t - H);
@@ -48,7 +46,7 @@ async function taken(o = {}) {
     const r = await worker.fetch(new Request(CREATOR + path, form || body ? { method: 'POST', headers: { cookie, origin: CREATOR, 'content-type': form ? 'application/x-www-form-urlencoded' : 'application/json' }, body: form ? new URLSearchParams(form).toString() : JSON.stringify(body) } : { headers: { cookie } }), env, CTX);
     return { status: r.status, text: await r.text() };
   };
-  return { env, sql, id, grants, signIn, call, status: () => sql.prepare('SELECT status FROM safety_checks WHERE id = ?').get(id).status, locked: () => !!sql.prepare("SELECT payout_locked_at AS l FROM payout_profiles WHERE user_id = 'u_m'").get()?.l };
+  return { env, sql, id, grants, signIn, call, status: () => sql.prepare('SELECT status FROM safety_checks WHERE id = ?').get(id).status, locked: () => !!sql.prepare("SELECT selling_locked_at AS l FROM users WHERE id = 'u_m'").get()?.l };
 }
 
 test('a passkey added during the takeover cannot answer "yes"; the link sent to the earlier address can', async () => {
@@ -73,11 +71,11 @@ test('a factor the account had before the changes answers "yes" on the page', as
   assert.equal(w.status(), 'yes');
 });
 
-test('the emergency link still locks payouts after someone answered "yes", for a week', async () => {
+test('the emergency link still locks the selling account after someone answered "yes", for a week', async () => {
   const w = await taken(), sig = await M.safetyEmergencySig(w.env, w.id, 'u_m');
   await S.answerSafety(w.env, 'u_m', w.id, true);
   assert.deepEqual(await S.emergencyStopSafety(w.env, w.id, sig, Date.now() + 8 * DAY), { ok: false, reason: 'answered' });
-  assert.match((await w.call(`/api/safety/emergency?id=${w.id}&sig=${sig}`)).text, /Lock your payout details/);
+  assert.match((await w.call(`/api/safety/emergency?id=${w.id}&sig=${sig}`)).text, /Lock your selling account/);
   assert.equal((await w.call('/api/safety/emergency', { form: { id: w.id, sig } })).status, 200);
   assert.equal(w.status(), 'no'); assert.ok(w.locked());
 });

@@ -1,4 +1,4 @@
-// Fail-closed runtime guards active ONLY in the Sandbox Worker (`__HC_STAGE__ === 'sandbox'`).
+// Fail-closed runtime guards active ONLY in the Sandbox Worker (`__HC_STAGE__ === 'sandbox'`, Stripe Connect + USD).
 // Zero top-level side effects so esbuild dead-code-eliminates this entire module from production bundles.
 import { AppError, type Env } from '../env';
 import { keyMode } from '../stripe-sandbox';
@@ -36,46 +36,11 @@ export function assertSandboxStripeEvent(event: { livemode?: unknown } | null | 
   }
 }
 
-/** Fail-closed guard: refuses live Wise endpoints (anything other than mock or api.wise-sandbox.com) in Sandbox. */
-export function assertSandboxWise(env: Pick<Env, 'WISE_API_BASE'>): void {
-  const base = String(env.WISE_API_BASE || '').trim();
-  if (!base || base === 'mock') return;
-  if (!/^https:\/\/api\.wise-sandbox\.com\/?$/i.test(base)) {
-    throw sandboxGuardError(503, 'Sandbox refuses non-sandbox Wise endpoints.');
-  }
-}
-
-/** Fail-closed guard: refuses live Didit KYC decisions in Sandbox. Returns true if blocked. */
-export function isLiveDiditDecision(decision: { environment?: unknown } | null | undefined): boolean {
-  return String(decision?.environment ?? '').trim().toLowerCase() === 'live';
-}
-
-/** Fail-closed guard: throws when a Didit KYC decision carries environment="live" in Sandbox. */
-export function assertSandboxDiditDecision(decision: { environment?: unknown } | null | undefined): void {
-  if (isLiveDiditDecision(decision)) {
-    throw sandboxGuardError(400, 'Sandbox refuses live Didit KYC decisions.');
-  }
-}
-
-/** Fail-closed guard: refuses TAXBANDITS_ENV=live in Sandbox. */
-export function assertSandboxTaxBandits(env: Pick<Env, 'TAXBANDITS_ENV'>): void {
-  if (String(env.TAXBANDITS_ENV || '').trim().toLowerCase() === 'live') {
-    throw sandboxGuardError(503, 'Sandbox refuses live TaxBandits environment.');
-  }
-}
-
 /** Returns any Sandbox isolation / safety invariant violations found in `env`. Empty array means healthy. */
 export function sandboxConfigProblems(env: Partial<Env>): string[] {
   const problems: string[] = [];
   if (keyMode({ STRIPE_SECRET_KEY: env.STRIPE_SECRET_KEY }) === 'live') {
     problems.push('STRIPE_SECRET_KEY is a live key');
-  }
-  const wiseBase = String(env.WISE_API_BASE || '').trim();
-  if (wiseBase && wiseBase !== 'mock' && !/^https:\/\/api\.wise-sandbox\.com\/?$/i.test(wiseBase)) {
-    problems.push('WISE_API_BASE does not point to https://api.wise-sandbox.com');
-  }
-  if (String(env.TAXBANDITS_ENV || '').trim().toLowerCase() === 'live') {
-    problems.push('TAXBANDITS_ENV is set to live');
   }
   if (isProdOriginUrl(env.PUBLIC_ORIGIN) || isProdOriginUrl(env.CREATOR_ORIGIN) || isProdOriginUrl(env.ADMIN_ORIGIN)) {
     problems.push('Production hearthcade.com origin configured in sandbox');
@@ -85,6 +50,24 @@ export function sandboxConfigProblems(env: Partial<Env>): string[] {
   }
   if (env.EMAIL) {
     problems.push('send_email (EMAIL) binding must not be bound in sandbox');
+  }
+  const gwId = String(env.AI_GATEWAY_ID || '').trim();
+  const validSandboxGw =
+    gwId.length > '-sandbox'.length &&
+    gwId.endsWith('-sandbox') &&
+    gwId.toLowerCase() !== 'hearthcade' &&
+    /^[a-z0-9][a-z0-9_-]*-sandbox$/i.test(gwId);
+  if (env.AI && !validSandboxGw) {
+    problems.push('Workers AI (AI) binding in sandbox requires AI_GATEWAY_ID ending with "-sandbox"');
+  }
+  if (gwId && !validSandboxGw) {
+    problems.push(`AI_GATEWAY_ID "${gwId}" in sandbox must end with "-sandbox"`);
+  }
+  if (env.BROWSER) {
+    problems.push('Browser Rendering (BROWSER) binding must not be bound in sandbox');
+  }
+  if ((env as { VERIFIER_URL?: string }).VERIFIER_URL) {
+    problems.push('VERIFIER_URL must not be set in sandbox');
   }
   return problems;
 }
@@ -96,12 +79,21 @@ function safeTokenMatch(expected: string, candidate: string): boolean {
   return diff === 0;
 }
 
-/** Constant-time check for SANDBOX_CONTROL_TOKEN (`X-Sandbox-Token` OR `Authorization: Bearer`, evaluated independently). */
+/** Constant-time check for SANDBOX_CONTROL_TOKEN (`X-Sandbox-Token`, `X-Sandbox-Control-Token`, or `Authorization: Bearer`). */
 export function hasSandboxControlAuth(req: Request, env: Pick<Env, 'SANDBOX_CONTROL_TOKEN'>): boolean {
   const expected = String(env.SANDBOX_CONTROL_TOKEN || '');
   if (expected.length < 16) return false;
   const auth = req.headers.get('authorization') || '';
   const bearer = /^Bearer\s+(.+)$/i.exec(auth)?.[1]?.trim() || '';
   const header = (req.headers.get('x-sandbox-token') || '').trim();
-  return safeTokenMatch(expected, header) || safeTokenMatch(expected, bearer);
+  const ctrlHeader = (req.headers.get('x-sandbox-control-token') || '').trim();
+  return safeTokenMatch(expected, header) || safeTokenMatch(expected, ctrlHeader) || safeTokenMatch(expected, bearer);
+}
+
+/** Constant-time check for PAYTEST_KEY (`X-Paytest-Key` header). */
+export function hasPaytestKeyAuth(req: Request, env: Pick<Env, 'PAYTEST_KEY'>): boolean {
+  const expected = String(env.PAYTEST_KEY || '');
+  if (expected.length < 24) return false;
+  const header = (req.headers.get('x-paytest-key') || '').trim();
+  return safeTokenMatch(expected, header);
 }

@@ -1,6 +1,6 @@
 // Shared production-isolation guard for all Sandbox ops scripts (deploy, seed, reset, verify-dce).
 // Aborts immediately with exit code 2 if any target URL, Wrangler config, resource ID, or secret touches production
-// or legacy `gcp-staging`.
+// or legacy `gcp-staging`, or reintroduces removed legacy payout/tax/identity configuration on Stripe Connect + USD.
 import { readFileSync } from 'node:fs';
 
 export const PROD_HOSTS = new Set([
@@ -34,6 +34,17 @@ export const FORBIDDEN_RL_NAMESPACES = new Set([
   '4201', '4202', '4203', '4204', '4205',
   '5201', '5202', '5203', '5204', '5205',
 ]);
+export const FORBIDDEN_AI_GATEWAY_IDS = new Set(['hearthcade']);
+
+export function isValidSandboxAiGatewayId(id) {
+  const s = String(id || '').trim();
+  return (
+    s.length > '-sandbox'.length &&
+    s.endsWith('-sandbox') &&
+    !FORBIDDEN_AI_GATEWAY_IDS.has(s.toLowerCase()) &&
+    /^[a-z0-9][a-z0-9_-]*-sandbox$/i.test(s)
+  );
+}
 
 export const PLACEHOLDER_D1_ID = '00000000-0000-0000-0000-000000000001';
 export const PLACEHOLDER_KV_ID = '00000000000000000000000000000001';
@@ -101,14 +112,11 @@ export function assertSandboxUrl(rawUrl, label = 'URL') {
   return u;
 }
 
-/** Validates environment variables for live-credential contamination. */
+/** Validates environment variables for live-credential contamination (Stripe Connect + USD). */
 export function assertNoLiveSecrets(env = process.env) {
   const issues = [];
   const stripeKey = String(env.STRIPE_SECRET_KEY || '');
   if (/^(sk|rk)_live_/.test(stripeKey)) issues.push('STRIPE_SECRET_KEY has live prefix (sk_live_/rk_live_)');
-  const wiseBase = String(env.WISE_API_BASE || '');
-  if (/api\.wise\.com/i.test(wiseBase) && !/sandbox/i.test(wiseBase)) issues.push(`WISE_API_BASE points at live Wise (${wiseBase})`);
-  if (String(env.TAXBANDITS_ENV || '').trim().toLowerCase() === 'live') issues.push('TAXBANDITS_ENV=live is forbidden in sandbox');
   if (issues.length) {
     const err = new Error(`REFUSED (live credentials detected): ${issues.join('; ')}`);
     err.exitCode = 2;
@@ -124,14 +132,36 @@ export function assertSandboxConfig(cfg, configLabel = 'wrangler.sandbox.jsonc',
   if (!String(cfg.name || '').endsWith('-sandbox')) issues.push(`worker name "${cfg.name}" must end with "-sandbox"`);
   if (cfg.define?.__HC_STAGE__ !== '"sandbox"') issues.push(`define.__HC_STAGE__ must be '"sandbox"', got ${JSON.stringify(cfg.define?.__HC_STAGE__)}`);
   if (cfg.send_email && cfg.send_email.length) issues.push('send_email binding must be omitted in sandbox');
+  const vars = cfg.vars || {};
+  const hasAiBinding = Boolean(cfg.ai && (typeof cfg.ai !== 'object' || Object.keys(cfg.ai).length > 0));
+  const hasGatewayVar = Object.prototype.hasOwnProperty.call(vars, 'AI_GATEWAY_ID');
+  const gwId = hasGatewayVar ? String(vars.AI_GATEWAY_ID ?? '').trim() : '';
+  if (hasAiBinding && (!hasGatewayVar || !isValidSandboxAiGatewayId(gwId))) {
+    issues.push('ai binding in sandbox requires vars.AI_GATEWAY_ID ending with "-sandbox" (and differing from prod "hearthcade")');
+  }
+  if (hasGatewayVar && !isValidSandboxAiGatewayId(gwId)) {
+    issues.push(`vars.AI_GATEWAY_ID "${gwId}" must end with "-sandbox" and must not be prod "hearthcade"`);
+  }
+  if ((String(cfg.name || '').includes('assistant') || String(configLabel || '').includes('assistant')) && Array.isArray(cfg.triggers?.crons) && cfg.triggers.crons.length > 0) {
+    issues.push(`assistant sandbox config must keep triggers.crons empty (got ${JSON.stringify(cfg.triggers.crons)})`);
+  }
   if (String(cfg.name || '').includes('compute') || String(configLabel || '').includes('compute')) {
     if (cfg.workers_dev !== false) issues.push('compute sandbox config must set workers_dev: false');
     if (cfg.preview_urls !== false) issues.push('compute sandbox config must set preview_urls: false');
     if (Array.isArray(cfg.routes) && cfg.routes.length > 0) issues.push('compute sandbox config must have zero routes');
-    if (cfg.ai && (typeof cfg.ai !== 'object' || Object.keys(cfg.ai).length > 0)) issues.push('compute sandbox config must omit ai binding');
+    if (hasAiBinding) issues.push('compute sandbox config must omit ai binding');
     if (Array.isArray(cfg.triggers?.crons) && cfg.triggers.crons.length > 0) {
       issues.push(`compute sandbox config must keep triggers.crons empty (got ${JSON.stringify(cfg.triggers.crons)})`);
     }
+  }
+  if (cfg.browser && (typeof cfg.browser !== 'object' || Object.keys(cfg.browser).length > 0)) issues.push('browser binding must be omitted in sandbox (zero real billing)');
+  if (Array.isArray(cfg.vectorize) && cfg.vectorize.length > 0) issues.push('vectorize binding must be omitted in sandbox (zero real billing)');
+  if (cfg.queues && ((Array.isArray(cfg.queues.producers) && cfg.queues.producers.length > 0) || (Array.isArray(cfg.queues.consumers) && cfg.queues.consumers.length > 0))) {
+    issues.push('queues binding must be omitted in sandbox (zero real billing)');
+  }
+  if (Array.isArray(cfg.hyperdrive) && cfg.hyperdrive.length > 0) issues.push('hyperdrive binding must be omitted in sandbox (zero real billing)');
+  if (Array.isArray(cfg.analytics_engine_datasets) && cfg.analytics_engine_datasets.length > 0) {
+    issues.push('analytics_engine_datasets binding must be omitted in sandbox (zero real billing)');
   }
 
   for (const r of cfg.routes || []) {
@@ -161,17 +191,16 @@ export function assertSandboxConfig(cfg, configLabel = 'wrangler.sandbox.jsonc',
     if (FORBIDDEN_WORKER_NAMES.has(svc.service)) issues.push(`service binding "${svc.binding}" points to non-sandbox worker "${svc.service}"`);
   }
 
-  const vars = cfg.vars || {};
   for (const k of ['PUBLIC_ORIGIN', 'CREATOR_ORIGIN', 'ADMIN_ORIGIN', 'PLAY_ORIGIN']) {
     if (vars[k]) {
       try { assertSandboxUrl(vars[k], `vars.${k}`); } catch (e) { issues.push(e.message); }
     }
   }
   if (vars.GAMES_BUCKET && FORBIDDEN_R2_BUCKETS.has(vars.GAMES_BUCKET)) issues.push(`vars.GAMES_BUCKET "${vars.GAMES_BUCKET}" is forbidden`);
-  if (vars.WISE_API_BASE && !/^https:\/\/api\.wise-sandbox\.com\/?$/i.test(vars.WISE_API_BASE)) {
-    issues.push(`vars.WISE_API_BASE "${vars.WISE_API_BASE}" must be https://api.wise-sandbox.com`);
-  }
-  if (String(vars.TAXBANDITS_ENV || '').toLowerCase() === 'live') issues.push('vars.TAXBANDITS_ENV must not be live');
+  if ('CF_API_TOKEN' in vars) issues.push('vars.CF_API_TOKEN must be omitted in sandbox');
+  if ('VERIFIER_URL' in vars) issues.push('vars.VERIFIER_URL must be omitted in sandbox');
+  if ('WISE_API_BASE' in vars) issues.push('vars.WISE_API_BASE is forbidden on Stripe Connect + USD sandbox');
+  if ('TAXBANDITS_ENV' in vars) issues.push('vars.TAXBANDITS_ENV is forbidden on Stripe Connect + USD sandbox');
 
   if (issues.length) {
     const err = new Error(`REFUSED (${configLabel} failed sandbox guard):\n  - ${issues.join('\n  - ')}`);

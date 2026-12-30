@@ -1,6 +1,6 @@
-// Standalone compatibility entrypoint for paytest. On HearthCade Sandbox (`game-creator-platform-sandbox`,
-// wrangler.sandbox.jsonc), the exact same `/t/*` harness (`paytest/harness.ts`) is mounted directly inside
-// `src/index.ts` under `if (IS_SANDBOX)` (100% dead-code-eliminated from production).
+// Standalone compatibility entrypoint for Stripe Connect + USD paytest. On HearthCade Sandbox
+// (`game-creator-platform-sandbox`, wrangler.sandbox.jsonc), the exact same `/t/*` harness (`paytest/harness.ts`)
+// is mounted directly inside `src/index.ts` under `if (IS_SANDBOX)` (100% dead-code-eliminated from production).
 import handler from '../src/index';
 import type { Env } from '../src/env';
 import { CRON_AI } from '../src/rankings';

@@ -51,7 +51,7 @@ export function diff(a: Snap, b: Snap): { before: Snap; after: Snap } {
 }
 
 // ---- the console: which requests are logged and the project each is about -----------------------------------------
-type Target = { pid?: string; caseId?: string; inviteId?: string; changeId?: string; slug?: string; action: string; object?: string | null };
+type Target = { pid?: string; caseId?: string; inviteId?: string; slug?: string; action: string; object?: string | null };
 /** The project a console request changes, and how it is named in the log; null for requests that are not logged. */
 export function auditTarget(method: string, path: string): Target | null {
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return null;
@@ -60,14 +60,12 @@ export function auditTarget(method: string, path: string): Target | null {
   if ((m = path.match(/^\/api(?:\/v1)?\/console\/projects\/([^/]+)(?:\/(.*))?$/))) {
     const rest = m[2] || '';
     // playing the preview, test bots, the feedback queue and upload addresses are not changes to the project
-    // (and looking up the payout account form: a lookup, not a change)
-    if (/^(preview|bots|feedback|upload-url|export|payout\/requirements)(\/|$)/.test(rest)) return null;
+    if (/^(preview|bots|feedback|upload-url|export)(\/|$)/.test(rest)) return null;
     return { pid: decodeURIComponent(m[1]), action: name(rest), object: rest.match(/\/([A-Za-z0-9_-]{8,})(?:\/|$)/)?.[1] || null };
   }
   if ((m = path.match(/^\/api(?:\/v1)?\/collab\/projects\/([^/]+)\/(.+)$/))) return { pid: decodeURIComponent(m[1]), action: name(m[2]), object: m[2].split('/')[1] || null };
   if ((m = path.match(/^\/api(?:\/v1)?\/collab\/invites\/([^/]+)\/(accept|decline)$/))) return { inviteId: m[1], action: `invite ${m[2]}`, object: m[1] };
   if ((m = path.match(/^\/api(?:\/v1)?\/console\/purchase-help\/([^/]+)\/(reply|refund|refund-request)$/))) return { caseId: m[1], action: `buyer conversation ${m[2]}`, object: m[1] };
-  if ((m = path.match(/^\/api(?:\/v1)?\/console\/payout-changes\/([^/]+)\/(confirm|reject)$/))) return { changeId: m[1], action: `payout change ${m[2]}`, object: m[1] };
   if ((m = path.match(/^\/api(?:\/v1)?\/games\/([^/]+)\/(board|clips|levels)$/))) return { slug: decodeURIComponent(m[1]), action: `${method} ${m[2]}` };
   if ((m = path.match(/^\/api(?:\/v1)?\/games\/([^/]+)\/board\/posts\/([^/]+)(?:\/(moderate|hide))?$/)) && method !== 'POST') return { slug: decodeURIComponent(m[1]), action: `${method} board post`, object: m[2] };
   if ((m = path.match(/^\/api(?:\/v1)?\/games\/([^/]+)\/reviews\/([^/]+)\/reply$/))) return { slug: decodeURIComponent(m[1]), action: `${method} review reply`, object: m[2] };
@@ -82,15 +80,13 @@ export async function auditRequest(c: any, next: () => Promise<void>) {
   let pid = tgt.pid || null;
   try {
     if (tgt.caseId) pid = (await env.DB.prepare('SELECT project_id FROM purchase_cases WHERE id = ?').bind(tgt.caseId).first<{ project_id: string }>())?.project_id || null;
-    else if (tgt.changeId) pid = (await env.DB.prepare('SELECT project_id FROM payout_changes WHERE id = ?').bind(tgt.changeId).first<{ project_id: string }>())?.project_id || null;
     else if (tgt.inviteId) pid = (await env.DB.prepare('SELECT project_id FROM project_invites WHERE id = ?').bind(tgt.inviteId).first<{ project_id: string }>())?.project_id || null;
     else if (tgt.slug) pid = tgt.slug;
   } catch { pid = null; }
   const before = pid ? await snap(env, pid).catch(() => null) : null;
   if (!before) return next();
   const type = c.req.header('content-type') || '', len = Number(c.req.header('content-length') || 0);
-  // a payout request's body is never kept: an account's details go only to the payout partner
-  const body = type.includes('json') && len < 50_000 && !/payout/.test(tgt.action) ? await c.req.raw.clone().json().catch(() => null) : null;
+  const body = type.includes('json') && len < 50_000 ? await c.req.raw.clone().json().catch(() => null) : null;
   await next();
   if (c.res.status >= 400) return;
   try {
@@ -100,8 +96,8 @@ export async function auditRequest(c: any, next: () => Promise<void>) {
     const after = await snap(env, before.id), d = after ? diff(before.fields, after.fields) : { before: {}, after: {} };
     await audit(env, { pid: before.id, userId: u.id, name: u.name || '', via: 'console', action: tgt.action, object: tgt.object,
       before: d.before, after: { ...d.after, ...(summarise(body) ? { request: summarise(body) } : {}) },
-      // refunds and payout or tax changes are money details: shown only to people with finance read
-      sensitive: /refund|payout/.test(tgt.action) });
+      // refunds are money details: shown only to people with finance read
+      sensitive: /refund/.test(tgt.action) });
   } catch (e) { console.error('audit failed', e); }
 }
 

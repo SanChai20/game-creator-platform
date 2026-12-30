@@ -1,8 +1,8 @@
-// Safe Sandbox deployment orchestrator (`npm run sandbox:deploy`).
+// Safe Sandbox deployment orchestrator (`npm run sandbox:deploy`) for Stripe Connect + USD.
 //
 // Enforces:
 //   1. Hard production guard on `wrangler.sandbox.jsonc` & `assistant/wrangler.sandbox.jsonc` (zero prod IDs/routes/secrets).
-//   2. Secret prefix safety check (refuses `sk_live_`/`rk_live_`, live `api.wise.com`, `TAXBANDITS_ENV=live`).
+//   2. Secret prefix safety check (refuses `sk_live_`/`rk_live_`).
 //   3. Build-time DCE check (`scripts/sandbox-verify-dce.mjs`).
 //   4. D1 migration apply on `gcp-sandbox-db` (never `gcp-db`).
 //   5. Cold-start-safe mutual service-binding deploy: `game-creator-platform-sandbox` <-> `hearthcade-assistant-sandbox`

@@ -27,9 +27,9 @@ function d1() {
 
 const S = { platform_fee_percent: 10, platform_fee_open_percent: 5, refund_window_hours: 0, paid_games_enabled: true, open_impl_free_boost_percent: 50 };
 
-test('defaults (payments v7.3): 15% standard, 8% with Open Implementation, a 50% free-game lift; all admin settings', () => {
-  assert.equal(SETTING_DEFS.platform_fee_percent.v, 15);
-  assert.equal(SETTING_DEFS.platform_fee_open_percent.v, 8);
+test('defaults (Connect + USD): 10% standard, 5% with Open Implementation, a 50% free-game lift; all admin settings', () => {
+  assert.equal(SETTING_DEFS.platform_fee_percent.v, 10);
+  assert.equal(SETTING_DEFS.platform_fee_open_percent.v, 5);
   assert.equal(SETTING_DEFS.open_impl_free_boost_percent.v, 50);
   for (const k of ['platform_fee_open_percent', 'open_impl_free_boost_percent']) assert.equal(SETTING_DEFS[k].public, true, k);
 });

@@ -43,7 +43,21 @@ export async function runHostsSeo({ config, http, quiet = false }) {
 
   let playHtml = '';
 
-  // 1. All 4 hosts reachability + X-Robots-Tag + zero prod cookie leaks
+  // 0. Admin-only Sandbox Entry Gate: anonymous unauthenticated GET / must be blocked with 302 (CF Access) or 403 (Worker gate)
+  await r.check('admin-only entry gate: anonymous GET / is blocked (302 Cloudflare Access or 403 Worker gate) across Sandbox hosts', async () => {
+    for (const host of allFourHosts) {
+      const res = await http.get(`${host.origin}${host.entryPath}`, { anonymous: true, noRetry: true });
+      if (res.status === 302) {
+        const loc = String(res.header('location') || '');
+        assert.match(loc, /^https:\/\/[a-z0-9.-]+\.cloudflareaccess\.com\//i, `anonymous ${host.name} 302 must redirect to Cloudflare Access, got "${loc}"`);
+      } else {
+        assert.equal(res.status, 403, `anonymous ${host.name} (${host.origin}${host.entryPath}) expected 403 or 302 to Cloudflare Access, got ${res.status}`);
+        assertRobotsNoindex(res, `anonymous ${host.name}`);
+      }
+    }
+  });
+
+  // 1. All 4 hosts reachability + X-Robots-Tag + zero prod cookie leaks (authenticated via Sandbox gate header)
   for (const host of allFourHosts) {
     await r.check(`reachability & X-Robots-Tag: ${host.name} (${host.origin}${host.entryPath})`, async () => {
       const res = await http.get(`${host.origin}${host.entryPath}`);
@@ -223,17 +237,29 @@ export async function runHostsSeo({ config, http, quiet = false }) {
   });
 
   await r.check('auth gate: unauthenticated /t/env returns 401 without PAYTEST_KEY', async () => {
-    const res = await http.get(`${playOrigin}/t/env`);
+    const res = await http.get(`${playOrigin}/t/env`, { unauthenticated: true });
     assert.equal(res.status, 401, `expected 401 on /t/env without PAYTEST_KEY, got ${res.status}`);
     assertRobotsNoindex(res, 'Play /t/env unauthenticated');
   });
 
-  await r.check('Play /api/config exposes only sandbox origins (zero prod origin leakage)', async () => {
+  await r.check('Play /api/config exposes only sandbox origins & USD currency (zero prod leaks)', async () => {
     const res = await http.get(`${playOrigin}/api/config`);
     assert.equal(res.status, 200, `/api/config expected 200, got ${res.status}`);
     assert.ok(res.json && typeof res.json === 'object', '/api/config must return JSON');
     const serialized = JSON.stringify(res.json);
     assert.ok(!/https?:\/\/(?:www\.|creator\.|admin\.)?hearthcade\.com(?:["/]|$)/i.test(serialized), `/api/config leaked prod origin: ${serialized.slice(0, 400)}`);
+    if (res.json.currency !== undefined) {
+      assert.equal(String(res.json.currency).toLowerCase(), 'usd', `/api/config currency must be usd, got ${JSON.stringify(res.json.currency)}`);
+    }
+    if (res.json.settings && typeof res.json.settings === 'object') {
+      if (res.json.settings.currency !== undefined) {
+        assert.equal(String(res.json.settings.currency).toLowerCase(), 'usd', `/api/config settings.currency must be usd, got ${JSON.stringify(res.json.settings.currency)}`);
+      }
+      assert.equal(res.json.settings.gbp_prices_confirmed, undefined, '/api/config must never expose legacy gbp_prices_confirmed');
+      if ('usd_prices_confirmed' in res.json.settings) {
+        assert.equal(typeof res.json.settings.usd_prices_confirmed, 'boolean', 'usd_prices_confirmed must be boolean');
+      }
+    }
     assertRobotsNoindex(res, 'Play /api/config');
   });
 

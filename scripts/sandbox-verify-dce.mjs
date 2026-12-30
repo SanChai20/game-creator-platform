@@ -12,7 +12,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assertSandboxConfig, readJsoncFile } from './sandbox-guard.mjs';
+import { assertSandboxConfig, isValidSandboxAiGatewayId, readJsoncFile } from './sandbox-guard.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const wranglerBin = join(root, 'node_modules/wrangler/bin/wrangler.js');
@@ -21,8 +21,6 @@ const FORBIDDEN_IN_PROD = [
   '__SANDBOX_MOCK_SENTINEL__',
   'x-sandbox-fault',
   '/__sandbox/',
-  '/__sandbox/compute-bench',
-  '/__sandbox/sanctions-screen',
   'sandbox_mock_outbox',
   'sandbox-norulo-bench',
   'PAYTEST_KEY',
@@ -34,15 +32,58 @@ const FORBIDDEN_IN_PROD = [
   'function mockSandboxPostReddit',
   'function mockSandboxTurnstileFetch',
   'function mockSandboxTurnFetch',
-  'function mockSandboxSanctionsFetcher',
+  'function maybeSandboxTier1Fault',
   'function mockSandboxPushFetch',
   'function mockSandboxDesktopFetch',
   'function mockSandboxAiIntercept',
+  'function runSandboxAi',
+  'function readSandboxRealAiConfig',
+  'function setSandboxRealAiSettings',
+  'function getSandboxRealAiUsedToday',
+  'function runInSandboxCronContext',
+  'function isInSandboxCronContext',
+  'function isSandboxAiTerminalError',
+  'function shouldSkipAssistantStreamRetry',
+  'function sandboxAssistantErrorResponse',
+  'function augmentAdminSettingsView',
+  'function prepareAdminSettingsPatch',
+  'function commitAdminSettingsPatch',
+  'function validateSandboxRealAiPatch',
+  'sandbox_real_ai_enabled',
+  'sandbox_real_ai_daily_limit',
+  'sandbox_real_ai_cap_reached',
+  'sandbox_real_ai_misconfigured',
+  '/__sandbox/real-ai',
+  '/__sandbox/compute-bench',
+  '/__sandbox/sanctions-screen',
+  '_sbx_real_ai_used:',
+  'sandbox_real_norulo_enabled',
+  'sandbox_norulo_bench_key',
+  'sandbox_norulo_api_base',
+  '/__sandbox/real-norulo',
+  '/__sandbox/norulo-sdk-proxy.js',
+  '_sbx_sso_wb:',
+  'function readSandboxRealNoruloConfig',
+  'function setSandboxRealNoruloSettings',
+  'function fetchSandboxNoruloSdkProxy',
+  'function recordSandboxAccessWorkbenchLogin',
+  'function hasSandboxAccessWorkbenchLogin',
+  'function clearSandboxAccessWorkbenchLogin',
+  '// src/sandbox/norulo.ts',
   'function assertSandboxStripe',
-  'function assertSandboxWise',
+  'function assertSandboxStripeEvent',
+  'function enforceSandboxEntryGate',
+  'function verifyCfAccessJwt',
+  'function hasVerifiedAdminSession',
+  'function sandboxAccessUserFromRequest',
+  'function isSandboxAccessSso',
+  'u_sbx_access_',
+  'sandbox_admin_only',
   '// paytest/harness.ts',
   '// paytest/console.ts',
-  '// paytest/taxbandits.ts',
+  'function sandboxConfigProblems',
+  '// src/sandbox/access.ts',
+  '// src/sandbox/ai.ts',
   '// src/sandbox/control.ts',
   '// src/sandbox/faults.ts',
   '// src/sandbox/mocks.ts',
@@ -55,6 +96,8 @@ const REQUIRED_IN_SANDBOX_PLATFORM = [
   '/__sandbox/',
   'sandbox_mock_outbox',
   'PAYTEST_KEY',
+  'sandbox_real_ai_enabled',
+  'sandbox_real_ai_cap_reached',
 ];
 
 const FORBIDDEN_IN_PLATFORM_PARSERS = [
@@ -124,12 +167,37 @@ function scanFiles(files, tokens, baseDir) {
 
 const tmpRoot = mkdtempSync(join(tmpdir(), 'hc-dce-verify-'));
 try {
-  // 0. Static sandbox guard check on all sandbox configs
-  assertSandboxConfig(readJsoncFile(join(root, 'wrangler.sandbox.jsonc')), 'wrangler.sandbox.jsonc');
-  assertSandboxConfig(readJsoncFile(join(root, 'assistant/wrangler.sandbox.jsonc')), 'assistant/wrangler.sandbox.jsonc');
-  assertSandboxConfig(readJsoncFile(join(root, 'compute/wrangler.sandbox.jsonc')), 'compute/wrangler.sandbox.jsonc');
+  // 0. Static sandbox guard & cost-controlled AI / zero-browser invariants on both sandbox configs
+  const prodPlatformCfg = readJsoncFile(join(root, 'wrangler.jsonc'));
+  const prodAssistantCfg = readJsoncFile(join(root, 'assistant/wrangler.jsonc'));
+  const sbxPlatformCfg = readJsoncFile(join(root, 'wrangler.sandbox.jsonc'));
+  const sbxAssistantCfg = readJsoncFile(join(root, 'assistant/wrangler.sandbox.jsonc'));
+  const sbxComputeCfg = readJsoncFile(join(root, 'compute/wrangler.sandbox.jsonc'));
+  assertSandboxConfig(sbxPlatformCfg, 'wrangler.sandbox.jsonc');
+  assertSandboxConfig(sbxAssistantCfg, 'assistant/wrangler.sandbox.jsonc');
+  assertSandboxConfig(sbxComputeCfg, 'compute/wrangler.sandbox.jsonc');
+  for (const [label, cfg, prodCfg] of [
+    ['wrangler.sandbox.jsonc', sbxPlatformCfg, prodPlatformCfg],
+    ['assistant/wrangler.sandbox.jsonc', sbxAssistantCfg, prodAssistantCfg],
+  ]) {
+    if (cfg.browser || (cfg.send_email && cfg.send_email.length)) {
+      console.error(`[FAIL] ${label} must not bind Browser Rendering or send_email.`);
+      process.exit(1);
+    }
+    const gwId = String(cfg.vars?.AI_GATEWAY_ID || '').trim();
+    const prodGwId = String(prodCfg.vars?.AI_GATEWAY_ID || '').trim();
+    if (!cfg.ai || cfg.ai.binding !== 'AI' || !isValidSandboxAiGatewayId(gwId) || gwId === prodGwId) {
+      console.error(`[FAIL] ${label} must pair ai binding with a dedicated -sandbox AI_GATEWAY_ID distinct from prod ("${prodGwId}"), got ai=${JSON.stringify(cfg.ai)} AI_GATEWAY_ID=${JSON.stringify(gwId)}.`);
+      process.exit(1);
+    }
+  }
+  if (Array.isArray(sbxAssistantCfg.triggers?.crons) && sbxAssistantCfg.triggers.crons.length > 0) {
+    console.error(`[FAIL] assistant/wrangler.sandbox.jsonc must have 0 cron triggers (got ${JSON.stringify(sbxAssistantCfg.triggers.crons)}).`);
+    process.exit(1);
+  }
+  console.log('[PASS] Sandbox cost-controlled AI config invariants verified (ai paired with hearthcade-sandbox, 0 browser, 0 send_email, 0 assistant crons).');
 
-  // 1. Production platform Worker bundle: ZERO sandbox/mock/paytest tokens, ZERO parsers, ZERO .wasm files
+  // 1. Production platform Worker bundle: ZERO sandbox/mock/paytest tokens and ZERO .wasm files
   const prodPlatformDir = join(tmpRoot, 'prod-platform');
   const prodPlatformFiles = dryRunBuild('wrangler.jsonc', prodPlatformDir);
   const prodPlatformWasm = walkWasmFiles(prodPlatformDir);
@@ -178,7 +246,7 @@ try {
   }
   console.log(`[PASS] compute/wrangler.jsonc dry-run verified (${prodComputeFiles.length} JS file(s), ${prodComputeWasm.length} .wasm file(s), 0 sandbox symbols).`);
 
-  // 4. Sandbox platform Worker bundle: compiles cleanly, emits ZERO .wasm/parsers, AND retains sandbox control plane + mocks + paytest
+  // 4. Sandbox platform Worker bundle: compiles cleanly, emits ZERO .wasm files, AND retains sandbox control plane + mocks + paytest
   const sbxPlatformDir = join(tmpRoot, 'sbx-platform');
   const sbxPlatformFiles = dryRunBuild('wrangler.sandbox.jsonc', sbxPlatformDir);
   const sbxPlatformWasm = walkWasmFiles(sbxPlatformDir);

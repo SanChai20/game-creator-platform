@@ -1,18 +1,11 @@
 // HearthCade platform Worker: web API, OAuth authorization server, MCP server, and static hosting
 // for the web app, the SDK, the kits and the vendored Three.js build.
 import { livePatrol } from './live-patrol';
-import { retireChangeRecipients } from './payout-delegation';
 // @ts-ignore plain JS module
 import { auditRequest } from './project-audit';
-import { reconcileCash } from './cash';
-import { settlementRounds } from './settlement';
-import { bootstrapSanctions, refreshSanctions } from './sanctions';
-import { drainBlocklistRetries, refreshStale } from './identity';
-import { fillRefundFx, refundNoticesDue, removalRefunds } from './refunds';
-import { finishTakedownHolds } from './risk-admin';
-import { bookDuePenalties } from './risk-penalty';
-import { retrySaleRisk } from './earnings';
-import { fillProcessingFees, fillPaymentFees, runPayouts } from './payouts';
+import { refundNoticesDue, removalRefunds } from './refunds';
+import { finishTakedowns } from './takedown';
+import { readSaleCharges, retrySaleRisk } from './earnings';
 import { dailyRisk, runRiskQueue } from './risk';
 import { restoreDue } from './copyright';
 import { phaseNotices as jamNotices } from './jams.js';
@@ -27,7 +20,7 @@ import { AppError, type Env, type User } from './env';
 // @ts-ignore plain JS module
 import { describeError } from './error-catalog.js';
 import { loginIdOf, rateLimit, sessionToken, userFromRequest, type AppVariables } from './auth';
-import { CONFIRM_WINDOW_MS, checkCode, confirmedUntil, markConfirmed, startCode } from './email-auth';
+import { CONFIRM_WINDOW_MS, checkCode, confirmedUntil, markConfirmed, safeNext, startCode } from './email-auth';
 import { checkFactorCode } from './two-factor';
 import { sendAuthMail } from './auth-mail';
 import { adCleanupStmts, runAdEvents } from './ads';
@@ -114,23 +107,17 @@ const originOf = (env: Env, req: Request) => resolveSiteOrigins(env, new URL(req
 
 const WEBHOOK_PATHS = new Set([
   '/webhooks/stripe',
-  '/webhooks/wise',
-  '/webhooks/didit',
-  '/webhooks/taxbandits',
   '/api/stripe/webhook',
-  '/api/wise/webhook',
-  '/api/didit/webhook',
-  '/api/taxbandits/webhook',
   '/api/v1/stripe/webhook',
-  '/api/v1/wise/webhook',
-  '/api/v1/didit/webhook',
-  '/api/v1/taxbandits/webhook',
+  '/webhooks/gamejury',
+  '/api/webhooks/gamejury',
+  '/api/v1/webhooks/gamejury',
 ]);
 
 // Machine endpoints that keep answering on the Worker's other hosts (workers.dev, www): game Workers deployed before a
 // domain move call back to the address they were deployed with, and agents keep their configured MCP URL. None of them
 // sets a cookie. Everything else (pages, cookie-session API) moves to its canonical site origin.
-const MACHINE_PATHS = /^\/(webhooks\/|api\/(?:v1\/)?(?:rt|upload|download)\/|api\/(?:v1\/)?(?:stripe|wise|didit|taxbandits)\/webhook$|mcp(\/|$)|oauth\/(token|register|norulo|device(\/token)?)$|\.well-known\/|sdk\/|kits\/|vendor\/|guides\/|templates\/|cli\/|__game\/)/;
+const MACHINE_PATHS = /^\/(webhooks\/|api\/(?:v1\/)?(?:rt|upload|download)\/|api\/(?:v1\/)?(?:stripe\/webhook|webhooks\/gamejury)$|mcp(\/|$)|oauth\/(token|register|norulo|device(\/token)?)$|\.well-known\/|sdk\/|kits\/|vendor\/|guides\/|templates\/|cli\/|__game\/)/;
 const NON_PAGE_PATHS = /^\/(?:api\/|webhooks\/|assets\/|fonts\/|icons\/|download\/|embed\/|oembed$|authorize$|favicon\.(?:svg|ico)$|manifest\.webmanifest$|sw\.js$|offline\.html$|robots\.txt$|sitemap\.xml$|llms(?:-full)?\.txt$|google[0-9a-f]{16}\.html$)/;
 export function canonicalRedirect(env: Pick<Env, 'PUBLIC_ORIGIN' | 'CREATOR_ORIGIN' | 'ADMIN_ORIGIN' | 'DEPLOY_DRIVER'>, url: URL, method = 'GET'): Response | null {
   if (MACHINE_PATHS.test(url.pathname)) return null;
@@ -460,7 +447,7 @@ const consentThemeJs = () => {
   buttons.forEach(function(button){button.addEventListener('click',function(){
     var theme=button.dataset.setTheme;root.dataset.theme=theme;sync();
     try{localStorage.setItem('gcp.theme',theme);}catch(e){}
-    var domain=/^(?:(?:www|creator)\.)?hearthcade\.com$/.test(location.hostname)?'; domain=.hearthcade.com':'';
+    var domain=/^(?:(?:www|creator)\\.)?hearthcade\\.com$/.test(location.hostname)?'; domain=.hearthcade.com':'';
     var secure=location.protocol==='https:'?'; secure':'';
     document.cookie='${ck}='+theme+'; path=/; samesite=lax; max-age=31536000'+domain+secure;
   });});
@@ -564,8 +551,10 @@ app.all('/authorize', async (c) => {
     const hasPasskey = user ? !!(await env.DB.prepare('SELECT 1 FROM passkeys WHERE user_id = ? LIMIT 1').bind(user.id).first()) : false;
     const strong = !!user && (!!user.totp_enabled_at || hasPasskey);
     const byFactor = strong && user!.step_up !== 'email';
-    const mfaRow = byFactor && loginId ? await env.DB.prepare('SELECT mfa_at FROM sessions WHERE id = ?').bind(loginId).first<{ mfa_at: number | null }>() : null;
-    const confirmed = !user ? false : byFactor ? !!mfaRow?.mfa_at && mfaRow.mfa_at + CONFIRM_WINDOW_MS > now() : (await confirmedUntil(env, loginId)) > 0;
+    const sbxSso = !!(user && typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox'
+      && (await (await import('./sandbox/access')).isSandboxAccessSso(env, req, user, c.get('site'))));
+    const mfaRow = !sbxSso && byFactor && loginId ? await env.DB.prepare('SELECT mfa_at FROM sessions WHERE id = ?').bind(loginId).first<{ mfa_at: number | null }>() : null;
+    const confirmed = !user ? false : sbxSso ? true : byFactor ? !!mfaRow?.mfa_at && mfaRow.mfa_at + CONFIRM_WINDOW_MS > now() : (await confirmedUntil(env, loginId)) > 0;
     const askFactor = (back: string, bad: boolean) => c.html(page(T.confirmTitle, `<h1>${T.confirmTitle}</h1>${bad ? `<p class="err">${T.factorBad}</p>` : ''}<p>${T.factorBody}</p>
 ${user!.totp_enabled_at ? `<form method="post"><input type="hidden" name="decision" value="totp"><input type="hidden" name="back" value="${esc(back)}">
 <label>${T.factorCode} <input name="code" autocomplete="one-time-code" maxlength="20" required autofocus></label>
@@ -1118,7 +1107,7 @@ async function pageMeta(env: Env, sites: SiteOrigins, siteKind: Site, path: stri
 
 /** The addresses the web app has a page for (web/src/main.tsx Routes); anything else is a not-found page. */
 const PLAY_PATHS = /^\/(?:|browse|categories|queue|redeem|collections|clips|tv|jams|login|signup|verify|forgot|reset|account|library|purchases|gifts|create|creator-store|docs|download|license|team|console|device|legal|support|offline|authorize|playtest|clip|bundles|u|c|g|creator)(?:\/.*)?$/;
-const CREATOR_PATHS = /^\/(?:|console|create|creator-store|docs|team|license|workbench|settle|login|signup|verify|forgot|reset|account|device|offline)(?:\/.*)?$/;
+const CREATOR_PATHS = /^\/(?:|console|create|creator-store|docs|team|license|workbench|login|signup|verify|forgot|reset|account|device|offline)(?:\/.*)?$/;
 const ADMIN_PATHS = /^\/(?:|overview|settings|users|games|jams|money|risk|reports|helpdesk|admin|claim-admin|login|forgot|reset|account|offline)(?:\/.*)?$/;
 const knownAppPath = (path: string, site: Site = 'play') =>
   site === 'creator' ? CREATOR_PATHS.test(path) : site === 'admin' ? ADMIN_PATHS.test(path) : PLAY_PATHS.test(path);
@@ -1131,17 +1120,28 @@ app.all('*', async (c) => {
   const method = c.req.method;
   const rawPath = new URL(c.req.url).pathname;
   if ((method === 'GET' || method === 'HEAD') && served.status === 200 && rawPath.startsWith('/cli/') && !(served.headers.get('content-type') || '').includes('text/html')) {
+    const h = new Headers(served.headers);
     if (c.get('site') !== 'admin' && (typeof __HC_STAGE__ === 'undefined' || __HC_STAGE__ !== 'sandbox')) {
-      const h = new Headers(served.headers);
       h.set('link', `<${c.get('origin')}${rawPath}>; rel="canonical"`);
-      return new Response(method === 'HEAD' ? null : served.body, { status: served.status, headers: h });
     }
-    return served;
+    return new Response(method === 'HEAD' ? null : served.body, { status: served.status, headers: h });
   }
-  if ((method !== 'GET' && method !== 'HEAD') || served.status !== 200 || !(served.headers.get('content-type') || '').includes('text/html')) return served;
+  if ((method !== 'GET' && method !== 'HEAD') || served.status !== 200 || !(served.headers.get('content-type') || '').includes('text/html')) {
+    return new Response(served.body, served);
+  }
   const path = rawPath.replace(/\/+$/, '') || '/';
   const siteKind = c.get('site'), sites = c.get('sites'), metaOrigin = siteKind === 'creator' ? sites.creator : siteKind === 'admin' ? sites.admin : sites.play;
   if (siteKind === 'admin' && (path === '/signup' || path === '/verify')) return c.redirect('/login', 302);
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox' && method === 'GET' && path === '/login') {
+    const reqUrl = new URL(c.req.url);
+    if (!reqUrl.searchParams.has('as')) {
+      const u = await userFromRequest(c.env, c.req.raw, siteKind);
+      if (u && (await (await import('./sandbox/access')).isSandboxAccessSso(c.env, c.req.raw, u, siteKind))) {
+        const nextParam = safeNext(reqUrl.searchParams.get('next'));
+        return c.redirect(nextParam || (siteKind === 'creator' ? '/console' : '/'), 302);
+      }
+    }
+  }
   const [meta, isolated] = await Promise.all([
     pageMeta(c.env, sites, siteKind, path).catch((e) => { console.warn('page meta', path, (e as Error).message); return 'error' as const; }),
     pageIsolation(c.env, path).catch(() => false),
@@ -1293,6 +1293,9 @@ export class GameOutbound extends WorkerEntrypoint<Env, OutboundParams> {
       r.headers.set('x-gcp-env', String(p.env || ''));
       return handler.fetch(r, this.env, this.ctx);
     }
+    if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+      return blocked(request.url, 'External outbound fetches from game server code are disabled in sandbox.');
+    }
     const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
     let curUrl = request.url;
     let method = request.method;
@@ -1338,18 +1341,31 @@ export class GameOutbound extends WorkerEntrypoint<Env, OutboundParams> {
  * timeout (src/rankings.ts JOBS), so it does not run out under a run that is still going; after an overrun it is left to
  * run out, so the next tick skips the lane and the one after runs it again.
  */
-export const MONEY_LANE_LEASE = 'lane:money';
-export const MONEY_LANE_LEASE_MS = 15 * 60_000;
+const MONEY_LANE_LEASE = 'lane:money';
+const MONEY_LANE_LEASE_MS = 15 * 60_000;
 
 /** Positive event.cron dispatcher across the 5 staggered lanes (wrangler.jsonc, src/rankings.ts). */
 export async function dispatchScheduledCron(cron: string, env: Env): Promise<void> {
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    const { runInSandboxCronContext } = await import('./sandbox/ai');
+    return runInSandboxCronContext(() => runScheduledCron(cron, env));
+  }
+  return runScheduledCron(cron, env);
+}
+
+async function runScheduledCron(cron: string, env: Env): Promise<void> {
   const job = (name: string, fn: () => Promise<unknown>) => runJob(env, name, fn);
   switch (cron) {
     case CRON_MINUTE: {
       // * * * * * — fast 1-minute lane (sequential/lightweight)
       await job('playing', () => refreshCatalog(env, false));
       await job('pipeline reconcile', () => reconcilePipelineJobs(env, env.PUBLIC_ORIGIN || 'https://hearthcade.com'));
-      await job('jam translations', () => jamTranslateDue(env.DB, (system: string, data: string, check: (text: string) => unknown) => writeChecked(env, 'event_translate', system, data, check)));
+      await job('jam translations', async () => {
+        if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox' && !(await (await import('./sandbox/faults')).hasActiveSandboxFault(env, 'ai'))) {
+          return { skipped: 'sandbox_zero_billing' };
+        }
+        return jamTranslateDue(env.DB, (system: string, data: string, check: (text: string) => unknown) => writeChecked(env, 'event_translate', system, data, check));
+      });
       break;
     }
     case CRON_MONEY: {
@@ -1367,16 +1383,10 @@ export async function dispatchScheduledCron(cron: string, env: Env): Promise<voi
       };
       try {
         await money(() => job('stripe events', () => retryStripeEvents(env)));
-        await money(() => job('cash in transit', () => reconcileCash(env)));
-        await money(() => job('processing fees', () => fillProcessingFees(env)));
-        await money(() => job('payment fees', () => fillPaymentFees(env)));
-        await money(() => job('refund exchange', () => fillRefundFx(env)));
-        await money(() => job('takedown holds', () => finishTakedownHolds(env)));
+        await money(() => job('sale charges', () => readSaleCharges(env)));
+        await money(() => job('takedown awards', () => finishTakedowns(env)));
         await money(() => job('removal refunds', () => removalRefunds(env)));
-        await money(() => job('risk penalties', () => bookDuePenalties(env)));
         await money(() => job('refund notices', () => refundNoticesDue(env)));
-        if (env.WISE_API_BASE) await money(() => job('payouts', async () => runPayouts(env, await getSettings(env))));
-        if (env.WISE_API_BASE) await money(() => job('change recipients', () => retireChangeRecipients(env)));
         await money(() => job('commission change', () => applyCommissionChange(env)));
         // the outboxes move no money: they still run when a money job overran
         await job('email outbox', () => drainOutbox(env));
@@ -1390,7 +1400,6 @@ export async function dispatchScheduledCron(cron: string, env: Env): Promise<voi
       // 4,14,24,34,44,54 * * * * — Lane B: AI Triage & Moderation Queues
       await job('risk model', async () => runRiskQueue(env, await getSettings(env)));
       await job('sale risk retry', () => retrySaleRisk(env));
-      await job('identity checks', () => refreshStale(env));
       // jams: lock entries & revoke unused passes at close, advance auditing/auto-freeze, fulfill awards & expire promos/holds, then send phase notices
       await job('jams', async () => {
         const errs: string[] = [];
@@ -1400,9 +1409,12 @@ export async function dispatchScheduledCron(cron: string, env: Env): Promise<voi
         if (errs.length) throw new Error(errs.join('; '));
       });
       await job('copyright restores', () => restoreDue(env));
-      await job('blocklist retries', () => drainBlocklistRetries(env));
-      await job('sanctions bootstrap', () => bootstrapSanctions(env));
-      await job('ai triage', () => runAiTriageQueues(env));
+      await job('ai triage', async () => {
+        if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox' && !(await (await import('./sandbox/faults')).hasActiveSandboxFault(env, 'ai'))) {
+          return { skipped: 'sandbox_zero_billing' };
+        }
+        return runAiTriageQueues(env);
+      });
       // what waits for an admin and has no email of its own: each new item announced once (src/admin-inbox.ts)
       await job('admin queues', () => { const base = env.PUBLIC_ORIGIN || 'https://hearthcade.com'; return announceQueues(env, notifyAdmins, env.ADMIN_ORIGIN || resolveSiteOrigins({ ...env, PUBLIC_ORIGIN: base }, new URL(base)).admin); });
       break;
@@ -1470,8 +1482,6 @@ export async function dispatchScheduledCron(cron: string, env: Env): Promise<voi
       await job('risk daily', async () => dailyRisk(env, await getSettings(env)));
       await job('live patrol', () => livePatrol(env, t));
       await job('gift requests', () => eachStmt(giftCleanupStmts(env, t)));
-      await job('sanctions list', () => refreshSanctions(env));
-      await job('final settlements', () => settlementRounds(env));
       await job('trials', () => env.DB.prepare('DELETE FROM trial_launches WHERE started_at < ? AND trial_until < ?').bind(t - 7 * 86400000, t).run());
       break;
     }
@@ -1577,10 +1587,13 @@ const handler = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
       const url = new URL(request.url);
-      const [{ parseSandboxRequestContext, runWithSandboxContext }, { handleSandboxRoute }] = await Promise.all([
+      const [{ enforceSandboxEntryGate }, { parseSandboxRequestContext, runWithSandboxContext }, { handleSandboxRoute }] = await Promise.all([
+        import('./sandbox/access'),
         import('./sandbox/faults'),
         import('./sandbox/control'),
       ]);
+      const gated = await enforceSandboxEntryGate(request, env);
+      if (gated) return withSandboxNoindex(gated);
       const sbxCtx = parseSandboxRequestContext(request, env);
       const res = await runWithSandboxContext(sbxCtx, async () => {
         const ctrl = await handleSandboxRoute(request, env, ctx, {

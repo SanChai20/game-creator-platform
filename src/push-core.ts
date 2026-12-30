@@ -174,7 +174,7 @@ export function noteFor(ev: Record<string, any>, lang: Lang): Note | null {
       const g: GameLike = ev.game || {}, game = short(g.i18n?.[lang]?.title || g.title || ev.game_title, 60);
       const awardLabel = short(ev.award?.label_i18n?.[lang] || ev.award?.label_i18n?.en || ev.award?.label || ev.label || ev.body, 120);
       const heading = game ? fill(TEXT.jamAwardWonGame[lang], { game, jam: title }) : fill(TEXT.jamAwardWon[lang], { jam: title });
-      const url = ev.award?.kind === 'cash_gbp' ? '/console/earnings' : (slug ? `/jams/${encodeURIComponent(slug)}` : '/console/earnings');
+      const url = ev.award?.kind === 'cash' ? '/console/earnings' : (slug ? `/jams/${encodeURIComponent(slug)}` : '/console/earnings');
       return { kind: 'creators', title: heading, body: awardLabel, url, tag: 'jam_award_won:' + (ev.award?.id || ev.award_id || slug || title) };
     }
     case 'jam_prize_claim_ready': {

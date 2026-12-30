@@ -77,8 +77,8 @@ async function proj(c: any, need: Action = 'dev_read') {
   return { u, p, role: access };
 }
 
-// The project's activity log (src/project-audit.ts): the owner and admins. Entries about payout and tax details show their
-// summary only to those with finance read.
+// The project's activity log (src/project-audit.ts): the owner and admins. Entries about refunds show their summary only to
+// those with finance read.
 collab.get('/projects/:id/audit', async (c) => {
   const { p, role } = await proj(c, 'audit_log');
   c.header('cache-control', 'private, no-store');

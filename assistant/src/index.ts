@@ -22,7 +22,8 @@ function caller(req: Request, env: AEnv): Caller | null {
   const host = ORIGIN_RE.test(h('x-hc-host')) ? h('x-hc-host') : creator;
   // the platform sets the role from the site; anything else is the player assistant, the narrower of the two
   const role: Role = h('x-hc-role') === 'creator' ? 'creator' : 'player';
-  return { userId, role, name: decodeURIComponent(h('x-hc-name')).slice(0, 40) || (role === 'creator' ? 'creator' : 'player'), lang: h('x-hc-lang').slice(0, 10) || 'en', cookie: h('cookie'), origins: { play, creator }, host };
+  const sbxToken = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') ? h('x-hc-sbx-token') || undefined : undefined;
+  return { userId, role, name: decodeURIComponent(h('x-hc-name')).slice(0, 40) || (role === 'creator' ? 'creator' : 'player'), lang: h('x-hc-lang').slice(0, 10) || 'en', cookie: h('cookie'), origins: { play, creator }, host, ...(sbxToken ? { sbxToken } : {}) };
 }
 
 async function loadEntries(env: AEnv, userId: string, id: string): Promise<any[]> {
@@ -142,6 +143,7 @@ export default {
   async scheduled(_e: ScheduledController, env: AEnv, ctx: ExecutionContext) {
     const o: Origins = { play: env.PLAY_ORIGIN, creator: env.CREATOR_ORIGIN };
     ctx.waitUntil(store.pruneLoad(env.DB).catch(() => {}));
+    if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') return;
     ctx.waitUntil(renderMissing(env, o).then((n) => { if (n) console.log('assistant docs rendered', n); }).catch((e) => console.error('assistant docs render failed', String(e).slice(0, 300))));
   },
 };

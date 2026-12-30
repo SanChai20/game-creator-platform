@@ -84,7 +84,7 @@ export async function createSessionCookies(env: Env, req: Request, userId: strin
   return sessionCookies(env, req, await insertSession(env, req, userId, method, ttlS * 1000, site, mfaUsed), ttlS, site);
 }
 
-const USER_COLS = 'u.id, u.email, u.name, u.role, u.status, u.creator, u.creator_since, u.creator_plan, u.creator_until, EXISTS (SELECT 1 FROM payout_profiles pp WHERE pp.user_id = u.id) AS payout_ready, u.created_at, u.totp_enabled_at, u.step_up, u.lang, u.theme';
+export const USER_COLS = 'u.id, u.email, u.name, u.role, u.status, u.creator, u.creator_since, u.creator_plan, u.creator_until, u.stripe_account, u.stripe_country, u.stripe_charges_enabled, u.stripe_requirements_due, u.seller_agreement_version, u.seller_agreement_at, u.created_at, u.totp_enabled_at, u.step_up, u.lang, u.theme';
 
 const activeLoginMap = new WeakMap<Request, string | null>();
 
@@ -92,19 +92,27 @@ export async function userFromRequest(env: Env, req: Request, site?: Site): Prom
   const sites = resolveSiteOrigins(env, new URL(req.url));
   const rootDomain = sites.split ? sites.rootDomain : undefined;
   const t = sessionToken(req, site, rootDomain);
-  if (!t) { activeLoginMap.set(req, null); return null; }
-  const sessionSite = site === 'admin' ? 'admin' : 'app';
-  const sid = await sha256(t);
-  const u = await env.DB.prepare(`SELECT ${USER_COLS} FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ? AND s.expires_at > ? AND s.site = ?`)
-    .bind(sid, now(), sessionSite).first<User>();
-  if (!u || u.status !== 'active') { activeLoginMap.set(req, null); return null; }
-  if (site === 'admin' && u.role !== 'admin') {
-    // Allow first-time bootstrap only on /api/claim-admin or /api/v1/claim-admin; all other Admin requests reject non-admin accounts.
-    const p = new URL(req.url).pathname;
-    if (p !== '/api/claim-admin' && p !== '/api/v1/claim-admin') { activeLoginMap.set(req, null); return null; }
+  if (t) {
+    const sessionSite = site === 'admin' ? 'admin' : 'app';
+    const sid = await sha256(t);
+    const u = await env.DB.prepare(`SELECT ${USER_COLS} FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ? AND s.expires_at > ? AND s.site = ?`)
+      .bind(sid, now(), sessionSite).first<User>();
+    if (u) {
+      if (u.status !== 'active') { activeLoginMap.set(req, null); return null; }
+      if (site === 'admin' && u.role !== 'admin') {
+        // Allow first-time bootstrap only on /api/claim-admin or /api/v1/claim-admin; all other Admin requests reject non-admin accounts.
+        const p = new URL(req.url).pathname;
+        if (p !== '/api/claim-admin' && p !== '/api/v1/claim-admin') { activeLoginMap.set(req, null); return null; }
+      }
+      activeLoginMap.set(req, sid);
+      return withLicense(u);
+    }
   }
-  activeLoginMap.set(req, sid);
-  return withLicense(u);
+  activeLoginMap.set(req, null);
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    return (await import('./sandbox/access')).sandboxAccessUserFromRequest(env, req, site);
+  }
+  return null;
 }
 export async function userById(env: Env, id: string): Promise<User | null> {
   return withLicense(await env.DB.prepare(`SELECT ${USER_COLS} FROM users u WHERE u.id = ?`).bind(id).first<User>());
@@ -147,7 +155,8 @@ export async function loginIdOf(req: Request, site?: Site, rootDomain?: string |
   const t = sessionToken(req, site, rootDomain);
   return t ? sha256(t) : null;
 }
-/** The active, unexpired sign-in (sessions.id) for this request, or null when no matching sessions row exists. */
+/** The active, unexpired sign-in (sessions.id) for this request, or null when no matching sessions row exists
+ *  (for example, a stale/deleted cookie alongside Sandbox Cloudflare Access SSO). */
 export async function activeLoginId(env: Env, req: Request, site?: Site, rootDomain?: string | null): Promise<string | null> {
   if (activeLoginMap.has(req)) return activeLoginMap.get(req) ?? null;
   const rd = rootDomain !== undefined ? rootDomain : (() => { const s = resolveSiteOrigins(env, new URL(req.url)); return s.split ? s.rootDomain : undefined; })();
@@ -236,6 +245,20 @@ export async function setMark(env: Env, key: string, ttlS: number): Promise<void
 }
 export async function hasMark(env: Env, key: string): Promise<boolean> {
   return !!(await env.DB.prepare('SELECT 1 FROM rate_limits WHERE k = ? AND reset_at > ?').bind(key, now()).first());
+}
+/** Atomically claims a mark with expiry in rate_limits (n = 0). Returns true only for the single caller that wins an
+ *  absent or expired key; concurrent callers see false so one-shot side effects (such as webhook emails) never race. */
+export async function claimMark(env: Env, key: string, ttlS: number): Promise<boolean> {
+  const t = now();
+  const r = await env.DB.prepare(
+    `INSERT INTO rate_limits (k, n, reset_at) VALUES (?1, 0, ?2)
+     ON CONFLICT(k) DO UPDATE SET n = 0, reset_at = excluded.reset_at WHERE rate_limits.reset_at <= ?3`,
+  ).bind(key, t + ttlS * 1000, t).run();
+  return (r.meta?.changes ?? 0) === 1;
+}
+/** Releases a previously claimed mark so a failed side effect can be retried. */
+export async function releaseMark(env: Env, key: string): Promise<void> {
+  await env.DB.prepare('DELETE FROM rate_limits WHERE k = ?').bind(key).run();
 }
 
 export const newUserId = () => 'u_' + rid(14);

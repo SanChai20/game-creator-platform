@@ -56,7 +56,7 @@ async function world({ on = true } = {}) {
 const attribute = (env, user, over = {}) => Ads.saveAttribution(env, user, { click: CLICK, campaign: 'launch', source: 'reddit', landed: T - 3 * H, consent: T - 3 * H, age: 18, ...over });
 const events = (env) => env.DB.sql.prepare('SELECT * FROM ad_events ORDER BY id').all().map((r) => ({ ...r }));
 const buy = (env, id, over = {}) => {
-  const r = { user_id: 'new', project_id: 'g1', price_cents: 499, provider: 'stripe', status: 'paid', created_at: T - H, duplicate: 0, gifted_by: null, currency: 'gbp', ...over };
+  const r = { user_id: 'new', project_id: 'g1', price_cents: 499, provider: 'stripe', status: 'paid', created_at: T - H, duplicate: 0, gifted_by: null, currency: 'usd', ...over };
   env.DB.sql.prepare('INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, status, created_at, duplicate, gifted_by, currency) VALUES (?, ?, ?, \'own\', ?, 0, 0, ?, ?, ?, ?, ?, ?, ?)')
     .run(id, r.user_id, r.project_id, r.price_cents, r.provider, 'cs_' + id, r.status, r.created_at, r.duplicate, r.gifted_by, r.currency);
 };
@@ -165,16 +165,16 @@ test('recording: only what happened after the click, once, for people who agreed
   buy(env, 'paid'); buy(env, 'before', { project_id: 'g2', created_at: T - 4 * H });
   buy(env, 'gift', { user_id: 'own', gifted_by: 'old', price_cents: 900 });            // the friend who paid
   buy(env, 'dup', { user_id: 'old', duplicate: 1, status: 'refunded' }); buy(env, 'key', { user_id: 'old', provider: 'key', price_cents: 0 });
-  env.DB.sql.exec(`INSERT INTO payments (id, user_id, kind, amount_cents, currency, provider, provider_ref, status, created_at) VALUES ('lic', 'new', 'creator_fee', 1000, 'gbp', 'stripe', 'cs_lic', 'paid', ${T - H}), ('prize', 'new', 'creator_fee', 0, 'gbp', 'jam_prize', 'j1', 'paid', ${T - H})`);
+  env.DB.sql.exec(`INSERT INTO payments (id, user_id, kind, amount_cents, currency, provider, provider_ref, status, created_at) VALUES ('lic', 'new', 'creator_fee', 1000, 'usd', 'stripe', 'cs_lic', 'paid', ${T - H}), ('prize', 'new', 'creator_fee', 0, 'usd', 'jam_prize', 'j1', 'paid', ${T - H})`);
   await Ads.collectAdEvents(env, T); await Ads.collectAdEvents(env, T + 60_000);
-  assert.deepEqual(events(env).map((e) => [e.id, e.user_id, e.value_pence, e.utm_campaign]), [
+  assert.deepEqual(events(env).map((e) => [e.id, e.user_id, e.value_cents, e.utm_campaign]), [
     ['reddit:first_play:new', 'new', null, 'launch'], ['reddit:first_publish:new', 'new', null, 'launch'],
     ['reddit:purchase:gift', 'old', 900, 'launch'], ['reddit:purchase:lic', 'new', 1000, 'launch'], ['reddit:purchase:paid', 'new', 499, 'launch'],
     ['reddit:sign_up:new', 'new', null, 'launch'],
   ]);
 });
 
-test('sending: the v3 request, value in pounds, hashed email in Reddit\'s canonical form, nothing else about the person', async () => {
+test('sending: the v3 request, value in dollars, hashed email in Reddit\'s canonical form, nothing else about the person', async () => {
   assert.equal(sha(Ads.redditEmail('Al.ice$+Apple@Example.Com')), '798730f4ebe7e5e3faadc1745101ebc181574ef65ae5127213a617d8ca209fa1', "Reddit's own published example");
   const env = await world(); await attribute(env, 'new'); buy(env, 'paid');
   assert.deepEqual(await Ads.runAdEvents(env, T), { recorded: 2, sent: 2, dead: 0, waiting: 0 });
@@ -185,7 +185,7 @@ test('sending: the v3 request, value in pounds, hashed email in Reddit\'s canoni
   const p = calls[0].body.data.events.find((e) => e.type.tracking_type === 'PURCHASE');
   assert.deepEqual(p, {
     event_at: T - H, action_source: 'WEBSITE', event_source_url: ORIGIN + '/', type: { tracking_type: 'PURCHASE' }, click_id: CLICK,
-    user: { email: sha('newplayer@example.com') }, metadata: { conversion_id: sha('reddit:purchase:paid'), value: 4.99, currency: 'GBP', item_count: 1 },
+    user: { email: sha('newplayer@example.com') }, metadata: { conversion_id: sha('reddit:purchase:paid'), value: 4.99, currency: 'USD', item_count: 1 },
   });
   assert.doesNotMatch(JSON.stringify(calls[0].body), /@example|Ann|"new"/i);
   assert.ok(events(env).every((e) => e.status === 'sent' && e.click_id === ''), 'the click ID goes once it is no longer needed');
@@ -230,7 +230,7 @@ test('a refused token puts everything back and fails the job, without the token 
 
 test('one bad event in a batch is set aside and the rest go', async () => {
   const env = await world(); await attribute(env, 'new');
-  for (let i = 0; i < 9; i++) env.DB.sql.exec(`INSERT INTO payments (id, user_id, kind, amount_cents, currency, provider, provider_ref, status, created_at) VALUES ('l${i}', 'new', 'creator_fee', ${1000 + i}, 'gbp', 'stripe', 'c${i}', 'paid', ${T - H})`);
+  for (let i = 0; i < 9; i++) env.DB.sql.exec(`INSERT INTO payments (id, user_id, kind, amount_cents, currency, provider, provider_ref, status, created_at) VALUES ('l${i}', 'new', 'creator_fee', ${1000 + i}, 'usd', 'stripe', 'c${i}', 'paid', ${T - H})`);
   answer = (c) => c.body.data.events.some((x) => x.metadata.value === 10.04) ? new Response('invalid', { status: 400 }) : new Response('{}');
   assert.deepEqual(await Ads.runAdEvents(env, T), { recorded: 10, sent: 9, dead: 1, waiting: 0 });
   assert.equal(events(env).find((e) => e.status === 'dead').ref, 'l4');
@@ -273,6 +273,6 @@ test('admin: the test event is made up and carries the test ID; the report takes
   await Ads.runAdEvents(env, T); env.DB.sql.exec("UPDATE purchases SET status = 'refunded' WHERE id = 'b'");
   const r = await Ads.adsReport(env, T);
   assert.deepEqual([r.on, r.pixel, r.token, r.policy], [true, true, true, true]);
-  assert.deepEqual({ ...r.campaigns[0] }, { campaign: 'launch', sign_ups: 1, first_plays: 0, first_publishes: 0, purchases: 2, revenue_pence: 499 });
+  assert.deepEqual({ ...r.campaigns[0] }, { campaign: 'launch', sign_ups: 1, first_plays: 0, first_publishes: 0, purchases: 2, revenue_cents: 499 });
   assert.equal(JSON.stringify(r).includes('secret-token-value'), false);
 });

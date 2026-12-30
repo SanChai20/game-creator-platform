@@ -15,6 +15,7 @@ import { writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
   CRON_LANES,
+  FORBIDDEN_PROD_IDS,
   PROD_GUARD_EXIT_CODE,
   ProdGuardError,
   SANDBOX_DEFAULTS,
@@ -37,7 +38,7 @@ import {
 } from './lib.mjs';
 import { HOSTS_SEO_CONTRACT, SUITE_NAME as HOSTS_SEO_NAME, extractAssetPath, runHostsSeo } from './hosts-seo.mjs';
 import { PLATFORM_BINDINGS_CONTRACT, SUITE_NAME as PLATFORM_BINDINGS_NAME, runPlatformBindings } from './platform-bindings.mjs';
-import { TIER1_WEBHOOK_CONTRACT, SUITE_NAME as TIER1_WEBHOOKS_NAME, runTier1Webhooks, signDiditPayload, signStripePayload } from './tier1-webhooks.mjs';
+import { TIER1_WEBHOOK_CONTRACT, SUITE_NAME as TIER1_WEBHOOKS_NAME, runTier1Webhooks, signStripePayload } from './tier1-webhooks.mjs';
 import { TIER2_FAULT_MATRIX, TIER2_VENDORS, SUITE_NAME as TIER2_FAULTS_NAME, runTier2Faults } from './tier2-faults.mjs';
 
 export const SUITES = Object.freeze([
@@ -56,8 +57,8 @@ Usage:
 Suites:
   hosts-seo          4-host reachability, assets, anti-indexing, CSP/HSTS, anti-discovery, cookies
   platform-bindings  /__sandbox/health, Assistant middleware, /mcp & OAuth DCR, Plugin UI, /t/env, 5 crons
-  tier1-webhooks     Stripe, Wise, Didit, TaxBandits negative/oversized/malformed webhook rejection matrix
-  tier2-faults       Happy + error fault-injection matrix across all 9 Tier-2 adapters (cleans up in finally)
+  tier1-webhooks     Stripe Connect 3-endpoint negative/oversized/mixup matrix + removed legacy 404 checks
+  tier2-faults       Happy + error fault-injection matrix across all 8 Tier-2 adapters (cleans up in finally)
 
 Options:
   --self-test        Offline verification of prod-host guard, helpers, and contract exports (zero network)
@@ -138,16 +139,20 @@ export async function runSelfTest({ quiet = false } = {}) {
     return `${allowed.length} valid sandbox origins allowed`;
   });
 
-  await r.check('secret guard blocks live Stripe, Wise, and TaxBandits env vars', () => {
+  await r.check('secret & prod-ID guard blocks live Stripe keys and prod/staging resource IDs', () => {
     assert.throws(() => assertSandboxEnv({ STRIPE_SECRET_KEY: 'sk_live_abc' }), ProdGuardError);
     assert.throws(() => assertSandboxEnv({ STRIPE_SECRET_KEY: 'rk_live_abc' }), ProdGuardError);
-    assert.throws(() => assertSandboxEnv({ WISE_API_BASE: 'https://api.wise.com' }), ProdGuardError);
-    assert.throws(() => assertSandboxEnv({ TAXBANDITS_ENV: 'live' }), ProdGuardError);
+    assert.throws(() => assertSandboxEnv({ D1_DATABASE_ID: FORBIDDEN_PROD_IDS.d1Ids[0] }), ProdGuardError);
+    assert.throws(() => assertSandboxEnv({ OAUTH_KV_ID: FORBIDDEN_PROD_IDS.kvIds[0] }), ProdGuardError);
+    assert.throws(() => assertSandboxEnv({ GAMES_BUCKET: FORBIDDEN_PROD_IDS.r2Buckets[0] }), ProdGuardError);
+    assert.throws(() => assertSandboxEnv({ D1_DATABASE_NAME: FORBIDDEN_PROD_IDS.d1Names[0] }), ProdGuardError);
     assert.equal(
       assertSandboxEnv({
         STRIPE_SECRET_KEY: 'sk_test_ok',
-        WISE_API_BASE: 'https://api.wise-sandbox.com',
-        TAXBANDITS_ENV: 'sandbox',
+        D1_DATABASE_ID: '45fe6bba-e103-43c9-aa85-2362f7f365c9',
+        OAUTH_KV_ID: 'e828e900fe5c4b08b0339c8e3e4ceab0',
+        GAMES_BUCKET: 'gcp-sandbox-games',
+        D1_DATABASE_NAME: 'gcp-sandbox-db',
       }),
       true,
     );
@@ -180,36 +185,50 @@ export async function runSelfTest({ quiet = false } = {}) {
     assert.equal(parsed.overrides.timeoutMs, 9000);
     assert.equal(parsed.overrides.retries, 1);
 
-    const cfg = resolveConfig({}, parsed);
+    const cfg = resolveConfig(
+      {
+        STRIPE_WEBHOOK_SECRET: 'whsec_platform_test',
+        STRIPE_CONNECT_WEBHOOK_SECRET: 'whsec_connect_test',
+        STRIPE_ACCOUNTS_WEBHOOK_SECRET: 'whsec_accounts_test',
+      },
+      parsed,
+    );
     assert.equal(cfg.playOrigin, SANDBOX_DEFAULTS.playOrigin);
     assert.equal(cfg.pluginUiOrigin, SANDBOX_DEFAULTS.pluginUiOrigin);
     assert.equal(cfg.timeoutMs, 9000);
     assert.equal(cfg.retries, 1);
+    assert.equal(cfg.stripeWebhookSecret, 'whsec_platform_test');
+    assert.equal(cfg.stripeConnectWebhookSecret, 'whsec_connect_test');
+    assert.equal(cfg.stripeAccountsWebhookSecret, 'whsec_accounts_test');
+    assert.equal('diditWebhookSecret' in cfg, false);
 
     const stripeSig = signStripePayload('whsec_test_123', '{"ok":true}', 1700000000);
     assert.match(stripeSig, /^t=1700000000,v1=[0-9a-f]{64}$/);
-    const diditSig = signDiditPayload('didit_sec_123', '{"ok":true}', 1700000000);
-    assert.match(diditSig['x-signature'], /^[0-9a-f]{64}$/);
-    assert.equal(diditSig['x-timestamp'], '1700000000');
   });
 
-  await r.check('all 4 smoke modules export canonical runners and complete frozen contracts', () => {
+  await r.check('all 4 smoke modules export canonical runners and complete Connect+USD frozen contracts', () => {
     assert.equal(SUITES.length, 4);
     for (const s of SUITES) assert.equal(typeof s.run, 'function', `Suite ${s.name} missing run function`);
     assert.equal(HOSTS_SEO_CONTRACT.requiredRobotsTag, 'noindex, nofollow');
+    assert.equal(PLATFORM_BINDINGS_CONTRACT.expectedCurrency, 'usd');
+    assert.equal(PLATFORM_BINDINGS_CONTRACT.expectedPaymentModel, 'stripe_connect_direct');
+    assert.deepEqual(PLATFORM_BINDINGS_CONTRACT.stripeWebhookEndpoints, ['platform', 'connect', 'accounts']);
     assert.equal(PLATFORM_BINDINGS_CONTRACT.cronLanes.length, 5);
     assert.equal(CRON_LANES.length, 5);
-    assert.equal(TIER1_WEBHOOK_CONTRACT.providers.length, 4);
+    assert.equal(TIER1_WEBHOOK_CONTRACT.providers.length, 1);
     assert.deepEqual(
       TIER1_WEBHOOK_CONTRACT.providers.map((p) => p.name),
-      ['stripe', 'wise', 'didit', 'taxbandits'],
+      ['stripe'],
     );
-    assert.equal(TIER2_VENDORS.length, 9);
-    for (const v of ['email', 'norulo', 'ads', 'turnstile', 'turn', 'sanctions', 'push', 'desktop', 'ai']) {
+    assert.deepEqual(TIER1_WEBHOOK_CONTRACT.endpoints, ['platform', 'connect', 'accounts']);
+    assert.equal(TIER1_WEBHOOK_CONTRACT.removedLegacyPaths.length, 6);
+    assert.equal(TIER2_VENDORS.length, 8);
+    assert.equal(TIER2_FAULT_MATRIX.sanctions, undefined);
+    for (const v of ['desktop', 'email', 'norulo', 'ads', 'turnstile', 'turn', 'push', 'ai']) {
       assert.ok(TIER2_FAULT_MATRIX[v], `Missing Tier-2 vendor "${v}" in TIER2_FAULT_MATRIX`);
       assert.ok(TIER2_FAULT_MATRIX[v].errors.length >= 6, `Vendor "${v}" fault matrix too small`);
     }
-    return `4 suites, 5 crons, 4 Tier-1 webhooks, ${TIER2_VENDORS.length} Tier-2 adapters`;
+    return `4 suites, 5 crons, 3 Stripe Connect webhook endpoints, ${TIER2_VENDORS.length} Tier-2 adapters`;
   });
 
   return r.summary();

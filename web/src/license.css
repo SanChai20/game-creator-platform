@@ -32,3 +32,65 @@
 .lic-decl h2 { font: 700 20px/1.25 var(--font-sans); }
 .lic-decl ul { margin: 0; padding-inline-start: 1.2em; display: grid; gap: 4px; }
 .lic-decl .hc-field { margin-top: 8px; }
+
+/* Collapsible supported-countries list shown before country selection. */
+.lic-countries { min-width: 0; }
+.lic-countries > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-block-size: 44px;
+  padding: 10px 14px;
+  border-radius: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  overflow-wrap: anywhere;
+  transition: background-color var(--dur-fast) var(--ease);
+}
+.lic-countries > summary::-webkit-details-marker { display: none; }
+.lic-countries > summary:hover { background: var(--fill-2); }
+.lic-countries > summary:focus-visible { outline: 3px solid var(--focus-ring); outline-offset: 2px; }
+.lic-countries > summary::before {
+  content: "";
+  inline-size: 8px;
+  block-size: 8px;
+  flex: none;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  color: var(--text-2);
+  transform: translateX(-2px) rotate(-45deg);
+}
+.lic-countries > summary:dir(rtl)::before { transform: translateX(2px) rotate(135deg); }
+.lic-countries[open] > summary::before { transform: translateY(-2px) rotate(45deg); }
+@media (prefers-reduced-motion: no-preference) {
+  .lic-countries > summary::before { transition: transform var(--dur) var(--ease); }
+}
+@supports (interpolate-size: allow-keywords) {
+  .lic-countries::details-content {
+    interpolate-size: allow-keywords;
+    overflow: clip;
+    contain: layout;
+  }
+  .lic-countries:not([open])::details-content { block-size: 0; }
+  @media (prefers-reduced-motion: no-preference) {
+    .lic-countries::details-content {
+      transition: block-size var(--dur) var(--ease), content-visibility var(--dur) var(--ease);
+      transition-behavior: allow-discrete;
+    }
+  }
+}
+.lic-countries-body {
+  display: grid;
+  gap: 10px;
+  padding: 2px 14px 14px;
+}
+.lic-countries-list {
+  font-size: var(--fs-sm);
+  line-height: 1.65;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}

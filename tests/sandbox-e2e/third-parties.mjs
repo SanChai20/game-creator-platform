@@ -1,11 +1,12 @@
 // Chain 6: Full Happy + All-Error Deterministic Tier-2 Mock Matrix via `X-Sandbox-Fault` / `/__sandbox/faults`.
-// Covers all 9 Tier-2 integrations:
-//   Email, Norulo, Reddit Ads CAPI, Turnstile, TURN ICE, OFAC/BIS Sanctions, Web Push, Desktop Updater, Workers AI.
+// Covers all 8 Tier-2 integrations:
+//   Email, Norulo, Reddit Ads CAPI, Turnstile, TURN ICE, Web Push, Desktop Updater, Workers AI.
 import assert from 'node:assert/strict';
 import {
   CRON_LANES,
   createHttpClient,
   createSuiteContext,
+  fetchTextWithTransportRetry,
   makePushSubscription,
   parseSseEvents,
   signNoruloAssertion,
@@ -24,7 +25,6 @@ export const THIRD_PARTY_FAULT_MATRIX = Object.freeze({
   ads: Object.freeze(['400_bad_event', '401', '429', '500', 'timeout']),
   turnstile: Object.freeze(['fail', 'replay', '401', '429', '500', 'timeout']),
   turn: Object.freeze(['empty', '401', '429', '500', 'timeout']),
-  sanctions: Object.freeze(['csl_503_fallback', 'truncated_csv', '429', '500', 'timeout']),
   push: Object.freeze(['410', '401', '429', '500', 'timeout', 'partial']),
   desktop: Object.freeze(['403', '404', '429', '500', 'timeout']),
   ai: Object.freeze(['ok_mock', '3040', '429', '500', 'timeout', 'malformed_json']),
@@ -140,11 +140,10 @@ export async function runThirdPartiesSuite(shared) {
     assert.equal(sess.json?.sdk || sess.json?.sdk_url, '/__sandbox/norulo-bench.js');
 
     // Mock bench SDK script served on sandbox only with noindex
-    const benchJs = await fetch(`${config.play}/__sandbox/norulo-bench.js`);
+    const { res: benchJs, text: jsText } = await fetchTextWithTransportRetry(`${config.play}/__sandbox/norulo-bench.js`, { headers: control.sandboxTokenHeaders() });
     assert.equal(benchJs.status, 200, `GET /__sandbox/norulo-bench.js returned ${benchJs.status}`);
     assert.match(benchJs.headers.get('content-type') || '', /javascript/i);
     assert.match(benchJs.headers.get('x-robots-tag') || '', /noindex/i);
-    const jsText = await benchJs.text();
     assert.ok(jsText.length > 20, 'mock norulo-bench.js body unexpectedly empty');
 
     // /oauth/norulo negative checks (always run)
@@ -264,7 +263,11 @@ export async function runThirdPartiesSuite(shared) {
     };
 
     // GPC refusal check (always works)
-    const gpcClient = createHttpClient(config.play, { allowLocalhost: config.allowLocalhost });
+    const gpcClient = createHttpClient(config.play, {
+      allowLocalhost: config.allowLocalhost,
+      controlToken: config.controlToken,
+      paytestKey: config.paytestKey,
+    });
     const gpc = await gpcClient.post(
       '/api/ads/choice',
       { allow: true, age_ok: true, click: `rdt_${run.id}_gpc` },
@@ -317,8 +320,8 @@ export async function runThirdPartiesSuite(shared) {
     const makeNotice = (tag, token = 'XXXX.DUMMY.TOKEN.XXXX') => ({
       name: 'Sandbox E2E Tester',
       organization: 'Sandbox QA',
-      address: '100 Sandbox Test Way, London',
-      phone: '+44-20-7946-0000',
+      address: '100 Sandbox Test Way, Austin, TX',
+      phone: '+1-555-010-0000',
       email: run.email(`dmca_${tag}`),
       work: `Synthetic work ${run.id} ${tag}`,
       material: `${config.play}/g/${run.slug(`dmca-${tag}`)}`,
@@ -368,6 +371,9 @@ export async function runThirdPartiesSuite(shared) {
 
     // Happy TURN ICE
     const okRes = await baseUser.client.get('/api/social/party/ice', { withSandboxToken: true });
+    if (okRes.status === 403 && /voice|party/i.test(String(okRes.json?.code || okRes.text))) {
+      return { skip: true, reason: 'party_voice_enabled=false (zero-billing sandbox default)' };
+    }
     assert.equal(okRes.status, 200, `GET /api/social/party/ice failed (${okRes.status}): ${okRes.text.slice(0, 200)}`);
     assert.ok(Array.isArray(okRes.json?.iceServers) && okRes.json.iceServers.length >= 2, `expected STUN + mock TURN server, got ${okRes.text}`);
     const hasStun = okRes.json.iceServers.some((s) => JSON.stringify(s.urls).includes('stun:stun.cloudflare.com:3478'));
@@ -390,32 +396,7 @@ export async function runThirdPartiesSuite(shared) {
     return undefined;
   });
 
-  // ----- 6. OFAC/BIS Sanctions: happy synthetic CSV + csl_503_fallback + truncated_csv + errors ----
-  await check('OFAC/BIS Sanctions mock: synthetic CSV + csl_503_fallback + truncated_csv + 429/500/timeout', async () => {
-    const sk = needControl();
-    if (sk) return sk;
-
-    // Happy synthetic CSV via daily cron (runs refreshSanctions)
-    const happyCron = await control.runCron(CRON_LANES.daily);
-    assert.equal(happyCron.status, 200, `sanctions happy daily cron failed (${happyCron.status}): ${happyCron.text.slice(0, 300)}`);
-    assert.equal(happyCron.json?.ok, true);
-
-    // Every error scenario (csl_503_fallback preserves Commerce rows; truncated_csv refuses wipe; 429/500/timeout preserve stored copy)
-    for (const scenario of THIRD_PARTY_FAULT_MATRIX.sanctions) {
-      await withStatefulFault('sanctions', scenario, async () => {
-        const r = await control.runCron(CRON_LANES.daily);
-        assert.equal(
-          r.status,
-          200,
-          `sanctions:${scenario} daily cron should handle failure cleanly (200), got ${r.status}: ${r.text.slice(0, 200)}`,
-        );
-        assert.equal(r.json?.ok, true);
-      });
-    }
-    return undefined;
-  });
-
-  // ----- 7. Web Push: happy 201 in inbox + 410 auto-prune + 401/429/500/timeout/partial ------------
+  // ----- 6. Web Push: happy 201 in inbox + 410 auto-prune + 401/429/500/timeout/partial ------------
   await check('Web Push mock: happy 201 in /__sandbox/inbox/push, 410 auto-prune, + error matrix', async () => {
     const sk = needControl();
     if (sk) return sk;
@@ -513,7 +494,7 @@ export async function runThirdPartiesSuite(shared) {
     return undefined;
   });
 
-  // ----- 8. Desktop Updater: happy 200/204 + 403/404/429/500/timeout -------------------------------
+  // ----- 7. Desktop Updater: happy 200/204 + 403/404/429/500/timeout -------------------------------
   await check('Desktop Updater mock: happy 200/204 + 403/404/429/500/timeout degradation', async () => {
     const sk = needControl();
     if (sk) return sk;
@@ -553,7 +534,7 @@ export async function runThirdPartiesSuite(shared) {
     return undefined;
   });
 
-  // ----- 9. Workers AI: ok_mock + 3040/429 fallback + 500/timeout/malformed_json -------------------
+  // ----- 8. Workers AI: ok_mock + 3040/429 fallback + 500/timeout/malformed_json -------------------
   await check('Workers AI mock matrix: ai:ok_mock, ai:3040, ai:429, ai:500, ai:timeout, ai:malformed_json', async () => {
     const sk = needControl();
     if (sk) return sk;

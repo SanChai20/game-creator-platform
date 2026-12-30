@@ -10,6 +10,7 @@ import { getSettings } from './settings';
 import { moneyAlertMail } from './mail';
 import { aiBudget, aiDecide, aiOwnerCap, type Question } from './ai';
 import { copyJudgeHold } from './ai-tasks';
+import type {} from './sandbox/stage';
 export { aiBudget, aiOwnerCap };
 import { dayOf, now, parseJson, sha256 } from './util';
 // @ts-ignore plain JS modules
@@ -291,13 +292,20 @@ export const matchedText = (m: { why: string[] }) => m.why.join('; ') || 'parts 
 /** The named things two games share, for the creator to rename. */
 const namesText = (m: any) => m.kin?.name_examples?.length ? ` Names found in both: ${m.kin.name_examples.join(', ')}${m.kin.shared_names > m.kin.name_examples.length ? ` and ${m.kin.shared_names - m.kin.name_examples.length} more` : ''}.` : '';
 
-const dupAiConfigured = (env: Env, s: { dup_ai: boolean }) => !!s.dup_ai && env.DEPLOY_DRIVER !== 'local';
+const dupAiConfigured = (env: Env, s: { dup_ai: boolean; dup_ai_daily?: number }) =>
+  !!s.dup_ai &&
+  env.DEPLOY_DRIVER !== 'local' &&
+  (!(typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') || Number(s.dup_ai_daily) > 0);
 /** An admin's originality review approved this version next to this other creator's game (not another one found later). */
 /** A copy of a game that came after this one was released: not refused as the copy, an admin compares the two. */
 const copiedFrom = (m: { verdict: string; mine_first?: boolean } | undefined) => !!m && m.verdict === 'copy' && !!m.mine_first;
 const origApprovedFor = (v: Pick<Version, 'orig_review' | 'orig_review_target'>, other: string) => v.orig_review === 'approved' && (!v.orig_review_target || v.orig_review_target === other);
 /** Whether the content review is meant to run with AI here (it is on and a model is bound), whatever today's budget says. */
-const contentAiConfigured = (env: Env, s: { content_check: boolean }) => !!s.content_check && !!env.AI && env.DEPLOY_DRIVER !== 'local';
+const contentAiConfigured = (env: Env, s: { content_check: boolean; content_ai_daily?: number }) =>
+  !!s.content_check &&
+  !!env.AI &&
+  env.DEPLOY_DRIVER !== 'local' &&
+  (!(typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') || Number(s.content_ai_daily) > 0);
 /** How long an AI answer about one pair of games is reused. */
 const JUDGE_CACHE_MS = 30 * 86400000;
 /**

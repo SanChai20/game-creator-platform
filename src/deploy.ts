@@ -18,6 +18,7 @@ import {
 } from './hosting';
 import { gameFetch } from './dispatch';
 import { forgetGame, serveSharedGame } from './game-host';
+import type {} from './sandbox/stage';
 
 const NO_CTX = { waitUntil() {}, passThroughOnException() {}, props: {} } as unknown as ExecutionContext;
 
@@ -31,6 +32,9 @@ export const playKey = (env: Env, pid: string, e: string) => hmacHex(env.SESSION
 export const storeKey = (env: Env, pid: string, e: string) => hmacHex(env.SESSION_SECRET, `store:${pid}:${e === 'preview' ? 'preview' : 'live'}`);
 
 async function cfFetch(env: Env, method: string, path: string, body?: BodyInit, headers: Record<string, string> = {}): Promise<any> {
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    throw new AppError(503, 'Cloudflare deploy API is disabled in sandbox.', 'sandbox_live_guard');
+  }
   if (!env.CF_API_TOKEN || !env.CF_ACCOUNT_ID) throw new AppError(503, 'Game deployment is not configured (CF_API_TOKEN / CF_ACCOUNT_ID secrets are missing).', 'not_configured');
   const r = await fetch(`https://api.cloudflare.com/client/v4${path}`, { method, body, headers: { authorization: `Bearer ${env.CF_API_TOKEN}`, ...headers } });
   const j = await r.json<any>().catch(() => ({}));

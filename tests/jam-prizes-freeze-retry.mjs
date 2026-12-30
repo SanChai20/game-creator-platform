@@ -12,7 +12,6 @@ globalThis.fetch = async (u) => {
 };
 
 const JP = await import('../src/jam-prizes.ts');
-const { AGREEMENT_VERSION } = await import('../src/payouts.ts');
 
 const DAY = 86_400_000;
 const T0 = 1_800_000_000_000;
@@ -62,7 +61,6 @@ function makeEnv() {
     SESSION_SECRET: 'test-session-secret-0123456789abcdef',
     PUBLIC_ORIGIN: 'https://hearthcade.com',
     CREATOR_ORIGIN: 'https://creator.hearthcade.com',
-    WISE_API_BASE: 'mock',
     STRIPE_SECRET_KEY: 'sk_test_123',
   };
 }
@@ -98,15 +96,6 @@ function seedJam(db, id, host, o = {}) {
   );
 }
 const entry = (db, jam, pid, uid, at = T0 + DAY) => x(db, 'INSERT INTO jam_entries (jam_id, project_id, user_id, version, submitted_at) VALUES (?, ?, ?, 1, ?)', jam, pid, uid, at);
-function profile(db, uid, o = {}) {
-  x(
-    db,
-    `INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, agreement_version, agreement_accepted_at, eligibility, eligibility_source, identity_status, tier2_status, tax_status, sanctions_status, submitted_at, updated_at)
-     VALUES (?, 'Alex Creator', ?, 'W-8BEN', 'GBP', ?, ?, ?, 'review', ?, ?, ?, ?, ?, ?)`,
-    uid, o.country || 'GB', AGREEMENT_VERSION, T0, o.approved === false ? 'pending' : 'approved', o.approved === false ? 'pending' : 'approved',
-    o.approved === false ? 'none' : 'approved', o.approved === false ? 'pending' : 'approved', o.sanctions || 'clear', T0, T0,
-  );
-}
 const judge = (db, jam, uid, independent = 1) =>
   x(db, 'INSERT INTO jam_judges (jam_id, user_id, is_independent, added_by, added_at) VALUES (?, ?, ?, ?, ?)', jam, uid, independent, 'admin', T0 - 5 * DAY);
 const score = (db, jam, pid, uid, criteria = ['Fun', 'Originality'], s = 5) => {
@@ -121,7 +110,7 @@ async function rejects(fn, code) {
   });
 }
 
-/** An unfrozen official jury jam with a £250 first-place cash prize; g_new scores higher than g_old. */
+/** An unfrozen official jury jam with a $250 first-place cash prize; g_new scores higher than g_old. */
 async function unfrozenCashJam(env) {
   const db = env.DB;
   setSetting(db, 'jam_cash_prizes_enabled', true);
@@ -138,10 +127,8 @@ async function unfrozenCashJam(env) {
     score(db, 'j_cash', 'g_new', j, undefined, 5);
     score(db, 'j_cash', 'g_old', j, undefined, 2);
   }
-  await JP.createJamPrize(env, 'j_cash', { slot_key: 'cash_1', rank_from: 1, rank_to: 1, kind: 'cash_gbp', label_i18n: { en: 'Cash' }, amount_pence: 25000 }, T0 - 5 * DAY);
+  await JP.createJamPrize(env, 'j_cash', { slot_key: 'cash_1', rank_from: 1, rank_to: 1, kind: 'cash', label_i18n: { en: 'Cash' }, amount_cents: 25000 }, T0 - 5 * DAY);
   const prize = q1(db, "SELECT id FROM jam_prizes WHERE jam_id = 'j_cash'").id;
-  profile(db, 'w_old');
-  profile(db, 'w_new');
   return prize;
 }
 
@@ -149,8 +136,8 @@ async function unfrozenCashJam(env) {
 function leftover(db, prize, id, st) {
   x(
     db,
-    `INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_pence, hold_free_pence, config_json, status, claim_due_at, created_at, updated_at)
-     VALUES (?, 'j_cash', ?, 'g_old', 'w_old', 'creator', 1, 'cash_gbp', 25000, 0, '{}', ?, ?, ?, ?)`,
+    `INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_cents, config_json, status, claim_due_at, created_at, updated_at)
+     VALUES (?, 'j_cash', ?, 'g_old', 'w_old', 'creator', 1, 'cash', 25000, '{}', ?, ?, ?, ?)`,
     id, prize, st, T0 + DAY + 60 * DAY, T0 + DAY, T0 + DAY,
   );
 }
@@ -164,7 +151,7 @@ test('#678b: an award of unfrozen results cannot be claimed or switched to a pac
   await rejects(() => JP.switchAwardToFallback(env, 'w_old', 'jaw_left', OK_OPTS), 'results_not_frozen');
   x(db, "UPDATE jam_awards SET status = 'checking' WHERE id = 'jaw_left'");
   await rejects(() => JP.claimCashAward(env, 'w_old', 'jaw_left', OK_OPTS), 'results_not_frozen');
-  assert.equal(q(db, "SELECT 1 FROM creator_ledger WHERE user_id = 'w_old'").length, 0);
+  assert.equal(q(db, "SELECT 1 FROM jam_prize_payments").length, 0);
 });
 
 test('#678b: the freeze retry clears checking and held leftovers, so the rescored prize is awarded once', async () => {
@@ -172,12 +159,12 @@ test('#678b: the freeze retry clears checking and held leftovers, so the rescore
   const prize = await unfrozenCashJam(env);
   leftover(db, prize, 'jaw_checking', 'checking');
   await JP.freezeJamResults(env, 'j_cash', { actorId: 'admin', now: T0 + 2 * DAY });
-  const awards = q(db, "SELECT project_id, status FROM jam_awards WHERE jam_id = 'j_cash' AND kind = 'cash_gbp'");
+  const awards = q(db, "SELECT project_id, status FROM jam_awards WHERE jam_id = 'j_cash' AND kind = 'cash'");
   assert.deepEqual(awards, [{ project_id: 'g_new', status: 'awaiting_claim' }], 'only the rescored winner holds the prize');
   const fresh = q1(db, "SELECT id FROM jam_awards WHERE project_id = 'g_new'").id;
   const r = await JP.claimCashAward(env, 'w_new', fresh, OK_OPTS);
   assert.equal(r.status, 'checking', 'claimed, waiting for an admin to pay it');
-  assert.equal(q(db, "SELECT 1 FROM creator_ledger WHERE user_id = 'w_old'").length, 0, 'the leftover was never paid');
+  assert.equal(q(db, "SELECT 1 FROM jam_prize_payments").length, 0, 'the leftover was never paid');
 
   const env2 = makeEnv(), db2 = env2.DB;
   const prize2 = await unfrozenCashJam(env2);

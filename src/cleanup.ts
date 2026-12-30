@@ -211,8 +211,7 @@ export async function forgetGame(env: Env, gameId: string): Promise<void> {
     db.prepare('DELETE FROM storage_requests WHERE project_id = ?').bind(gameId),
     db.prepare('DELETE FROM shelf_requests WHERE project_id = ?').bind(gameId),
     db.prepare('DELETE FROM game_reports WHERE project_id = ?').bind(gameId),
-    // (refund_requests are kept: they are the record of each refund and hold back the earnings of one still open,
-    // src/payouts.ts CLEARED; review 2026-12-19 D4/E7)
+    // (refund_requests are kept: they are the record of each refund, and one still open is still owed; review 2026-12-19 D4/E7)
     db.prepare('DELETE FROM trials WHERE project_id = ?').bind(gameId),
     db.prepare('DELETE FROM trial_launches WHERE project_id = ?').bind(gameId),
     db.prepare('DELETE FROM bot_fleets WHERE project_id = ?').bind(gameId),
@@ -232,8 +231,7 @@ const VIOLATION_REMOVAL = `takedown_category IN (${CATEGORIES.map((c) => `'${c}'
 
 /** Players' data of games removed from the platform more than REMOVED_DATA_DAYS ago (security review, finding 12; the
  *  privacy policy says so). Until then an admin can still restore the game with its players' progress. Purchases and
- *  refund records stay (review 2026-12-19 D4/E7: deleting an open refund request let its held earnings be withdrawn and
- *  left the buyer unrefunded). The game's stored files go with its players' data, or after VIOLATION_FILES_DAYS for a
+ *  refund records stay (review 2026-12-19 D4/E7: deleting an open refund request left the buyer unrefunded). The game's stored files go with its players' data, or after VIOLATION_FILES_DAYS for a
  *  game removed for a violation. */
 export async function purgeRemovedGameData(env: Env, max = 20): Promise<string[]> {
   const t = now();

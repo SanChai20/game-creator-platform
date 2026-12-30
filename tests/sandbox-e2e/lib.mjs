@@ -4,6 +4,8 @@
 // and mandatory `finally` cleanup ledger with zero-residue read-back verification.
 import assert from 'node:assert/strict';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
+import dns from 'node:dns';
+import net from 'node:net';
 
 export const PROD_GUARD_EXIT_CODE = 2;
 export const SKIP = Symbol('skip');
@@ -29,7 +31,6 @@ export const FORBIDDEN_EXACT_HOSTS = Object.freeze(new Set([
   'creator.hearthcade.com',
   'admin.hearthcade.com',
   'hearthcade.app',
-  'api.wise.com',
 ]));
 
 export const FORBIDDEN_RESOURCE_IDS = Object.freeze([
@@ -47,14 +48,10 @@ export const ALL_FAULT_VENDORS = Object.freeze([
   'ads',
   'turnstile',
   'turn',
-  'sanctions',
   'push',
   'desktop',
   'ai',
   'stripe',
-  'wise',
-  'didit',
-  'taxbandits',
 ]);
 
 export const CRON_LANES = Object.freeze({
@@ -85,6 +82,74 @@ export class CleanupVerificationError extends Error {
 }
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Pins DNS resolution to IPv4-first and disables Node.js Happy Eyeballs (`autoSelectFamily`)
+ * so dual-stack hosts do not randomly alternate between IPv6 and IPv4 across TCP sockets mid-run,
+ * which would change `cf-connecting-ip` and break IP-bound checks (login cooldown & Play <-> Creator handoff).
+ */
+export function pinStableIpFamily() {
+  if (typeof dns.setDefaultResultOrder === 'function') dns.setDefaultResultOrder('ipv4first');
+  if (typeof net.setDefaultAutoSelectFamily === 'function') net.setDefaultAutoSelectFamily(false);
+}
+
+const TRANSIENT_TRANSPORT_CODES = Object.freeze(new Set([
+  'UND_ERR_SOCKET',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'ECONNRESET',
+  'EPIPE',
+  'ECONNABORTED',
+  'ETIMEDOUT',
+  'EAI_AGAIN',
+]));
+
+/**
+ * Returns true ONLY for low-level transport/proxy socket drops (e.g. idle keep-alive
+ * `UND_ERR_SOCKET: other side closed` through local HTTP proxies). Never matches
+ * HTTP status errors, caller aborts/timeouts, or ProdGuardError.
+ */
+export function isTransientTransportError(err) {
+  if (!err || err instanceof ProdGuardError) return false;
+  if (err.name === 'AbortError' || err.name === 'TimeoutError') return false;
+  let cur = err;
+  for (let depth = 0; cur && depth < 5; depth++) {
+    const code = typeof cur.code === 'string' ? cur.code : '';
+    if (code && TRANSIENT_TRANSPORT_CODES.has(code)) return true;
+    const msg = typeof cur.message === 'string' ? cur.message : '';
+    if (/other side closed|socket hang up|UND_ERR_SOCKET|ECONNRESET|EPIPE/i.test(msg)) return true;
+    cur = cur.cause;
+  }
+  return false;
+}
+
+/**
+ * Executes fetch() + res.text() with bounded retry strictly on transient socket/proxy
+ * transport drops. HTTP 4xx/5xx responses are NEVER retried.
+ */
+export async function fetchTextWithTransportRetry(url, init = {}, opts = {}) {
+  const fetchImpl = opts.fetchImpl || globalThis.fetch;
+  const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : 45_000;
+  const maxRetries = opts.noRetry ? 0 : Math.max(0, Math.min(4, Number.isFinite(opts.maxRetries) ? opts.maxRetries : 2));
+  const backoffMs = Number.isFinite(opts.backoffMs) && opts.backoffMs >= 0 ? opts.backoffMs : 250;
+  const callerSignal = opts.signal;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const signal = callerSignal ? AbortSignal.any([callerSignal, timeoutSignal]) : timeoutSignal;
+    try {
+      const res = await fetchImpl(url, { ...init, signal });
+      const text = await res.text();
+      return { res, text };
+    } catch (err) {
+      if (callerSignal?.aborted || !isTransientTransportError(err) || attempt >= maxRetries) {
+        throw err;
+      }
+      if (backoffMs > 0) await sleep(backoffMs * 2 ** attempt);
+    }
+  }
+  throw new Error(`fetchTextWithTransportRetry exhausted for ${url}`);
+}
 
 const normHost = (host) => String(host || '').trim().toLowerCase().replace(/\.+$/, '');
 const isLoopbackHost = (host) => host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
@@ -144,14 +209,6 @@ export function assertNoLiveSecretsOrIds(env = {}) {
   const stripeKey = String(env.STRIPE_SECRET_KEY || '').trim();
   if (/^(?:sk|rk)_live_/i.test(stripeKey)) {
     throw new ProdGuardError('PROD GUARD REFUSED: live STRIPE_SECRET_KEY detected.');
-  }
-  const wiseBase = String(env.WISE_API_BASE || '').trim();
-  if (wiseBase && normHost(wiseBase.replace(/^https?:\/\//i, '').split('/')[0]) === 'api.wise.com') {
-    throw new ProdGuardError('PROD GUARD REFUSED: live WISE_API_BASE (api.wise.com) detected.');
-  }
-  const tbEnv = String(env.TAXBANDITS_ENV || '').trim().toLowerCase();
-  if (tbEnv === 'live') {
-    throw new ProdGuardError('PROD GUARD REFUSED: live TAXBANDITS_ENV=live detected.');
   }
   const joined = Object.entries(env)
     .filter(([k]) => /SANDBOX|DB|KV|R2|BUCKET|ORIGIN|HOST|URL|BASE/i.test(k))
@@ -226,10 +283,11 @@ export function resolveSandboxConfig(env = process.env, opts = {}) {
     controlToken: String(env.SANDBOX_CONTROL_TOKEN || '').trim(),
     testMailToken: String(env.TEST_MAIL_TOKEN || '').trim(),
     paytestKey: String(env.PAYTEST_KEY || '').trim(),
+    cfAccessClientId: String(env.CF_ACCESS_CLIENT_ID || '').trim(),
+    cfAccessClientSecret: String(env.CF_ACCESS_CLIENT_SECRET || '').trim(),
     stripeWebhookSecret: String(env.STRIPE_WEBHOOK_SECRET || '').trim(),
-    diditWebhookSecret: String(env.DIDIT_WEBHOOK_SECRET || '').trim(),
-    taxbanditsClientId: String(env.TAXBANDITS_CLIENT_ID || '').trim(),
-    taxbanditsClientSecret: String(env.TAXBANDITS_CLIENT_SECRET || '').trim(),
+    stripeConnectWebhookSecret: String(env.STRIPE_CONNECT_WEBHOOK_SECRET || '').trim(),
+    stripeAccountsWebhookSecret: String(env.STRIPE_ACCOUNTS_WEBHOOK_SECRET || '').trim(),
     noruloSigningKey: String(env.NORULO_TOKEN_SIGNING_KEY || '').trim(),
     adminEmail: String(env.SANDBOX_ADMIN_EMAIL || env.ADMIN_EMAIL || '').trim(),
     allowLocalhost: opts.allowLocalhost === true,
@@ -332,6 +390,9 @@ function parseSetCookie(header) {
 export function createHttpClient(defaultOrigin, opts = {}) {
   const allowLocalhost = opts.allowLocalhost === true;
   const controlToken = opts.controlToken || '';
+  const paytestKey = opts.paytestKey || '';
+  const cfAccessClientId = String(opts.cfAccessClientId ?? process.env.CF_ACCESS_CLIENT_ID ?? '').trim();
+  const cfAccessClientSecret = String(opts.cfAccessClientSecret ?? process.env.CF_ACCESS_CLIENT_SECRET ?? '').trim();
   const baseOrigin = validateSandboxOrigin(defaultOrigin, 'client defaultOrigin', { allowLocalhost });
   /** @type {Map<string, Map<string, string>>} */
   const jars = new Map();
@@ -389,11 +450,18 @@ export function createHttpClient(defaultOrigin, opts = {}) {
       : cookieHeaderFor(host, extra.extraCookies);
     if (cookieStr) headers.cookie = cookieStr;
 
+    if (extra.anonymous !== true && cfAccessClientId && cfAccessClientSecret) {
+      headers['CF-Access-Client-Id'] = cfAccessClientId;
+      headers['CF-Access-Client-Secret'] = cfAccessClientSecret;
+    }
     if (extra.fault && controlToken) {
       headers['x-sandbox-fault'] = extra.fault;
       headers['x-sandbox-token'] = controlToken;
     } else if (extra.withSandboxToken && controlToken) {
       headers['x-sandbox-token'] = controlToken;
+    } else if (extra.anonymous !== true && extra.unauthenticated !== true) {
+      if (controlToken) headers['x-sandbox-control-token'] = controlToken;
+      else if (paytestKey) headers['x-paytest-key'] = paytestKey;
     }
     if (extra.headers) {
       for (const [k, v] of Object.entries(extra.headers)) {
@@ -409,17 +477,26 @@ export function createHttpClient(defaultOrigin, opts = {}) {
           ? body
           : JSON.stringify(body);
 
-    const res = await fetch(targetUrl, {
-      method,
-      redirect: extra.redirect || 'manual',
-      headers,
-      body: fetchBody,
-      signal: extra.signal || AbortSignal.timeout(extra.timeoutMs || 45_000),
-    });
+    const { res, text } = await fetchTextWithTransportRetry(
+      targetUrl,
+      {
+        method,
+        redirect: extra.redirect || 'manual',
+        headers,
+        body: fetchBody,
+      },
+      {
+        timeoutMs: extra.timeoutMs || 45_000,
+        signal: extra.signal,
+        noRetry: extra.noRetry === true,
+        maxRetries: extra.maxRetries,
+        backoffMs: extra.backoffMs,
+        fetchImpl: extra.fetchImpl,
+      },
+    );
 
     const setCookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
     const parsedCookies = extra.ignoreSetCookie ? setCookies.map(parseSetCookie).filter(Boolean) : storeSetCookies(host, setCookies);
-    const text = await res.text();
     let json = null;
     try { json = JSON.parse(text); } catch { /* non-JSON */ }
     return {
@@ -455,8 +532,12 @@ export function createHttpClient(defaultOrigin, opts = {}) {
 export function createControlClient(config, run) {
   const playOrigin = validateSandboxOrigin(config.play, 'control playOrigin', { allowLocalhost: config.allowLocalhost });
   const token = config.controlToken || '';
+  const accessHeaders = config.cfAccessClientId && config.cfAccessClientSecret
+    ? { 'CF-Access-Client-Id': config.cfAccessClientId, 'CF-Access-Client-Secret': config.cfAccessClientSecret }
+    : {};
 
   const authHeaders = (extra = {}) => ({
+    ...accessHeaders,
     ...(token ? { authorization: `Bearer ${token}`, 'x-sandbox-token': token } : {}),
     origin: playOrigin,
     ...extra,
@@ -469,13 +550,22 @@ export function createControlClient(config, run) {
       ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
       ...(extra.headers || {}),
     });
-    const res = await fetch(url, {
-      method,
-      headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(extra.timeoutMs || 60_000),
-    });
-    const text = await res.text();
+    const { res, text } = await fetchTextWithTransportRetry(
+      url,
+      {
+        method,
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      },
+      {
+        timeoutMs: extra.timeoutMs || 60_000,
+        signal: extra.signal,
+        noRetry: extra.noRetry === true,
+        maxRetries: extra.maxRetries,
+        backoffMs: extra.backoffMs,
+        fetchImpl: extra.fetchImpl,
+      },
+    );
     let json = null;
     try { json = JSON.parse(text); } catch { /* non-JSON */ }
     return { status: res.status, ok: res.ok, json, text, headers: res.headers };
@@ -485,12 +575,16 @@ export function createControlClient(config, run) {
     origin: playOrigin,
     hasToken: () => Boolean(token),
     faultHeaders(vendor, scenario) {
-      return token
-        ? { 'x-sandbox-fault': `${vendor}:${scenario}`, 'x-sandbox-token': token }
-        : {};
+      return {
+        ...accessHeaders,
+        ...(token ? { 'x-sandbox-fault': `${vendor}:${scenario}`, 'x-sandbox-token': token } : {}),
+      };
     },
     sandboxTokenHeaders() {
-      return token ? { 'x-sandbox-token': token } : {};
+      return {
+        ...accessHeaders,
+        ...(token ? { 'x-sandbox-token': token } : {}),
+      };
     },
     health: () => call('GET', '/__sandbox/health'),
     getInbox: (channel, query = {}) => {
@@ -840,7 +934,11 @@ export function createCleanupLedger(run) {
           residuals.apiSessionsStillActive.push({ email: acct.email, userId: me.json.user.id });
         }
       }
-      const probeClient = createHttpClient(config.play, { allowLocalhost: config.allowLocalhost });
+      const probeClient = createHttpClient(config.play, {
+        allowLocalhost: config.allowLocalhost,
+        controlToken: config.controlToken,
+        paytestKey: config.paytestKey,
+      });
       for (const proj of state.projects) {
         if (!proj.slug) continue;
         const g = await probeClient.get(`/api/games/${encodeURIComponent(proj.slug)}`).catch(() => null);
@@ -1024,24 +1122,42 @@ export function totpNow(secretBase32, offsetSteps = 0, nowMs = Date.now()) {
   return totpAtStep(secretBase32, step);
 }
 
+/**
+ * Estimates `(serverTimeMs - localTimeMs)` from an HTTP response `Date` header.
+ * Adds +500ms to account for HTTP `Date` 1-second truncation; returns `0` when absent/unparseable.
+ */
+export function estimateServerClockSkewMs(res, receivedAtMs = Date.now()) {
+  const dateHeader = typeof res?.headers?.get === 'function'
+    ? res.headers.get('date')
+    : res?.headers?.date || res?.headers?.Date || null;
+  if (!dateHeader) return 0;
+  const parsed = Date.parse(String(dateHeader));
+  if (!Number.isFinite(parsed)) return 0;
+  return (parsed + 500) - receivedAtMs;
+}
+
+/**
+ * Returns a 30-second TOTP step index aligned to the server clock (`nowFn() + skewMs`), waiting past
+ * an imminent step rollover (`msIntoStep >= safeWindowCutoffMs`) so `baseStep - 1` cannot expire
+ * mid-RTT against `WINDOW = 1`.
+ */
+export async function waitForSafeTotpBaseStep(skewMs = 0, opts = {}) {
+  const nowFn = typeof opts.nowFn === 'function' ? opts.nowFn : Date.now;
+  const sleepFn = typeof opts.sleepFn === 'function' ? opts.sleepFn : sleep;
+  const safeWindowCutoffMs = Number.isFinite(opts.safeWindowCutoffMs) ? opts.safeWindowCutoffMs : 23_000;
+  const marginMs = Number.isFinite(opts.marginMs) ? opts.marginMs : 1_500;
+  const estNowMs = nowFn() + skewMs;
+  const msIntoStep = ((estNowMs % 30_000) + 30_000) % 30_000;
+  if (msIntoStep >= safeWindowCutoffMs) {
+    await sleepFn((30_000 - msIntoStep) + marginMs);
+  }
+  return Math.floor((nowFn() + skewMs) / 30_000);
+}
+
 /** Stripe `Stripe-Signature` header (`t=<ts>,v1=<hex>`). */
 export function signStripeWebhook(payload, secret, timestampSec = Math.floor(Date.now() / 1000)) {
   const sig = createHmac('sha256', String(secret)).update(`${timestampSec}.${payload}`).digest('hex');
   return `t=${timestampSec},v1=${sig}`;
-}
-
-/** Didit `X-Signature` (HMAC-SHA256 hex of raw payload) & `X-Timestamp`. */
-export function signDiditWebhook(payload, secret, timestampSec = Math.floor(Date.now() / 1000)) {
-  const signature = createHmac('sha256', String(secret)).update(payload).digest('hex');
-  return { signature, timestamp: String(timestampSec) };
-}
-
-/** TaxBandits `Signature` = base64(HMAC-SHA256(ClientSecret, ClientId + "\n" + TimeStamp)). */
-export function signTaxBanditsWebhook(clientId, clientSecret, timestamp = String(Date.now())) {
-  const signature = createHmac('sha256', String(clientSecret))
-    .update(`${clientId}\n${timestamp}`)
-    .digest('base64');
-  return { signature, timestamp: String(timestamp) };
 }
 
 /** Norulo HS256 JWT assertion for `POST /oauth/norulo`. */

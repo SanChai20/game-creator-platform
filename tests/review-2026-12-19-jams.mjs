@@ -12,7 +12,7 @@ globalThis.fetch = async (u) => {
 };
 
 const JP = await import('../src/jam-prizes.ts');
-const { AGREEMENT_VERSION } = await import('../src/payouts.ts');
+const { SELLER_AGREEMENT_VERSION: AGREEMENT_VERSION } = await import('../src/sellers.ts');
 
 const DAY = 86_400_000;
 const T0 = 1_800_000_000_000;
@@ -99,12 +99,14 @@ function seedJam(db, id, host, o = {}) {
 }
 const entry = (db, jam, pid, uid, at = T0 + DAY) => x(db, 'INSERT INTO jam_entries (jam_id, project_id, user_id, version, submitted_at) VALUES (?, ?, ?, 1, ?)', jam, pid, uid, at);
 function profile(db, uid, o = {}) {
+  const country = o.country || 'GB';
+  const payable = o.payable !== undefined ? (o.payable ? 1 : 0) : (country === 'CN' ? 0 : 1);
   x(
     db,
-    `INSERT INTO payout_profiles (user_id, legal_name, country, tax_form, currency, agreement_version, agreement_accepted_at, eligibility, eligibility_source, identity_status, tier2_status, tax_status, sanctions_status, submitted_at, updated_at)
-     VALUES (?, 'Alex Creator', ?, 'W-8BEN', 'GBP', ?, ?, ?, 'review', ?, ?, ?, ?, ?, ?)`,
-    uid, o.country || 'GB', AGREEMENT_VERSION, T0, o.approved === false ? 'pending' : 'approved', o.approved === false ? 'pending' : 'approved',
-    o.approved === false ? 'none' : 'approved', o.approved === false ? 'pending' : 'approved', o.sanctions || 'clear', T0, T0,
+    `INSERT INTO prize_payees (user_id, payable, country, legal_name, tax_form, tax_form_ref, tax_form_signed_at, checked_by, checked_at)
+     VALUES (?, ?, ?, 'Alex Creator', ?, ?, ?, 'admin', ?)
+     ON CONFLICT(user_id) DO UPDATE SET payable = excluded.payable, country = excluded.country, checked_at = excluded.checked_at`,
+    uid, payable, country, payable ? 'W-8BEN' : null, payable ? 'ref_1' : null, payable ? T0 : null, T0,
   );
 }
 const judge = (db, jam, uid, independent = 1) =>
@@ -129,9 +131,9 @@ async function cashJam(env, { jam = 'j_cash', winner = 'w1', project = 'g_w1' } 
   judge(db, jam, 'judge_b', 0);
   score(db, jam, project, 'judge_a');
   score(db, jam, project, 'judge_b');
-  await JP.createJamPrize(env, jam, { slot_key: 'cash_1', rank_from: 1, rank_to: 1, kind: 'cash_gbp', label_i18n: { en: 'Cash' }, amount_pence: 25000 }, T0 - 5 * DAY);
+  await JP.createJamPrize(env, jam, { slot_key: 'cash_1', rank_from: 1, rank_to: 1, kind: 'cash', label_i18n: { en: 'Cash' }, amount_cents: 25000 }, T0 - 5 * DAY);
   await JP.freezeJamResults(env, jam, { actorId: 'admin', now: T0 + 2 * DAY });
-  return q1(db, "SELECT id FROM jam_awards WHERE jam_id = ? AND kind = 'cash_gbp'", jam).id;
+  return q1(db, "SELECT id FROM jam_awards WHERE jam_id = ? AND kind = 'cash'", jam).id;
 }
 
 const AT = T0 + 3 * DAY;
@@ -163,12 +165,11 @@ test('C1: the cash-to-package switch passes the same checks as a cash claim', as
     await rejects(() => JP.switchAwardToFallback(env, 'w1', id, OK_OPTS), 'project_takedown');
     assert.equal(status(db, id), 'revoked');
   });
-  await t.test('risk ban, suspension, L3 risk, sanctions review: refused, award kept', async () => {
+  await t.test('risk ban, suspension, L3 risk: refused, award kept', async () => {
     for (const [setup, code] of [
       [(db) => x(db, "INSERT INTO risk_bans (kind, value, creator_id, reason, at) VALUES ('identity', 'h', 'w1', 'fraud', ?)", T0), 'account_restricted'],
       [(db) => x(db, "UPDATE users SET status = 'suspended' WHERE id = 'w1'"), 'account_suspended'],
       [(db) => x(db, "INSERT INTO risk_cases (creator_id, level, level_since, updated_at) VALUES ('w1', 3, ?, ?)", T0, T0), 'risk_review'],
-      [(db) => x(db, "UPDATE payout_profiles SET sanctions_status = 'review' WHERE user_id = 'w1'"), 'sanctions_review'],
     ]) {
       const env = makeEnv(), db = env.DB;
       const id = await cashJam(env);
@@ -178,15 +179,6 @@ test('C1: the cash-to-package switch passes the same checks as a cash claim', as
       assert.equal(status(db, id), 'awaiting_claim');
       assert.equal(lic(db, 'w1').creator, 0);
     }
-  });
-  await t.test('country comes from the payout details only; none on file is refused', async () => {
-    const env = makeEnv(), db = env.DB;
-    const id = await cashJam(env);
-    await rejects(() => JP.switchAwardToFallback(env, 'w1', id, { ...OK_OPTS, country: 'KP' }), 'payout_profile_required');
-    profile(db, 'w1', { country: 'GB' });
-    await rejects(() => JP.switchAwardToFallback(env, 'w1', id, { ...OK_OPTS, country: 'KP' }), 'payout_country_open');
-    assert.equal(status(db, id), 'awaiting_claim');
-    assert.equal(lic(db, 'w1').creator, 0);
   });
   await t.test('claim window, cash switch, MFA, rules and 18+ are required', async () => {
     const env = makeEnv(), db = env.DB;
@@ -298,8 +290,8 @@ test('C3: the awards tick cannot be stalled by one bad award or by 50 waiting on
     seedUser(db, 'p1');
     seedProject(db, 'g_w1', 'w1');
     seedJam(db, 'j_p', 'admin', { results_status: 'frozen' });
-    x(db, "INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_pence, config_json, created_at) VALUES ('pz_bad', 'j_p', 'bad', 'overall', 'player', 1, 1, 'spotlight', '{}', 0, '{}', ?)", T0);
-    x(db, "INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_pence, config_json, created_at) VALUES ('pz_ok', 'j_p', 'ok', 'overall', 'creator', 1, 1, 'badge', '{}', 0, '{}', ?)", T0);
+    x(db, "INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_cents, config_json, created_at) VALUES ('pz_bad', 'j_p', 'bad', 'overall', 'player', 1, 1, 'spotlight', '{}', 0, '{}', ?)", T0);
+    x(db, "INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_cents, config_json, created_at) VALUES ('pz_ok', 'j_p', 'ok', 'overall', 'creator', 1, 1, 'badge', '{}', 0, '{}', ?)", T0);
     x(db, "INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, status, created_at, updated_at) VALUES ('aw_bad', 'j_p', 'pz_bad', NULL, 'p1', 'player', 1, 'spotlight', 'pending', ?, ?)", T0, T0);
     x(db, "INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, status, created_at, updated_at) VALUES ('aw_ok', 'j_p', 'pz_ok', 'g_w1', 'w1', 'creator', 1, 'badge', 'pending', ?, ?)", T0, T0 + 1);
     const err = console.error;
@@ -319,11 +311,11 @@ test('C3: the awards tick cannot be stalled by one bad award or by 50 waiting on
     seedUser(db, 'admin', { role: 'admin' });
     seedUser(db, 'w1');
     seedJam(db, 'j_p', 'admin', { results_status: 'frozen' });
-    x(db, "INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_pence, config_json, created_at) VALUES ('pz_cash', 'j_p', 'c', 'overall', 'creator', 1, 60, 'cash_gbp', '{}', 20000, '{}', ?)", T0);
-    x(db, "INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_pence, config_json, created_at) VALUES ('pz_b', 'j_p', 'b', 'overall', 'creator', 1, 1, 'badge', '{}', 0, '{}', ?)", T0);
+    x(db, "INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_cents, config_json, created_at) VALUES ('pz_cash', 'j_p', 'c', 'overall', 'creator', 1, 60, 'cash', '{}', 20000, '{}', ?)", T0);
+    x(db, "INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_cents, config_json, created_at) VALUES ('pz_b', 'j_p', 'b', 'overall', 'creator', 1, 1, 'badge', '{}', 0, '{}', ?)", T0);
     for (let i = 0; i < 60; i++) {
       seedProject(db, `g${i}`, 'w1');
-      x(db, "INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_pence, status, claim_due_at, created_at, updated_at) VALUES (?, 'j_p', 'pz_cash', ?, 'w1', 'creator', ?, 'cash_gbp', 20000, ?, ?, ?, ?)",
+      x(db, "INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_cents, status, claim_due_at, created_at, updated_at) VALUES (?, 'j_p', 'pz_cash', ?, 'w1', 'creator', ?, 'cash', 20000, ?, ?, ?, ?)",
         `aw${i}`, `g${i}`, i + 1, i < 5 ? 'held' : 'awaiting_claim', T0 + 90 * DAY, T0, T0 + i);
     }
     seedProject(db, 'g_b', 'w1');
@@ -563,7 +555,7 @@ test('C9: a cash winner needs complete scores from two judges, one of them indep
     judge(db, 'j1', 'staff', 0);
     judge(db, 'j1', 'staff2', 0);
     for (const [uid, crits] of scorers) score(db, 'j1', 'g1', uid, crits);
-    await JP.createJamPrize(env, 'j1', { slot_key: 'cash', rank_from: 1, rank_to: 1, kind: 'cash_gbp', label_i18n: { en: 'Cash' }, amount_pence: 50000 }, T0 - 5 * DAY);
+    await JP.createJamPrize(env, 'j1', { slot_key: 'cash', rank_from: 1, rank_to: 1, kind: 'cash', label_i18n: { en: 'Cash' }, amount_cents: 50000 }, T0 - 5 * DAY);
     return { env, db };
   };
   const refused = async (scorers) => {
@@ -582,7 +574,7 @@ test('C9: a cash winner needs complete scores from two judges, one of them indep
   const { env, db } = await setup([['ind', ['Fun', 'Originality']], ['staff', ['Fun', 'Originality']]]);
   const r = await JP.freezeJamResults(env, 'j1', { actorId: 'admin', now: T0 + DAY });
   assert.equal(r.awards_created, 1);
-  assert.equal(q1(db, "SELECT kind FROM jam_awards").kind, 'cash_gbp');
+  assert.equal(q1(db, "SELECT kind FROM jam_awards").kind, 'cash');
 });
 
 test('C9: the admin route records who entered a score and accepts only the event criteria', () => {

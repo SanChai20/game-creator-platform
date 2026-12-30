@@ -1,13 +1,16 @@
-// Sandbox Control Plane (`/__sandbox/*`) + Migrated Paytest Harness (`/t/*`).
+// Sandbox Control Plane (`/__sandbox/*`) + Migrated Paytest Harness (`/t/*`) for Stripe Connect + USD.
 // Mounted ONLY inside `if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')` in `src/index.ts`.
 // Zero top-level side effects so esbuild dead-code-eliminates this entire module and paytest/harness from production.
-import type { Env } from '../env';
+import { AppError, type Env } from '../env';
 import { keyMode } from '../stripe-sandbox';
-import { wiseMode } from '../wise';
-import { identityReady } from '../identity';
-import { taxbanditsMode } from '../taxbandits';
 import { CRON_AI, CRON_ANALYTICS, CRON_DAILY, CRON_MINUTE, CRON_MONEY } from '../rankings';
 import { hasSandboxControlAuth, sandboxConfigProblems, sandboxMockSentinel } from './guards';
+import {
+  getSandboxRealAiUsedToday,
+  readSandboxRealAiConfig,
+  SANDBOX_REAL_AI_MAX_DAILY_LIMIT,
+  setSandboxRealAiSettings,
+} from './ai';
 import {
   clearSandboxFaults,
   clearSandboxInbox,
@@ -18,6 +21,11 @@ import {
   type SandboxChannel,
 } from './faults';
 import { sandboxNoruloBenchJs } from './mocks';
+import {
+  fetchSandboxNoruloSdkProxy,
+  readSandboxRealNoruloConfig,
+  setSandboxRealNoruloSettings,
+} from './norulo';
 import { handlePaytestRequest, type PlatformHooks } from '../../paytest/harness';
 import { unb64 } from '../util';
 // @ts-ignore plain JS module
@@ -62,8 +70,11 @@ function likePrefix(raw: string): string {
   return raw.replace(/[\\%_]/g, '\\$&') + '%';
 }
 
+// Lazily provisioned human Cloudflare Access SSO admin rows (`u_sbx_access_%`) are intentionally excluded from
+// default synthetic residue counting and `sandbox:reset` so manual owner browsing never breaks automated zero-residue
+// verification (they can still be removed explicitly via `user_ids` or `emails`).
 const DEFAULT_SYNTHETIC_EMAIL_WHERE =
-  "(email LIKE 'e2e-%@example.com' OR email LIKE 'sbx-%@example.com' OR email LIKE 'sbx\\_%' ESCAPE '\\' OR email LIKE 'smoke-%@example.com' OR email LIKE 'pt-%@example.com' OR email LIKE 'pt-%@%.creators.example.net' OR email LIKE '%@sandbox-e2e.invalid' OR email LIKE '%@sandbox.invalid' OR (status = 'deleted' AND email LIKE 'deleted-%@deleted.invalid'))";
+  "(id NOT LIKE 'u\\_sbx\\_access\\_%' ESCAPE '\\' AND (email LIKE 'e2e-%@example.com' OR email LIKE 'sbx-%@example.com' OR email LIKE 'sbx\\_%' ESCAPE '\\' OR email LIKE 'smoke-%@example.com' OR email LIKE 'pt-%@example.com' OR email LIKE 'pt-%@%.creators.example.net' OR email LIKE '%@sandbox-e2e.invalid' OR email LIKE '%@sandbox.invalid' OR (status = 'deleted' AND email LIKE 'deleted-%@deleted.invalid')))";
 
 async function countSandboxState(env: Env, prefix: string | null) {
   let users = 0;
@@ -153,6 +164,7 @@ async function purgeSandboxState(
     await safeDel('DELETE FROM versions WHERE project_id = ?', pid);
     await safeDel('DELETE FROM plays WHERE project_id = ?', pid);
     await safeDel('DELETE FROM purchases WHERE project_id = ?', pid);
+    await safeDel('DELETE FROM skill_purchases WHERE project_id = ?', pid);
     await safeDel('DELETE FROM orders WHERE project_id = ?', pid);
     await safeDel('DELETE FROM project_members WHERE project_id = ?', pid);
     await safeDel('DELETE FROM project_branches WHERE project_id = ?', pid);
@@ -177,14 +189,12 @@ async function purgeSandboxState(
     await safeDel('DELETE FROM push_prefs WHERE user_id = ?', uid);
     await safeDel('DELETE FROM ad_attribution WHERE user_id = ?', uid);
     await safeDel('DELETE FROM ad_events WHERE user_id = ?', uid);
-    await safeDel('DELETE FROM creator_ledger WHERE user_id = ?', uid);
-    await safeDel('DELETE FROM payout_profiles WHERE user_id = ?', uid);
-    await safeDel('DELETE FROM payouts WHERE user_id = ?', uid);
-    await safeDel('DELETE FROM identity_checks WHERE user_id = ?', uid);
-    await safeDel('DELETE FROM sanctions_hits WHERE user_id = ?', uid);
+    await safeDel('DELETE FROM license_declarations WHERE user_id = ?', uid);
+    await safeDel('DELETE FROM prize_payees WHERE user_id = ?', uid);
     await safeDel('DELETE FROM support_requests WHERE user_id = ?', uid);
     await safeDel('DELETE FROM refund_requests WHERE user_id = ?', uid);
     await safeDel('DELETE FROM purchases WHERE user_id = ? OR owner_id = ?', uid, uid);
+    await safeDel('DELETE FROM skill_purchases WHERE user_id = ? OR owner_id = ?', uid, uid);
     await safeDel('DELETE FROM orders WHERE user_id = ?', uid);
     await safeDel('DELETE FROM plays WHERE user_id = ?', uid);
     await safeDel('DELETE FROM account_signins WHERE user_id = ?', uid);
@@ -206,11 +216,15 @@ async function purgeSandboxState(
   }
   if (prefix) {
     const lp = likePrefix(prefix);
+    const lc = '%' + lp;
     await safeDel("DELETE FROM signup_links WHERE email LIKE ?1 ESCAPE '\\'", lp);
     await safeDel("DELETE FROM email_codes WHERE email LIKE ?1 ESCAPE '\\'", lp);
     await safeDel("DELETE FROM email_outbox WHERE recipient LIKE ?1 ESCAPE '\\'", lp);
     await safeDel("DELETE FROM copyright_log WHERE notice_id IN (SELECT id FROM copyright_notices WHERE email LIKE ?1 ESCAPE '\\' OR work LIKE ?1 ESCAPE '\\' OR name LIKE ?1 ESCAPE '\\')", lp);
     await safeDel("DELETE FROM copyright_notices WHERE email LIKE ?1 ESCAPE '\\' OR work LIKE ?1 ESCAPE '\\' OR name LIKE ?1 ESCAPE '\\'", lp);
+    await safeDel("DELETE FROM stripe_events WHERE id LIKE ?1 ESCAPE '\\'", lc);
+  } else {
+    await safeDel("DELETE FROM stripe_events WHERE id LIKE 'evt\\_sbx\\_%' ESCAPE '\\' OR id LIKE 'evt\\_paytest\\_%' ESCAPE '\\'");
   }
 
   const clearedFaults = opts.clear_faults === false ? 0 : await clearSandboxFaults(env);
@@ -228,7 +242,7 @@ async function purgeSandboxState(
 
 /**
  * Handles Sandbox-only routes:
- *  - `/__sandbox/*` (frozen control plane contract §5.1)
+ *  - `/__sandbox/*` (frozen control plane contract for Stripe Connect + USD)
  *  - `/t` and `/t/*` (migrated paytest harness gated by PAYTEST_KEY)
  * Returns `null` if the request path is not a Sandbox-only control/test route.
  */
@@ -251,7 +265,7 @@ export async function handleSandboxRoute(
   if (!pathname.startsWith('/__sandbox/')) return null;
   const sub = pathname.slice('/__sandbox/'.length);
 
-  // Public on Sandbox ONLY: deterministic mock Norulo embed SDK
+  // Admin-gated on Sandbox ONLY: deterministic mock Norulo embed SDK & opt-in real Norulo Sandbox SDK proxy
   if (sub === 'norulo-bench.js' && (req.method === 'GET' || req.method === 'HEAD')) {
     return new Response(req.method === 'HEAD' ? null : sandboxNoruloBenchJs(), {
       status: 200,
@@ -262,13 +276,17 @@ export async function handleSandboxRoute(
       },
     });
   }
+  if (sub === 'norulo-sdk-proxy.js' && (req.method === 'GET' || req.method === 'HEAD')) {
+    const proxied = await fetchSandboxNoruloSdkProxy(env);
+    return req.method === 'HEAD' ? new Response(null, { status: proxied.status, headers: proxied.headers }) : proxied;
+  }
 
   // Every other /__sandbox/* endpoint strictly requires SANDBOX_CONTROL_TOKEN
   if (!hasSandboxControlAuth(req, env)) {
     return json({ error: 'Sandbox control token required.', code: 'sandbox_unauthorized' }, 401);
   }
 
-  // GET /__sandbox/health
+  // GET /__sandbox/health (frozen Stripe Connect + USD contract)
   if (sub === 'health' && req.method === 'GET') {
     let assistantOk = false;
     if (env.ASSISTANT) {
@@ -276,20 +294,119 @@ export async function handleSandboxRoute(
       const probe = await env.ASSISTANT.fetch(new Request('https://assistant.internal/sessions')).catch(() => null);
       assistantOk = !!probe && probe.status < 500;
     }
+    const [realAiCfg, realAiUsed, realNoruloCfg] = await Promise.all([
+      readSandboxRealAiConfig(env),
+      getSandboxRealAiUsedToday(env),
+      readSandboxRealNoruloConfig(env),
+    ]);
     return json({
       stage: 'sandbox',
       sentinel: sandboxMockSentinel(),
+      currency: 'usd',
+      payment_model: 'stripe_connect_direct',
       workers: { platform: true, assistant: assistantOk },
       tiers: {
         stripe: keyMode(env) || 'unconfigured',
-        wise: wiseMode(env) || 'unconfigured',
-        didit: identityReady(env) ? 'sandbox' : 'unconfigured',
-        taxbandits: taxbanditsMode(env) || 'unconfigured',
+        stripe_webhooks: {
+          platform: !!env.STRIPE_WEBHOOK_SECRET,
+          connect: !!env.STRIPE_CONNECT_WEBHOOK_SECRET,
+          accounts: !!env.STRIPE_ACCOUNTS_WEBHOOK_SECRET,
+        },
       },
       send_email_bound: !!env.EMAIL,
+      ai_bound: !!env.AI,
+      ai_gateway_id: String(env.AI_GATEWAY_ID || '').trim() || null,
+      sandbox_real_ai_enabled: realAiCfg.enabled,
+      sandbox_real_ai_daily_limit: realAiCfg.dailyLimit,
+      sandbox_real_ai_used_today: realAiUsed,
+      sandbox_real_norulo_enabled: realNoruloCfg.enabled,
+      sandbox_norulo_bench_key_set: Boolean(realNoruloCfg.benchKey),
+      sandbox_norulo_api_base: realNoruloCfg.apiBase,
+      browser_bound: !!env.BROWSER,
       cf_api_token_set: !!env.CF_API_TOKEN,
       problems: sandboxConfigProblems(env),
     });
+  }
+
+  // GET / POST / PUT /__sandbox/real-norulo — clean control-plane toggle for opt-in real Norulo Sandbox bridge
+  if (sub === 'real-norulo') {
+    if (req.method === 'GET') {
+      const cfg = await readSandboxRealNoruloConfig(env);
+      return json({
+        sandbox_real_norulo_enabled: cfg.enabled,
+        sandbox_norulo_bench_key: cfg.benchKey,
+        sandbox_norulo_api_base: cfg.apiBase,
+        norulo_api_key_set: Boolean(env.NORULO_API_KEY),
+        norulo_signing_key_set: Boolean(env.NORULO_TOKEN_SIGNING_KEY),
+      });
+    }
+    if (req.method === 'POST' || req.method === 'PUT') {
+      const b = await req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+      const enabled = b.enabled !== undefined ? b.enabled : b.sandbox_real_norulo_enabled;
+      const benchKey = b.bench_key !== undefined ? b.bench_key : b.sandbox_norulo_bench_key;
+      const apiBase = b.api_base !== undefined ? b.api_base : b.sandbox_norulo_api_base;
+      if (enabled === undefined && benchKey === undefined && apiBase === undefined) {
+        return json({ error: 'Provide enabled (true/false), bench_key, and/or api_base.' }, 400);
+      }
+      try {
+        const cfg = await setSandboxRealNoruloSettings(env, { enabled, bench_key: benchKey, api_base: apiBase });
+        return json({
+          ok: true,
+          sandbox_real_norulo_enabled: cfg.enabled,
+          sandbox_norulo_bench_key: cfg.benchKey,
+          sandbox_norulo_api_base: cfg.apiBase,
+          norulo_api_key_set: Boolean(env.NORULO_API_KEY),
+          norulo_signing_key_set: Boolean(env.NORULO_TOKEN_SIGNING_KEY),
+        });
+      } catch (e) {
+        const status = e instanceof AppError ? e.status : 400;
+        return json({ error: String((e as Error)?.message || e), code: e instanceof AppError ? e.code : 'bad_request' }, status);
+      }
+    }
+    return json({ error: 'Method not allowed.' }, 405);
+  }
+
+  // GET / POST / PUT /__sandbox/real-ai — clean control-plane toggle for opt-in real Workers AI in Sandbox
+  if (sub === 'real-ai') {
+    if (req.method === 'GET') {
+      const [cfg, used] = await Promise.all([
+        readSandboxRealAiConfig(env),
+        getSandboxRealAiUsedToday(env),
+      ]);
+      return json({
+        ai_bound: !!env.AI,
+        ai_gateway_id: String(env.AI_GATEWAY_ID || '').trim() || null,
+        sandbox_real_ai_enabled: cfg.enabled,
+        sandbox_real_ai_daily_limit: cfg.dailyLimit,
+        sandbox_real_ai_used_today: used,
+        max_daily_limit: SANDBOX_REAL_AI_MAX_DAILY_LIMIT,
+      });
+    }
+    if (req.method === 'POST' || req.method === 'PUT') {
+      const b = await req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+      const enabled = b.enabled !== undefined ? b.enabled : b.sandbox_real_ai_enabled;
+      const dailyLimit = b.daily_limit !== undefined ? b.daily_limit : b.sandbox_real_ai_daily_limit;
+      if (enabled === undefined && dailyLimit === undefined) {
+        return json({ error: 'Provide enabled (true/false) and/or daily_limit (0-200).' }, 400);
+      }
+      try {
+        const cfg = await setSandboxRealAiSettings(env, { enabled, daily_limit: dailyLimit });
+        const used = await getSandboxRealAiUsedToday(env);
+        return json({
+          ok: true,
+          ai_bound: !!env.AI,
+          ai_gateway_id: String(env.AI_GATEWAY_ID || '').trim() || null,
+          sandbox_real_ai_enabled: cfg.enabled,
+          sandbox_real_ai_daily_limit: cfg.dailyLimit,
+          sandbox_real_ai_used_today: used,
+          max_daily_limit: SANDBOX_REAL_AI_MAX_DAILY_LIMIT,
+        });
+      } catch (e) {
+        const status = e instanceof AppError ? e.status : 400;
+        return json({ error: String((e as Error)?.message || e), code: e instanceof AppError ? e.code : 'bad_request' }, status);
+      }
+    }
+    return json({ error: 'Method not allowed.' }, 405);
   }
 
   // GET / DELETE /__sandbox/inbox/:channel
@@ -375,7 +492,7 @@ export async function handleSandboxRoute(
     return json({ error: 'Method not allowed.' }, 405);
   }
 
-  // POST /__sandbox/compute-bench — live Sandbox Service Binding (`env.COMPUTE`) benchmark & op runner
+  // POST /__sandbox/compute-bench — live Sandbox Service Binding (`env.COMPUTE`) M1-A benchmark & op runner
   if (sub === 'compute-bench') {
     if (req.method !== 'POST') return json({ error: 'Method not allowed.' }, 405);
     if (!env.COMPUTE) {
@@ -558,6 +675,7 @@ export async function handleSandboxRoute(
         return json({ error: `Unknown compute-bench op "${op}".`, code: 'bad_request' }, 400);
       }
 
+      // Suite mode (used by scripts/bench-m1.mjs --live-sandbox)
       const suiteIters = Math.max(1, Math.min(30, Number(b.iters) || 10));
       const m1a: Record<string, unknown> = {};
       if (typeof b.m1aSampleB64 === 'string' && b.m1aSampleB64) {

@@ -48,7 +48,7 @@ import { mfaRequiredError, requireConfirmed, requireMfa, requireMfaIfStrong, ste
 import { authFeature } from '../../auth-feature';
 import { pageLang } from '../../consent-text';
 import { deleteAccount, deleteBlocker } from '../../account';
-import { devMailOn, devOutbox, payoutActionMail, testMailbox } from '../../mail';
+import { devMailOn, devOutbox, testMailbox } from '../../mail';
 import {
   TWO_FACTOR_CODES_PER_15_MIN,
   TWO_FACTOR_CODES_PER_DAY,
@@ -87,6 +87,7 @@ import {
   signInSession,
 } from '../../services/users';
 import { createRouter } from './shared';
+import type {} from '../../sandbox/stage';
 
 export { TWO_FACTOR_CODES_PER_15_MIN, TWO_FACTOR_CODES_PER_DAY, requireConfirmed, stepUpByFactor };
 
@@ -515,13 +516,23 @@ api.post('/auth/handoff', async (c) => {
   return c.json({ code: await issueHandoff(c.env, u.id, loginId, to, await ipHash(c.env, c.req.raw)) });
 });
 
+/** True when the browser has an explicit app session on this host (not merely Sandbox CF Access SSO fallback). */
+async function hasExplicitUser(c: Ctx): Promise<boolean> {
+  const u = c.get('user');
+  if (!u) return false;
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    if (await (await import('../../sandbox/access')).isSandboxAccessSso(c.env, c.req.raw, u, c.get('site'))) return false;
+  }
+  return true;
+}
+
 // Which account a code that arrived with the page is for, so the page can ask before signing in (review 2026-12-20 F10).
 // A browser already signed in keeps its sign-in: the code is used up and nothing is shown.
 api.post('/auth/handoff/peek', async (c) => {
   const b = await c.req.json<{ code?: unknown }>().catch(() => ({} as { code?: unknown }));
   await rateLimit(c.env, 'handoffredeem:' + clientNet(c.req.raw), 60, 600);
   const code = typeof b.code === 'string' ? b.code : '';
-  if (c.get('user')) { if (code) await dropHandoff(c.env, code); return c.json({ ok: true, signed_in: true, account: null }); }
+  if (await hasExplicitUser(c)) { if (code) await dropHandoff(c.env, code); return c.json({ ok: true, signed_in: true, account: null }); }
   return c.json({ ok: true, signed_in: false, account: await peekHandoff(c.env, c.req.raw, c.get('site'), code) });
 });
 
@@ -531,7 +542,8 @@ api.post('/auth/handoff/redeem', async (c) => {
   await rateLimit(c.env, 'handoffredeem:' + clientNet(c.req.raw), 60, 600);
   const code = typeof b.code === 'string' ? b.code : '';
   // "Not me": the person turned the account down, so the code is used up without signing anyone in
-  if (c.get('user') || b.decline === true) { if (code) await dropHandoff(c.env, code); return c.json({ ok: true, signed_in: !!c.get('user'), carried: false }); }
+  const explicit = await hasExplicitUser(c);
+  if (explicit || b.decline === true) { if (code) await dropHandoff(c.env, code); return c.json({ ok: true, signed_in: !!c.get('user'), carried: false }); }
   const r = await redeemHandoff(c.env, c.req.raw, site, code);
   if (!r.ok) return c.json({ ok: true, signed_in: false, carried: false });
   await c.env.DB.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').bind(now(), r.userId).run();
@@ -592,6 +604,9 @@ api.get('/account', async (c) => {
       .all<{ id: string; name: string; created_at: number; last_used_at: number | null }>(),
     c.env.DB.prepare('SELECT email_verified_at FROM users WHERE id = ?').bind(u.id).first<{ email_verified_at: number | null }>(),
   ]);
+  const sbxSso = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
+    ? await (await import('../../sandbox/access')).isSandboxAccessSso(c.env, c.req.raw, u, site)
+    : false;
   return c.json({
     user: pubUser(u),
     created_at: u.created_at,
@@ -599,7 +614,7 @@ api.get('/account', async (c) => {
     sessions: rows.results.map((r) => ({ created_at: r.created_at, ua: r.ua || '', method: r.method || null, current: r.id === mine })),
     sessions_total: sessTot?.n || 0,
     passkeys: keys.results,
-    confirmed_until: await confirmedUntil(c.env, mine, t, confirmWindowFor(site)),
+    confirmed_until: sbxSso ? t + confirmWindowFor(site) : await confirmedUntil(c.env, mine, t, confirmWindowFor(site)),
     delete_blocker: await deleteBlocker(c.env, u),
     two_factor: await twoFactorState(c.env, u.id),
     step_up: u.step_up === 'email' ? 'email' : 'factor',
@@ -752,14 +767,6 @@ api.post('/account/email', async (c) => {
     c.env.DB.prepare('DELETE FROM signup_links WHERE email = ?').bind(u.email),
   ]);
   await sendAuthMail(c.env, u.email, pageLang(c.req.raw), { kind: 'email_changed', name: u.name, email: r.email }).catch(() => false);
-  if (await c.env.DB.prepare('SELECT 1 FROM payout_profiles WHERE user_id = ?').bind(u.id).first()) {
-    const until = t + Math.max(0, (await getSettings(c.env)).email_change_hold_hours) * 3600000;
-    await Promise.all(
-      [payoutActionMail(c.env, u.id, 'email_changed', { until, to: u.email }), payoutActionMail(c.env, u.id, 'email_changed', { until })].map((x) =>
-        x.catch(() => false),
-      ),
-    );
-  }
   return c.json({ ok: true, email: r.email });
 });
 

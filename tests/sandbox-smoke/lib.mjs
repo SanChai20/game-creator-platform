@@ -34,6 +34,43 @@ export const FORBIDDEN_EXACT_HOSTS = Object.freeze([
   'hearthcade.app',
 ]);
 
+export const FORBIDDEN_PROD_IDS = Object.freeze({
+  d1Ids: Object.freeze([
+    '111e0b7d-ed5f-4e81-97bd-8ba0444e54bf',
+    '9515f845-fe1a-4f43-879a-e0ae9761fda1',
+  ]),
+  d1Names: Object.freeze(['gcp-db', 'gcp-staging-db']),
+  kvIds: Object.freeze([
+    'd573f7e6dbe34a35993fd1ac678687c0',
+    '64f5549cd4be46db9a7d80f9cbb45be4',
+  ]),
+  r2Buckets: Object.freeze(['gcp-games', 'gcp-staging-games']),
+});
+
+const FORBIDDEN_UUID_SET = new Set([
+  ...FORBIDDEN_PROD_IDS.d1Ids,
+  ...FORBIDDEN_PROD_IDS.kvIds,
+].map((x) => x.toLowerCase()));
+
+const FORBIDDEN_RESOURCE_NAME_SET = new Set([
+  ...FORBIDDEN_PROD_IDS.d1Names,
+  ...FORBIDDEN_PROD_IDS.r2Buckets,
+].map((x) => x.toLowerCase()));
+
+const RESOURCE_ID_ENV_KEYS = Object.freeze([
+  'D1_DATABASE_ID',
+  'SANDBOX_D1_ID',
+  'CF_D1_ID',
+  'D1_DATABASE_NAME',
+  'SANDBOX_D1_NAME',
+  'OAUTH_KV_ID',
+  'SANDBOX_KV_ID',
+  'CF_KV_ID',
+  'GAMES_BUCKET',
+  'SANDBOX_R2_BUCKET',
+  'R2_BUCKET',
+]);
+
 const SANDBOX_COM_RE = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?-)?sandbox\.hearthcade\.com$/;
 const SANDBOX_APP_RE = /^[a-z0-9][a-z0-9-]*--sandbox\.hearthcade\.app$/;
 const STAGING_HOST_RE = /(?:^|\.)gcp-staging(?:$|[.-])/i;
@@ -168,20 +205,29 @@ export function assertSandboxOrigins(input, opts = {}) {
 }
 
 /**
- * Guards against accidentally exporting live Tier-1 credentials into the smoke test environment.
+ * Guards against accidentally exporting live Stripe credentials or prod/staging resource IDs
+ * into the sandbox smoke test environment.
  */
 export function assertSandboxEnv(env = process.env) {
   const stripeKey = String(env.STRIPE_SECRET_KEY || '').trim();
   if (/^(?:sk|rk)_live_/i.test(stripeKey)) {
     throw new ProdGuardError('[PROD-GUARD] Refusing live Stripe key (sk_live_*/rk_live_*) in sandbox smoke environment.', 'STRIPE_SECRET_KEY');
   }
-  const wiseBase = String(env.WISE_API_BASE || '').trim();
-  if (wiseBase && /^https?:\/\/api\.wise\.com(?:\/|$)/i.test(wiseBase)) {
-    throw new ProdGuardError('[PROD-GUARD] Refusing live Wise API base (https://api.wise.com) in sandbox smoke environment.', 'WISE_API_BASE');
+  for (const key of RESOURCE_ID_ENV_KEYS) {
+    const val = String(env[key] || '').trim().toLowerCase();
+    if (!val) continue;
+    if (FORBIDDEN_UUID_SET.has(val) || FORBIDDEN_RESOURCE_NAME_SET.has(val)) {
+      throw new ProdGuardError(`[PROD-GUARD] Refusing production/staging resource ID "${env[key]}" in ${key}.`, key);
+    }
   }
-  const tbEnv = String(env.TAXBANDITS_ENV || '').trim().toLowerCase();
-  if (tbEnv === 'live') {
-    throw new ProdGuardError('[PROD-GUARD] Refusing live TaxBandits mode (TAXBANDITS_ENV=live) in sandbox smoke environment.', 'TAXBANDITS_ENV');
+  for (const [key, rawVal] of Object.entries(env || {})) {
+    if (typeof rawVal !== 'string' || !rawVal) continue;
+    const lower = rawVal.trim().toLowerCase();
+    for (const forbiddenId of FORBIDDEN_UUID_SET) {
+      if (lower.includes(forbiddenId)) {
+        throw new ProdGuardError(`[PROD-GUARD] Refusing production/staging resource ID "${forbiddenId}" found in ${key}.`, key);
+      }
+    }
   }
   return true;
 }
@@ -261,9 +307,12 @@ export function resolveConfig(env = process.env, cli = {}) {
     gameSampleOrigin,
     controlToken: String(env.SANDBOX_CONTROL_TOKEN || '').trim(),
     paytestKey: String(env.PAYTEST_KEY || '').trim(),
+    cfAccessClientId: String(env.CF_ACCESS_CLIENT_ID || '').trim(),
+    cfAccessClientSecret: String(env.CF_ACCESS_CLIENT_SECRET || '').trim(),
     testMailToken: String(env.TEST_MAIL_TOKEN || '').trim(),
     stripeWebhookSecret: String(env.STRIPE_WEBHOOK_SECRET || '').trim(),
-    diditWebhookSecret: String(env.DIDIT_WEBHOOK_SECRET || '').trim(),
+    stripeConnectWebhookSecret: String(env.STRIPE_CONNECT_WEBHOOK_SECRET || '').trim(),
+    stripeAccountsWebhookSecret: String(env.STRIPE_ACCOUNTS_WEBHOOK_SECRET || '').trim(),
     timeoutMs,
     retries,
     allowLocal,
@@ -295,6 +344,21 @@ export function createHttpClient(config, fetchImpl = globalThis.fetch) {
     const timeoutMs = Number(opts.timeoutMs) || defaultTimeout;
     const headers = new Headers(opts.headers || {});
     if (!headers.has('user-agent')) headers.set('user-agent', 'hearthcade-sandbox-smoke/1.0');
+    if (opts.anonymous !== true) {
+      if (config?.cfAccessClientId && config?.cfAccessClientSecret) {
+        if (!headers.has('cf-access-client-id')) headers.set('cf-access-client-id', config.cfAccessClientId);
+        if (!headers.has('cf-access-client-secret')) headers.set('cf-access-client-secret', config.cfAccessClientSecret);
+      }
+      if (opts.unauthenticated !== true) {
+        if (config?.controlToken) {
+          if (!headers.has('x-sandbox-control-token') && !headers.has('x-sandbox-token') && !headers.has('authorization')) {
+            headers.set('x-sandbox-control-token', config.controlToken);
+          }
+        } else if (config?.paytestKey && !headers.has('x-paytest-key')) {
+          headers.set('x-paytest-key', config.paytestKey);
+        }
+      }
+    }
 
     let body = opts.body;
     if (opts.json !== undefined) {
@@ -423,17 +487,24 @@ export function createControlClient(http, config) {
   const token = String(config.controlToken || '').trim();
   const base = trimSlash(config.playOrigin);
 
+  const accessHeaders = config?.cfAccessClientId && config?.cfAccessClientSecret
+    ? { 'CF-Access-Client-Id': config.cfAccessClientId, 'CF-Access-Client-Secret': config.cfAccessClientSecret }
+    : {};
+
   const authHeaders = (extra = {}) => ({
+    ...accessHeaders,
     ...(token ? { authorization: `Bearer ${token}`, 'x-sandbox-token': token } : {}),
     ...extra,
   });
 
   const sandboxTokenHeaders = (extra = {}) => ({
+    ...accessHeaders,
     ...(token ? { 'x-sandbox-token': token } : {}),
     ...extra,
   });
 
   const faultHeaders = (vendor, scenario, extra = {}) => ({
+    ...accessHeaders,
     'x-sandbox-fault': `${vendor}:${scenario}`,
     ...(token ? { 'x-sandbox-token': token } : {}),
     ...extra,
@@ -464,6 +535,8 @@ export function createControlClient(http, config) {
     return http.post(`${base}/__sandbox/faults`, {
       json: payload,
       noRetry: true,
+      unauthenticated: opts.unauthenticated,
+      anonymous: opts.anonymous,
       headers: opts.unauthenticated ? {} : authHeaders(opts.headers),
     });
   }
@@ -537,6 +610,8 @@ export function createControlClient(http, config) {
     return http.post(`${base}/__sandbox/cron`, {
       json: { cron },
       noRetry: true,
+      unauthenticated: opts.unauthenticated,
+      anonymous: opts.anonymous,
       timeoutMs: opts.timeoutMs || Math.max(config.timeoutMs, 60_000),
       headers: opts.unauthenticated ? {} : authHeaders(opts.headers),
     });
@@ -550,9 +625,16 @@ export function createControlClient(http, config) {
     });
   }
 
-  async function clearState(prefix = '') {
+  async function clearState(prefix = '', extra = {}) {
     const qs = prefix ? `?prefix=${encodeURIComponent(prefix)}` : '';
+    const payload = {
+      ...(prefix ? { prefix } : {}),
+      ...(Array.isArray(extra?.user_ids) && extra.user_ids.length ? { user_ids: extra.user_ids } : {}),
+      ...(Array.isArray(extra?.project_ids) && extra.project_ids.length ? { project_ids: extra.project_ids } : {}),
+      ...(Array.isArray(extra?.emails) && extra.emails.length ? { emails: extra.emails } : {}),
+    };
     return http.del(`${base}/__sandbox/state${qs}`, {
+      ...(Object.keys(payload).length ? { json: payload } : {}),
       noRetry: true,
       headers: authHeaders(),
     });

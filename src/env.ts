@@ -20,10 +20,10 @@ export interface Env {
   GAME_SESSION_RL?: RateLimit;       // calls to a game's server code, and its store calls, per player (account or guest id; audit 2026-12-06 M-03, F-02)
   GAME_ANON_RL?: RateLimit;          // calls to a game's server code without a play session, per network (IPv6 as its /64)
   GAME_NET_RL?: RateLimit;           // a game's server code calls from one network (IPv4 address or IPv6 /64), all its players together
-  // Cloudflare Email Service (send_email binding): payout emails to creators (src/mail.ts)
+  // Cloudflare Email Service (send_email binding): emails to players, creators and admins (src/mail.ts)
   EMAIL?: { send(m: { from: { email: string; name: string }; to: string; subject: string; text: string; html: string; replyTo?: string; headers?: Record<string, string> }): Promise<{ messageId: string }> };
   ASSISTANT?: Fetcher;              // the creator assistant Worker (assistant/), reached only through src/assistant.ts
-  COMPUTE?: Fetcher;                // isolated Rust/Wasm compute Worker (compute/), reached via src/compute-client.js
+  COMPUTE?: Fetcher;                // isolated Wasm compute Worker (compute/), reached through src/compute-client.js
   AI?: Ai;                          // Workers AI: plain-language summaries of open implementations
   AI_GATEWAY_ID?: string;           // the AI Gateway every Workers AI call goes through; empty: straight to Workers AI (src/ai-gateway.ts)
   OAUTH_PROVIDER: OAuthHelpers;
@@ -38,6 +38,7 @@ export interface Env {
   GAME_ZONE_ID?: string;            // zone of GAME_HOST, for per-script routes while games are still standard Workers
   GAMES_BUCKET: string;
   STRIPE_API_BASE: string;
+  STRIPE_DASHBOARD_ACCOUNT_ID?: string; // optional Stripe Sandbox account id (acct_...) for Admin Dashboard links in test mode
   SESSION_SECRET: string;
   NORULO_API_KEY?: string;            // secret: the workbench bench's server key (src/norulo.ts)
   NORULO_TOKEN_SIGNING_KEY?: string;  // secret: verifies Norulo's token-exchange assertions for /mcp (src/norulo.ts)
@@ -48,29 +49,11 @@ export interface Env {
   ADMIN_CLAIM_TOKEN?: string;
   STRIPE_SECRET_KEY?: string;
   STRIPE_WEBHOOK_SECRET?: string;
+  // Creators' selling accounts (src/sellers.ts, docs/stripe.md): the signing secrets of the event destination for payments on
+  // connected accounts, and of the one for the accounts themselves (thin v2.core.account events).
+  STRIPE_CONNECT_WEBHOOK_SECRET?: string;
+  STRIPE_ACCOUNTS_WEBHOOK_SECRET?: string;
   REDDIT_CONVERSIONS_TOKEN?: string;   // secret, optional: Reddit Ads conversion access token (src/ads.ts). Unset: nothing is measured or sent
-  // Creator withdrawals through Wise (src/wise.ts): the API base (live, sandbox, or "mock"), a token for Horylo's business
-  // profile, its profile id, and Wise's public key (PEM) for webhook signatures. Unset: withdrawals are unavailable.
-  WISE_API_BASE?: string;
-  WISE_API_TOKEN?: string;
-  WISE_PROFILE_ID?: string;
-  WISE_WEBHOOK_PUBLIC_KEY?: string;  // signing secret of the event destination for creators' Accounts v2 events (thin)
-  // Identity checks through Didit (src/identity.ts): API key and workflow of the application (sandbox on test Workers,
-  // live in production), the destination's webhook signing secret (optional: decisions are always read from the API),
-  // and the key that hashes document numbers into identity references. Unset: creators are checked by admins by hand.
-  DIDIT_API_KEY?: string;
-  DIDIT_WORKFLOW_ID?: string;
-  DIDIT_WEBHOOK_SECRET?: string;
-  DIDIT_API_BASE?: string;
-  IDENTITY_REF_KEY?: string;
-  // Tax forms through TaxBandits, API 1.7.3 (src/taxbandits.ts): the app's Client ID, Client Secret and User Token, and
-  // TAXBANDITS_ENV ('live' for the live hosts; anything else is the sandbox). Unset: tax forms are collected by hand.
-  TAXBANDITS_CLIENT_ID?: string;
-  TAXBANDITS_CLIENT_SECRET?: string;
-  TAXBANDITS_USER_TOKEN?: string;
-  TAXBANDITS_ENV?: string;
-  /** the Domain Reference Id from the console's domain whitelisting, sent as Referer (optional in the sandbox) */
-  TAXBANDITS_REFERER?: string;
   TEST_MAIL_TOKEN?: string;         // secret, optional: lets the live test scripts read their own sign-up links and codes for @example.com addresses (src/mail.ts testMailbox)
   DEV_MAIL?: string;                // "1" only in wrangler dev: emails are kept in memory for the tests (GET /api/dev/mail) instead of sent
   PUBLIC_ORIGIN?: string;           // set to pin the public origin (custom domain); otherwise taken from the request
@@ -85,6 +68,29 @@ export interface Env {
   SANDBOX_CONTROL_TOKEN?: string;
   /** Sandbox-only paytest /t/* harness key (dead-code-eliminated from production). */
   PAYTEST_KEY?: string;
+  /** Sandbox-only pool of pre-onboarded Stripe Connect Express test accounts (acct_...). */
+  PAYTEST_ACCOUNTS?: string;
+  /** Optional Cloudflare Access team domain (e.g. `team.cloudflareaccess.com`) for Sandbox admin-only JWT verification. */
+  CF_ACCESS_TEAM_DOMAIN?: string;
+  /** Optional Cloudflare Access Application Audience (AUD) tag(s), comma-separated for multi-host Sandbox apps. */
+  CF_ACCESS_AUD?: string;
+  /** Optional exact admin email allowlist (comma-separated) for Cloudflare Access JWT verification on Sandbox. */
+  SANDBOX_ADMIN_EMAILS?: string;
+  /** Optional legacy alias for admin email allowlist. */
+  ADMIN_EMAILS?: string;
+  /** Optional Cloudflare Access Service Token Client ID (`common_name` claim in service-token JWTs). */
+  CF_ACCESS_SERVICE_CLIENT_ID?: string;
+  /** Optional GameJury API base URL (defaults to GameJury Sandbox console proxy when omitted). */
+  GAMEJURY_API_BASE_URL?: string;
+  /** Optional Cloudflare Access Service Token headers for server-to-server GameJury calls (injected via secrets). */
+  GAMEJURY_CF_ACCESS_CLIENT_ID?: string;
+  GAMEJURY_CF_ACCESS_CLIENT_SECRET?: string;
+  /** Optional GameJury Sandbox outer admin gate secret (`X-GameJury-Sandbox-Admin`, injected via secrets). */
+  GAMEJURY_SANDBOX_ADMIN_SECRET?: string;
+  /** Optional GameJury tenant Bearer API key (`fk_live_*`, injected via secrets). */
+  GAMEJURY_API_KEY?: string;
+  /** Optional GameJury Webhook HMAC-SHA256 signing secret for `X-Funnel-Signature` verification. */
+  GAMEJURY_WEBHOOK_SECRET?: string;
 }
 
 export interface User {
@@ -92,7 +98,11 @@ export interface User {
   creator: number; creator_since: number | null;
   // creator is 1 only while the license is valid (src/license.ts); creator_licensed is the stored flag, set once granted
   creator_plan: string | null; creator_until: number | null; creator_licensed?: number;
-  payout_ready?: number;   // the creator has given their payout details (payout_profiles), needed to withdraw earnings
+  // the creator's own Stripe account (src/sellers.ts): it sells their games and build skills and pays them out
+  stripe_account?: string | null; stripe_country?: string | null;
+  stripe_charges_enabled?: number;               // it can take card payments now
+  stripe_requirements_due?: number;              // Stripe is waiting for something from the creator
+  seller_agreement_version?: string | null; seller_agreement_at?: number | null;   // the Creator Distribution Agreement they accepted
   created_at: number;
   lang?: string | null; theme?: string | null;   // preferences that follow the account (migrations/0079_account_prefs.sql)
   totp_enabled_at: number | null;               // two-factor sign-in on since then (src/two-factor.ts); null while off

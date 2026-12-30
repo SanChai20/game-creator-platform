@@ -1,4 +1,4 @@
-// Offline unit tests for the HearthCade 1:1 Mirror Sandbox smoke suite (Track 2).
+// Offline unit tests for the HearthCade 1:1 Mirror Sandbox smoke suite (Track 2 — Stripe Connect + USD).
 // Runs automatically in `npm test` (zero external network calls).
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,6 +8,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   CRON_LANES,
+  FORBIDDEN_PROD_IDS,
   PROD_GUARD_EXIT_CODE,
   ProdGuardError,
   SANDBOX_DEFAULTS,
@@ -32,9 +33,10 @@ import { HOSTS_SEO_CONTRACT, extractAssetPath, runHostsSeo } from './sandbox-smo
 import { PLATFORM_BINDINGS_CONTRACT, runPlatformBindings } from './sandbox-smoke/platform-bindings.mjs';
 import {
   MAX_WEBHOOK_BYTES,
+  REMOVED_LEGACY_WEBHOOK_PATHS,
   TIER1_WEBHOOK_CONTRACT,
+  UNKNOWN_CONNECT_ACCOUNT_ID,
   runTier1Webhooks,
-  signDiditPayload,
   signStripePayload,
 } from './sandbox-smoke/tier1-webhooks.mjs';
 import { TIER2_FAULT_MATRIX, TIER2_VENDORS, runTier2Faults } from './sandbox-smoke/tier2-faults.mjs';
@@ -135,24 +137,36 @@ test('prod-host guard allows canonical sandbox hosts and explicit allowLocal opt
   assert.throws(() => assertSandboxUrl('https://gcp-staging.sanchai-a65.workers.dev', { allowLocal: true }), ProdGuardError);
 });
 
-test('assertSandboxEnv refuses live Stripe, Wise, and TaxBandits credentials', () => {
+test('assertSandboxEnv refuses live Stripe keys and prod/staging resource IDs', () => {
   assert.throws(() => assertSandboxEnv({ STRIPE_SECRET_KEY: 'sk_live_123456' }), ProdGuardError);
   assert.throws(() => assertSandboxEnv({ STRIPE_SECRET_KEY: 'rk_live_123456' }), ProdGuardError);
-  assert.throws(() => assertSandboxEnv({ WISE_API_BASE: 'https://api.wise.com' }), ProdGuardError);
-  assert.throws(() => assertSandboxEnv({ WISE_API_BASE: 'https://api.wise.com/v1' }), ProdGuardError);
-  assert.throws(() => assertSandboxEnv({ TAXBANDITS_ENV: 'live' }), ProdGuardError);
+  for (const d1 of FORBIDDEN_PROD_IDS.d1Ids) {
+    assert.throws(() => assertSandboxEnv({ D1_DATABASE_ID: d1 }), ProdGuardError);
+    assert.throws(() => assertSandboxEnv({ CUSTOM_ENV: `prefix-${d1}-suffix` }), ProdGuardError);
+  }
+  for (const kv of FORBIDDEN_PROD_IDS.kvIds) {
+    assert.throws(() => assertSandboxEnv({ OAUTH_KV_ID: kv }), ProdGuardError);
+  }
+  for (const bucket of FORBIDDEN_PROD_IDS.r2Buckets) {
+    assert.throws(() => assertSandboxEnv({ GAMES_BUCKET: bucket }), ProdGuardError);
+  }
+  for (const dbName of FORBIDDEN_PROD_IDS.d1Names) {
+    assert.throws(() => assertSandboxEnv({ D1_DATABASE_NAME: dbName }), ProdGuardError);
+  }
 
   assert.equal(
     assertSandboxEnv({
       STRIPE_SECRET_KEY: 'sk_test_sandbox_ok',
-      WISE_API_BASE: 'https://api.wise-sandbox.com',
-      TAXBANDITS_ENV: 'sandbox',
+      D1_DATABASE_ID: '45fe6bba-e103-43c9-aa85-2362f7f365c9',
+      OAUTH_KV_ID: 'e828e900fe5c4b08b0339c8e3e4ceab0',
+      GAMES_BUCKET: 'gcp-sandbox-games',
+      D1_DATABASE_NAME: 'gcp-sandbox-db',
     }),
     true,
   );
 });
 
-test('CLI arg parsing and config resolution handle defaults, overrides, and guard errors', () => {
+test('CLI arg parsing and config resolution handle Connect 3-webhook secrets and guard errors', () => {
   const cli = parseCliArgs([
     '--only',
     'hosts-seo,tier1-webhooks',
@@ -169,11 +183,24 @@ test('CLI arg parsing and config resolution handle defaults, overrides, and guar
   assert.equal(cli.strict, true);
   assert.equal(cli.json, true);
 
-  const cfg = resolveConfig({}, cli);
+  const cfg = resolveConfig(
+    {
+      STRIPE_WEBHOOK_SECRET: 'whsec_platform',
+      STRIPE_CONNECT_WEBHOOK_SECRET: 'whsec_connect',
+      STRIPE_ACCOUNTS_WEBHOOK_SECRET: 'whsec_accounts',
+    },
+    cli,
+  );
   assert.equal(cfg.playOrigin, SANDBOX_DEFAULTS.playOrigin);
   assert.equal(cfg.creatorOrigin, SANDBOX_DEFAULTS.creatorOrigin);
   assert.equal(cfg.adminOrigin, SANDBOX_DEFAULTS.adminOrigin);
   assert.equal(cfg.pluginUiOrigin, SANDBOX_DEFAULTS.pluginUiOrigin);
+  assert.equal(cfg.stripeWebhookSecret, 'whsec_platform');
+  assert.equal(cfg.stripeConnectWebhookSecret, 'whsec_connect');
+  assert.equal(cfg.stripeAccountsWebhookSecret, 'whsec_accounts');
+  assert.equal('diditWebhookSecret' in cfg, false);
+  assert.equal('wiseApiBase' in cfg, false);
+  assert.equal('taxbanditsEnv' in cfg, false);
   assert.equal(cfg.timeoutMs, 12000);
   assert.equal(cfg.retries, 3);
 
@@ -278,6 +305,7 @@ test('control client attaches auth/fault headers and guarantees fault cleanup in
       path: new URL(url).pathname,
       auth: h.get('authorization'),
       sbxToken: h.get('x-sandbox-token'),
+      body: typeof init.body === 'string' ? JSON.parse(init.body) : null,
     });
     return makeMockResponse({ ok: true }, { status: 200 });
   });
@@ -296,26 +324,33 @@ test('control client attaches auth/fault headers and guarantees fault cleanup in
     /simulated assertion failure/,
   );
 
-  assert.equal(trace.length, 2);
+  await control.clearState('sbx_smoke_unit', { user_ids: ['u_tombstone_1'] });
+
+  assert.equal(trace.length, 3);
   assert.equal(trace[0].method, 'POST');
   assert.equal(trace[0].path, '/__sandbox/faults');
   assert.equal(trace[0].auth, 'Bearer sbx-secret-token-xyz');
   assert.equal(trace[1].method, 'DELETE');
   assert.equal(trace[1].path, '/__sandbox/faults/norulo');
   assert.equal(trace[1].auth, 'Bearer sbx-secret-token-xyz');
+  assert.equal(trace[2].method, 'DELETE');
+  assert.equal(trace[2].path, '/__sandbox/state');
+  assert.deepEqual(trace[2].body, { prefix: 'sbx_smoke_unit', user_ids: ['u_tombstone_1'] });
 });
 
-test('all 4 smoke modules pass against a full 1:1 mock sandbox server and clean up faults', async () => {
+test('all 4 smoke modules pass against a full 1:1 Stripe Connect + USD mock sandbox server and clean up faults', async () => {
   const TOKEN = 'sbx_unit_ctrl_token_0123456789';
   const PAYTEST = 'pt_unit_key_0123456789abcdef';
-  const STRIPE_WHSEC = 'whsec_unit_sandbox_secret';
-  const DIDIT_WHSEC = 'didit_unit_sandbox_secret';
+  const STRIPE_PLATFORM_WHSEC = 'whsec_unit_platform_secret';
+  const STRIPE_CONNECT_WHSEC = 'whsec_unit_connect_secret';
+  const STRIPE_ACCOUNTS_WHSEC = 'whsec_unit_accounts_secret';
 
   const cfg = resolveConfig({
     SANDBOX_CONTROL_TOKEN: TOKEN,
     PAYTEST_KEY: PAYTEST,
-    STRIPE_WEBHOOK_SECRET: STRIPE_WHSEC,
-    DIDIT_WEBHOOK_SECRET: DIDIT_WHSEC,
+    STRIPE_WEBHOOK_SECRET: STRIPE_PLATFORM_WHSEC,
+    STRIPE_CONNECT_WEBHOOK_SECRET: STRIPE_CONNECT_WHSEC,
+    STRIPE_ACCOUNTS_WEBHOOK_SECRET: STRIPE_ACCOUNTS_WHSEC,
     SANDBOX_SMOKE_RETRIES: '0',
   });
 
@@ -324,9 +359,11 @@ test('all 4 smoke modules pass against a full 1:1 mock sandbox server and clean 
   const pushSubs = new Set();
   const validCrons = new Set(CRON_LANES.map((c) => c.cron));
   let deletedAccount = false;
+  let clearStateBody = null;
 
   const isControlAuthed = (h) =>
-    h.get('authorization') === `Bearer ${TOKEN}` || h.get('x-sandbox-token') === TOKEN;
+    h.get('authorization') === `Bearer ${TOKEN}` || h.get('x-sandbox-token') === TOKEN || h.get('x-sandbox-control-token') === TOKEN;
+  const isEntryAuthed = (h) => isControlAuthed(h) || h.get('x-paytest-key') === PAYTEST;
 
   const faultFor = (vendor, h) => {
     const hdr = h.get('x-sandbox-fault') || '';
@@ -338,6 +375,11 @@ test('all 4 smoke modules pass against a full 1:1 mock sandbox server and clean 
   };
 
   const baseHeaders = { 'x-robots-tag': 'noindex, nofollow' };
+  const stripeSecrets = [
+    [STRIPE_PLATFORM_WHSEC, 'platform'],
+    [STRIPE_CONNECT_WHSEC, 'connect'],
+    [STRIPE_ACCOUNTS_WHSEC, 'accounts'],
+  ];
 
   const mockFetch = async (rawUrl, init = {}) => {
     const u = new URL(rawUrl);
@@ -349,6 +391,14 @@ test('all 4 smoke modules pass against a full 1:1 mock sandbox server and clean 
     let bodyJson = null;
     if (bodyText) {
       try { bodyJson = JSON.parse(bodyText); } catch { /* not json */ }
+    }
+
+    // Mirror Admin-Only Sandbox Entry Gate (allows /robots.txt, /sitemap.xml, POST Stripe webhooks, /__sandbox/* except norulo-bench.js, /t/*, or valid gate headers)
+    const isCrawlerPublic = (m === 'GET' || m === 'HEAD') && (p === '/robots.txt' || p === '/sitemap.xml');
+    const isStripeWebhook = m === 'POST' && (p === '/webhooks/stripe' || p === '/api/stripe/webhook');
+    const isSelfAuthed = (p.startsWith('/__sandbox/') && p !== '/__sandbox/norulo-bench.js') || p === '/t' || p.startsWith('/t/');
+    if (!isCrawlerPublic && !isStripeWebhook && !isSelfAuthed && !isEntryAuthed(h)) {
+      return makeMockResponse({ error: 'Sandbox access is restricted to administrators.', code: 'sandbox_admin_only' }, { status: 403, headers: baseHeaders });
     }
 
     // Plugin UI host
@@ -393,10 +443,23 @@ test('all 4 smoke modules pass against a full 1:1 mock sandbox server and clean 
         return makeMockResponse(
           {
             stage: 'sandbox',
+            sentinel: '__SANDBOX_MOCK_SENTINEL__',
+            currency: 'usd',
+            payment_model: 'stripe_connect_direct',
             workers: { platform: true, assistant: true },
-            tiers: { stripe: 'test', wise: 'sandbox', didit: 'sandbox', taxbandits: 'sandbox' },
+            tiers: {
+              stripe: 'test',
+              stripe_webhooks: { platform: true, connect: true, accounts: true },
+            },
             send_email_bound: false,
+            ai_bound: true,
+            ai_gateway_id: 'hearthcade-sandbox',
+            sandbox_real_ai_enabled: false,
+            sandbox_real_ai_daily_limit: 25,
+            sandbox_real_ai_used_today: 0,
+            browser_bound: false,
             cf_api_token_set: false,
+            problems: [],
           },
           { status: 200, headers: baseHeaders },
         );
@@ -442,6 +505,7 @@ test('all 4 smoke modules pass against a full 1:1 mock sandbox server and clean 
         );
       }
       if (p === '/__sandbox/state' && m === 'DELETE') {
+        clearStateBody = bodyJson;
         deletedAccount = true;
         return makeMockResponse({ ok: true, deleted_users: 0, deleted_projects: 0, cleared_faults: 0, cleared_inboxes: 0 }, { status: 200, headers: baseHeaders });
       }
@@ -554,15 +618,17 @@ test('all 4 smoke modules pass against a full 1:1 mock sandbox server and clean 
       );
     }
 
-    // Migrated /t/ routes
+    // Migrated /t/ routes (Connect + USD)
     if (p === '/t/env') {
       if (h.get('x-paytest-key') !== PAYTEST) return makeMockResponse({ error: 'need key' }, { status: 401, headers: baseHeaders });
       return makeMockResponse(
         {
           sandbox_only: true,
           problem: null,
+          currency: 'usd',
+          payment_model: 'stripe_connect_direct',
           stripe: { key_mode: 'test', livemode: false },
-          wise: { mode: 'sandbox', base: 'https://api.wise-sandbox.com' },
+          webhooks: { platform: true, connect: true, accounts: true },
           origins: { play: cfg.playOrigin, creator: cfg.creatorOrigin, admin: cfg.adminOrigin },
         },
         { status: 200, headers: baseHeaders },
@@ -618,32 +684,54 @@ test('all 4 smoke modules pass against a full 1:1 mock sandbox server and clean 
       return makeMockResponse({ error: 'invalid_grant' }, { status: 400, headers: baseHeaders });
     }
 
-    // Tier-1 Webhooks
+    // Removed legacy vendor webhook paths MUST return 404
+    if (REMOVED_LEGACY_WEBHOOK_PATHS.includes(p)) {
+      return makeMockResponse({ error: 'Not found', code: 'not_found' }, { status: 404, headers: baseHeaders });
+    }
+
+    // Tier-1 Stripe Connect 3-endpoint Webhook (mirrors src/routes/api/webhooks.ts & src/stripe.ts)
     if (p === '/webhooks/stripe' || p === '/api/stripe/webhook') {
-      if (Buffer.byteLength(bodyText) > MAX_WEBHOOK_BYTES) return makeMockResponse({ code: 'too_large' }, { status: 413, headers: baseHeaders });
+      if (Buffer.byteLength(bodyText) > MAX_WEBHOOK_BYTES) {
+        return makeMockResponse({ code: 'too_large' }, { status: 413, headers: baseHeaders });
+      }
       const sig = h.get('stripe-signature') || '';
       const ts = Number((sig.match(/t=(\d+)/) || [])[1]);
-      if (ts && sig === signStripePayload(STRIPE_WHSEC, bodyText, ts)) {
-        if (bodyJson?.livemode === true) return makeMockResponse({ received: true, ignored: 'mode' }, { status: 200, headers: baseHeaders });
-        if (bodyJson?.account) return makeMockResponse({ received: true, ignored: 'account' }, { status: 200, headers: baseHeaders });
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (!ts || !/,v1=[0-9a-f]{64}/.test(sig) || Math.abs(nowSec - ts) > 300) {
+        return makeMockResponse({ error: 'bad signature timestamp' }, { status: 400, headers: baseHeaders });
       }
-      return makeMockResponse({ error: 'bad signature' }, { status: 400, headers: baseHeaders });
-    }
-    if (p === '/webhooks/wise' || p === '/api/wise/webhook') {
-      if (Buffer.byteLength(bodyText) > MAX_WEBHOOK_BYTES) return makeMockResponse({ code: 'too_large' }, { status: 413, headers: baseHeaders });
-      return makeMockResponse({ error: 'bad signature' }, { status: 400, headers: baseHeaders });
-    }
-    if (p === '/webhooks/didit' || p === '/api/didit/webhook') {
-      if (Buffer.byteLength(bodyText) > MAX_WEBHOOK_BYTES) return makeMockResponse({ code: 'too_large' }, { status: 413, headers: baseHeaders });
-      const ts = Number(h.get('x-timestamp'));
-      if (ts && h.get('x-signature') === signDiditPayload(DIDIT_WHSEC, bodyText, ts)['x-signature']) {
-        return makeMockResponse({ received: true, ignored: 'session' }, { status: 200, headers: baseHeaders });
+      let matchedSource = null;
+      for (const [sec, src] of stripeSecrets) {
+        if (sig === signStripePayload(sec, bodyText, ts)) {
+          matchedSource = src;
+          break;
+        }
       }
-      return makeMockResponse({ error: 'bad signature' }, { status: 400, headers: baseHeaders });
-    }
-    if (p === '/webhooks/taxbandits' || p === '/api/taxbandits/webhook') {
-      if (Buffer.byteLength(bodyText) > MAX_WEBHOOK_BYTES) return makeMockResponse({ code: 'too_large' }, { status: 413, headers: baseHeaders });
-      return makeMockResponse({ error: 'bad signature' }, { status: 401, headers: baseHeaders });
+      if (!matchedSource || !bodyJson) {
+        return makeMockResponse({ error: 'bad signature' }, { status: 400, headers: baseHeaders });
+      }
+      if (bodyJson.livemode === true) {
+        return makeMockResponse({ received: true, ignored: 'mode' }, { status: 200, headers: baseHeaders });
+      }
+      if (String(bodyJson.type || '').startsWith('v2.core.account')) {
+        if (matchedSource !== 'accounts') {
+          return makeMockResponse({ received: true, ignored: 'endpoint' }, { status: 200, headers: baseHeaders });
+        }
+        const id = bodyJson.related_object?.type === 'v2.core.account' ? bodyJson.related_object.id : null;
+        if (!/^acct_[A-Za-z0-9]+$/.test(String(id || '')) || id === UNKNOWN_CONNECT_ACCOUNT_ID) {
+          return makeMockResponse({ received: true, ignored: 'account' }, { status: 200, headers: baseHeaders });
+        }
+        return makeMockResponse({ received: true }, { status: 200, headers: baseHeaders });
+      }
+      const account = bodyJson.account ? String(bodyJson.account) : null;
+      const validAcct = account ? /^acct_[A-Za-z0-9]+$/.test(account) : false;
+      if (account ? matchedSource !== 'connect' || !validAcct : matchedSource !== 'platform') {
+        return makeMockResponse({ received: true, ignored: 'endpoint' }, { status: 200, headers: baseHeaders });
+      }
+      if (account) {
+        return makeMockResponse({ received: true, ignored: 'account' }, { status: 200, headers: baseHeaders });
+      }
+      return makeMockResponse({ received: true }, { status: 200, headers: baseHeaders });
     }
 
     // Desktop updater (Tier 2)
@@ -661,7 +749,15 @@ test('all 4 smoke modules pass against a full 1:1 mock sandbox server and clean 
     // Auth / Session / Handoff / Account / Ads / Console / Assistant
     const hasHostSession = (h.get('cookie') || '').includes('__Host-gcp_session=sbx_valid');
     if (p === '/api/config') {
-      return makeMockResponse({ origins: { play: cfg.playOrigin, creator: cfg.creatorOrigin } }, { status: 200, headers: baseHeaders });
+      return makeMockResponse(
+        {
+          currency: 'usd',
+          payments: true,
+          settings: { usd_prices_confirmed: true },
+          origins: { play: cfg.playOrigin, creator: cfg.creatorOrigin },
+        },
+        { status: 200, headers: baseHeaders },
+      );
     }
     if (p === '/api/me') {
       return makeMockResponse(
@@ -764,7 +860,7 @@ test('all 4 smoke modules pass against a full 1:1 mock sandbox server and clean 
 
   const s1 = await runHostsSeo({ config: cfg, http, quiet: true });
   assert.equal(s1.failed, 0, `hosts-seo failures: ${JSON.stringify(s1.checks.filter((c) => c.status === 'fail'))}`);
-  assert.ok(s1.passed >= 20, `expected >=20 hosts-seo checks, got ${s1.passed}`);
+  assert.equal(s1.passed, 36, `expected all 36 hosts-seo checks to pass, got ${s1.passed}`);
 
   const s2 = await runPlatformBindings({ config: cfg, http, control, quiet: true });
   assert.equal(s2.failed, 0, `platform-bindings failures: ${JSON.stringify(s2.checks.filter((c) => c.status === 'fail'))}`);
@@ -772,16 +868,131 @@ test('all 4 smoke modules pass against a full 1:1 mock sandbox server and clean 
 
   const s3 = await runTier1Webhooks({ config: cfg, http, quiet: true });
   assert.equal(s3.failed, 0, `tier1-webhooks failures: ${JSON.stringify(s3.checks.filter((c) => c.status === 'fail'))}`);
-  assert.ok(s3.passed >= 24, `expected >=24 tier1-webhooks checks, got ${s3.passed}`);
+  // 6 removed legacy 404 + 12 Stripe negative (6 canonical + 6 legacy) + 9 signed Connect endpoint-mixup + 1 Admin 404 = 28
+  assert.equal(s3.passed, 28, `expected 28 tier1-webhooks checks (incl. all 3 Connect webhook secrets), got ${s3.passed}`);
 
   const s4 = await runTier2Faults({ config: cfg, http, control, quiet: true });
   assert.equal(s4.failed, 0, `tier2-faults failures: ${JSON.stringify(s4.checks.filter((c) => c.status === 'fail'))}`);
-  assert.ok(s4.passed >= 14, `expected >=14 tier2-faults checks, got ${s4.passed}`);
+  assert.ok(s4.passed >= 13, `expected >=13 tier2-faults checks across 8 Tier-2 adapters, got ${s4.passed}`);
   assert.equal(activeFaults.size, 0, 'all faults must be cleared in finally');
   assert.equal(deletedAccount, true, 'ephemeral smoke account must be deleted in finally');
+  assert.ok(clearStateBody && typeof clearStateBody === 'object', 'DELETE /__sandbox/state must receive JSON body');
+  assert.ok(
+    Array.isArray(clearStateBody.user_ids) && clearStateBody.user_ids.includes('u_smoke'),
+    `DELETE /__sandbox/state must include smoke user_ids to purge GDPR tombstone, got ${JSON.stringify(clearStateBody)}`,
+  );
+  assert.match(String(clearStateBody.prefix || ''), /^sbx_smoke_/);
 });
 
-test('module contracts cover all 4 suites, 5 crons, 4 Tier-1 webhooks, and 9 Tier-2 vendors', () => {
+test('negative regression: /__sandbox/health rejects legacy vendor tiers, GBP, or live Stripe', async () => {
+  const cfg = resolveConfig({ SANDBOX_CONTROL_TOKEN: 'sbx_unit_ctrl_token_0123456789', SANDBOX_SMOKE_RETRIES: '0' });
+  const baseHeaders = { 'x-robots-tag': 'noindex, nofollow' };
+  const badHealthPayloads = [
+    {
+      label: 'reintroduced wise tier',
+      body: {
+        stage: 'sandbox',
+        currency: 'usd',
+        payment_model: 'stripe_connect_direct',
+        workers: { platform: true, assistant: true },
+        tiers: { stripe: 'test', stripe_webhooks: { platform: true, connect: true, accounts: true }, wise: 'sandbox' },
+        send_email_bound: false,
+        cf_api_token_set: false,
+      },
+    },
+    {
+      label: 'GBP currency regression',
+      body: {
+        stage: 'sandbox',
+        currency: 'gbp',
+        payment_model: 'stripe_connect_direct',
+        workers: { platform: true, assistant: true },
+        tiers: { stripe: 'test', stripe_webhooks: { platform: true, connect: true, accounts: true } },
+        send_email_bound: false,
+        cf_api_token_set: false,
+      },
+    },
+    {
+      label: 'live stripe key in sandbox',
+      body: {
+        stage: 'sandbox',
+        currency: 'usd',
+        payment_model: 'stripe_connect_direct',
+        workers: { platform: true, assistant: true },
+        tiers: { stripe: 'live', stripe_webhooks: { platform: true, connect: true, accounts: true } },
+        send_email_bound: false,
+        ai_bound: false,
+        browser_bound: false,
+        cf_api_token_set: false,
+      },
+    },
+    {
+      label: 'billable AI bound in sandbox',
+      body: {
+        stage: 'sandbox',
+        currency: 'usd',
+        payment_model: 'stripe_connect_direct',
+        workers: { platform: true, assistant: true },
+        tiers: { stripe: 'test', stripe_webhooks: { platform: true, connect: true, accounts: true } },
+        send_email_bound: false,
+        ai_bound: true,
+        browser_bound: false,
+        cf_api_token_set: false,
+      },
+    },
+    {
+      label: 'billable Browser bound in sandbox',
+      body: {
+        stage: 'sandbox',
+        currency: 'usd',
+        payment_model: 'stripe_connect_direct',
+        workers: { platform: true, assistant: true },
+        tiers: { stripe: 'test', stripe_webhooks: { platform: true, connect: true, accounts: true } },
+        send_email_bound: false,
+        ai_bound: false,
+        browser_bound: true,
+        cf_api_token_set: false,
+      },
+    },
+  ];
+
+  for (const { label, body } of badHealthPayloads) {
+    const http = createHttpClient(cfg, async (rawUrl) => {
+      const p = new URL(rawUrl).pathname;
+      if (p === '/__sandbox/health') return makeMockResponse(body, { status: 200, headers: baseHeaders });
+      return makeMockResponse({ error: 'stub' }, { status: 404, headers: baseHeaders });
+    });
+    const control = createControlClient(http, cfg);
+    const res = await runPlatformBindings({ config: cfg, http, control, quiet: true });
+    const healthCheck = res.checks.find((c) => c.name.includes('Connect+USD'));
+    assert.equal(healthCheck?.status, 'fail', `Expected /__sandbox/health check to fail on ${label}`);
+  }
+});
+
+test('negative regression: tier1-webhooks fails if removed legacy webhook returns non-404 or endpoint mixup is accepted', async () => {
+  const cfg = resolveConfig({
+    STRIPE_WEBHOOK_SECRET: 'whsec_platform',
+    STRIPE_CONNECT_WEBHOOK_SECRET: 'whsec_connect',
+    STRIPE_ACCOUNTS_WEBHOOK_SECRET: 'whsec_accounts',
+    SANDBOX_SMOKE_RETRIES: '0',
+  });
+  const baseHeaders = { 'x-robots-tag': 'noindex, nofollow' };
+  const http = createHttpClient(cfg, async (rawUrl) => {
+    const p = new URL(rawUrl).pathname;
+    // Simulate a broken legacy webhook still returning 400 instead of 404
+    if (p === '/webhooks/wise') return makeMockResponse({ error: 'still alive' }, { status: 400, headers: baseHeaders });
+    // Simulate broken endpoint mixup returning { received: true } instead of ignored: 'endpoint'
+    if (p === '/webhooks/stripe') return makeMockResponse({ received: true }, { status: 200, headers: baseHeaders });
+    return makeMockResponse({ error: 'not found' }, { status: 404, headers: baseHeaders });
+  });
+  const res = await runTier1Webhooks({ config: cfg, http, quiet: true });
+  const wiseCheck = res.checks.find((c) => c.name.includes('/webhooks/wise'));
+  const mixupCheck = res.checks.find((c) => c.name.includes('connected event.account mixup'));
+  assert.equal(wiseCheck?.status, 'fail', 'Expected /webhooks/wise 400 to fail the 404 removal check');
+  assert.equal(mixupCheck?.status, 'fail', 'Expected missing ignored:"endpoint" to fail the mixup check');
+});
+
+test('module contracts cover 4 suites, 5 crons, Stripe Connect 3-endpoint webhooks (zero legacy), and 8 Tier-2 vendors', () => {
   assert.deepEqual(
     SUITES.map((s) => s.name),
     ['hosts-seo', 'platform-bindings', 'tier1-webhooks', 'tier2-faults'],
@@ -790,10 +1001,18 @@ test('module contracts cover all 4 suites, 5 crons, 4 Tier-1 webhooks, and 9 Tie
   assert.equal(HOSTS_SEO_CONTRACT.missingSdkPath, '/sdk/nonexistent-smoke.js');
   assert.equal(HOSTS_SEO_CONTRACT.unknownRoutePath, '/__smoke_nonexistent_page__');
   assert.deepEqual(PLATFORM_BINDINGS_CONTRACT.wellKnownProtectedPaths, ['/.well-known/oauth-protected-resource/mcp']);
+  assert.equal(PLATFORM_BINDINGS_CONTRACT.expectedCurrency, 'usd');
+  assert.equal(PLATFORM_BINDINGS_CONTRACT.expectedPaymentModel, 'stripe_connect_direct');
+  assert.deepEqual(PLATFORM_BINDINGS_CONTRACT.stripeWebhookEndpoints, ['platform', 'connect', 'accounts']);
   assert.equal(PLATFORM_BINDINGS_CONTRACT.cronLanes.length, 5);
-  assert.equal(TIER1_WEBHOOK_CONTRACT.providers.length, 4);
-  assert.equal(TIER2_VENDORS.length, 9);
-  for (const v of ['email', 'norulo', 'ads', 'turnstile', 'turn', 'sanctions', 'push', 'desktop', 'ai']) {
+  assert.equal(TIER1_WEBHOOK_CONTRACT.providers.length, 1);
+  assert.equal(TIER1_WEBHOOK_CONTRACT.providers[0].name, 'stripe');
+  assert.deepEqual(TIER1_WEBHOOK_CONTRACT.endpoints, ['platform', 'connect', 'accounts']);
+  assert.equal(TIER1_WEBHOOK_CONTRACT.removedLegacyPaths.length, 6);
+  assert.match(UNKNOWN_CONNECT_ACCOUNT_ID, /^acct_[A-Za-z0-9]+$/);
+  assert.equal(TIER2_VENDORS.length, 8);
+  assert.equal(TIER2_FAULT_MATRIX.sanctions, undefined);
+  for (const v of ['desktop', 'email', 'norulo', 'ads', 'turnstile', 'turn', 'push', 'ai']) {
     assert.ok(TIER2_FAULT_MATRIX[v], `missing Tier-2 vendor ${v}`);
   }
 });
@@ -827,13 +1046,15 @@ test('--self-test passes offline via direct API and CLI subprocess; prod target 
   }
 });
 
-test('scripts/smoke-sandbox.sh uses LF endings, enables NODE_USE_ENV_PROXY, and guards prod hosts', () => {
+test('scripts/smoke-sandbox.sh uses LF endings, enables NODE_USE_ENV_PROXY, guards prod hosts/IDs, and has zero Wise/TaxBandits refs', () => {
   const sh = readFileSync(SH_SCRIPT, 'utf8');
-  assert.ok(!sh.includes('\r\n'), 'scripts/smoke-sandbox.sh must use LF line endings for cross-platform bash compatibility');
+  assert.ok(!sh.includes('\r'), 'scripts/smoke-sandbox.sh must use LF line endings (zero CR bytes) for cross-platform bash compatibility');
   assert.match(sh, /^#!\/usr\/bin\/env bash\n/);
   assert.match(sh, /NODE_USE_ENV_PROXY/);
   assert.match(sh, /PROD_GUARD_EXIT=2/);
   assert.match(sh, /hearthcade\.com/);
   assert.match(sh, /gcp-staging/);
+  assert.match(sh, /111e0b7d-ed5f-4e81-97bd-8ba0444e54bf/);
   assert.match(sh, /tests\/sandbox-smoke\/run\.mjs/);
+  assert.ok(!/WISE_API_BASE|TAXBANDITS_ENV|DIDIT/i.test(sh), 'scripts/smoke-sandbox.sh must not reference removed Wise/Didit/TaxBandits vars');
 });

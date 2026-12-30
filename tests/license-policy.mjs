@@ -308,6 +308,7 @@ test('paid games & monetization: price, trials, sales, paid skills, bundles, cou
   const uFree = seedUser(w.DB, 'u_free', { creator: 0 });
   const uExp = seedUser(w.DB, 'u_exp', { creator: 1, creator_plan: 'term', creator_until: Date.now() - DAY });
   const uLic = seedUser(w.DB, 'u_lic', { creator: 1, creator_plan: 'lifetime' });
+  w.DB.sql.prepare("UPDATE users SET stripe_account = 'acct_lic', stripe_country = 'GB', stripe_charges_enabled = 1 WHERE id = 'u_lic'").run();
   const uCollab = seedUser(w.DB, 'u_collab', { creator: 1, creator_plan: 'lifetime' });
 
   const updateTool = TOOLS.find((t) => t.name === 'update_project');
@@ -504,6 +505,7 @@ test('Game Jam free-only lock: locked during entries and voting even for license
   const nowMs = Date.now();
   const uHost = seedUser(w.DB, 'u_host', { creator: 1, creator_plan: 'lifetime' });
   const uLic = seedUser(w.DB, 'u_lic', { creator: 1, creator_plan: 'lifetime' });
+  w.DB.sql.prepare("UPDATE users SET stripe_account = 'acct_lic', stripe_country = 'GB', stripe_charges_enabled = 1 WHERE id = 'u_lic'").run();
   const uFree = seedUser(w.DB, 'u_free', { creator: 0 });
   seedUser(w.DB, 'u_player1', { creator: 0 });
   seedUser(w.DB, 'u_player2', { creator: 0 });
@@ -628,7 +630,7 @@ test('Game Jam free-only lock: locked during entries and voting even for license
 // ============================================================================
 // 4. Earnings & Payouts access (including lapsed term with history & delegation)
 // ============================================================================
-test('earnings & payouts: unlicensed & lapsed-without-history blocked (403 license_required); active & lapsed-with-ledger/payouts allowed; delegation checks owner access', async () => {
+test('earnings & sales access: unlicensed & lapsed-without-history blocked (403 license_required); active & lapsed-with-account/sales allowed', async () => {
   const w = await makeWorld();
   const nowMs = Date.now();
   const uNone = seedUser(w.DB, 'u_none', { creator: 0 });
@@ -636,14 +638,13 @@ test('earnings & payouts: unlicensed & lapsed-without-history blocked (403 licen
   const uExpZero = seedUser(w.DB, 'u_exp_zero', { creator: 1, creator_plan: 'term', creator_until: nowMs - DAY });
   const uExpLedger = seedUser(w.DB, 'u_exp_ledger', { creator: 1, creator_plan: 'term', creator_until: nowMs - DAY });
   const uExpPayout = seedUser(w.DB, 'u_exp_payout', { creator: 1, creator_plan: 'term', creator_until: nowMs - DAY });
-  const uFin = seedUser(w.DB, 'u_fin', { creator: 0 });
 
-  // Give uExpLedger a creator_ledger row and uExpPayout a payouts row
+  // Give uExpLedger a paid purchase row and uExpPayout a selling account
   w.DB.sql.prepare(
-    "INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, available_at, created_at) VALUES ('u_exp_ledger', 'sale', 850, 'pur_1', 1000, 1000)",
+    "INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, status, created_at) VALUES ('pur_1', 'u_none', 'g_none', 'u_exp_ledger', 1000, 100, 900, 'stripe', 'cs_1', 'paid', 1000)",
   ).run();
   w.DB.sql.prepare(
-    "INSERT INTO payouts (id, user_id, amount_pence, withholding_pence, net_pence, status, recipient_id, target_currency, requested_at, updated_at) VALUES ('po_1', 'u_exp_payout', 5000, 0, 5000, 'delivered', 'rcpt_1', 'GBP', 1000, 1000)",
+    "UPDATE users SET stripe_account = 'acct_exp_po', stripe_country = 'GB', stripe_charges_enabled = 1 WHERE id = 'u_exp_payout'",
   ).run();
 
   // Direct helper checks + getUserAccountMembershipFlags
@@ -667,30 +668,13 @@ test('earnings & payouts: unlicensed & lapsed-without-history blocked (403 licen
   assert.equal(await hasEarningsAccessById(w.env, 'u_exp_payout'), true);
   assert.equal((await getUserAccountMembershipFlags(w.env, uExpPayout, normEmail)).earnings_access, true);
 
-  // HTTP check: EVERY earnings, payout, identity, and payout-change endpoint rejects unlicensed & expired-without-history with 403 license_required
+  // HTTP check: EVERY earnings/sales endpoint rejects unlicensed & expired-without-history with 403 license_required
   const gatedEndpoints = [
     ['GET', '/api/console/earnings'],
-    ['GET', '/api/console/earnings/ledger'],
-    ['GET', '/api/console/earnings/withdrawals'],
-    ['GET', '/api/console/earnings/withdrawals/po_x/record'],
     ['GET', '/api/console/earnings/orders'],
     ['GET', '/api/console/earnings/orders.csv'],
-    ['GET', '/api/console/earnings/by-project'],
     ['GET', '/api/console/earnings/by-game'],
     ['GET', '/api/console/earnings/by-skill'],
-    ['PUT', '/api/console/payout-profile', { legal_name: 'A' }],
-    ['GET', '/api/console/identity'],
-    ['POST', '/api/console/identity'],
-    ['GET', '/api/console/payout-requirements'],
-    ['POST', '/api/console/payout-requirements', {}],
-    ['PUT', '/api/console/payout-recipient', {}],
-    ['GET', '/api/console/payout-changes'],
-    ['POST', '/api/console/payout-changes/pc_1/confirm', {}],
-    ['POST', '/api/console/payout-changes/pc_1/reject'],
-    ['POST', '/api/console/payouts', { amount_pence: 5000 }],
-    ['POST', '/api/console/payouts/po_1/authorize', {}],
-    ['POST', '/api/console/payouts/po_1/cancel'],
-    ['POST', '/api/console/payouts/po_1/received'],
   ];
 
   for (const [label, user] of [['unlicensed', uNone], ['expired-zero-history', uExpZero]]) {
@@ -702,28 +686,19 @@ test('earnings & payouts: unlicensed & lapsed-without-history blocked (403 licen
     }
   }
 
-  // Active licensed user, expired-term with creator_ledger, and expired-term with payouts ALL pass earnings access
-  for (const [label, user] of [['active-term', uActive], ['expired-with-ledger', uExpLedger], ['expired-with-payout', uExpPayout]]) {
+  // Active licensed user, expired-term with paid sales, and expired-term with selling account ALL pass earnings access
+  for (const [label, user] of [['active-term', uActive], ['expired-with-sales', uExpLedger], ['expired-with-account', uExpPayout]]) {
     const app = mountApp(w.env, { current: user, mfaUsed: true });
     for (const path of [
       '/api/console/earnings',
-      '/api/console/earnings/ledger',
-      '/api/console/earnings/withdrawals',
       '/api/console/earnings/orders',
       '/api/console/earnings/orders.csv',
-      '/api/console/earnings/by-project',
       '/api/console/earnings/by-game',
       '/api/console/earnings/by-skill',
-      '/api/console/identity',
-      '/api/console/payout-changes',
     ]) {
       const res = await jsonReq(app, 'GET', path);
       assert.equal(res.status, 200, `${label}: GET ${path} must return 200`);
     }
-    // POST /api/console/payouts is NOT rejected with license_required (passes earnings gate to downstream confirmation/payout validation)
-    const payRes = await jsonReq(app, 'POST', '/api/console/payouts', { amount_pence: 5000 });
-    const payJson = await payRes.json();
-    assert.notEqual(payJson.code, 'license_required', `${label}: POST /api/console/payouts must pass earnings access gate`);
   }
 
   // Expired term user WITH earnings history is STILL blocked on paid pricing, paid publish, paid skills, sales, bundles, coupons
@@ -732,18 +707,18 @@ test('earnings & payouts: unlicensed & lapsed-without-history blocked (403 licen
   await assert.rejects(
     updateProjectMeta(w.env, w.DB.sql.prepare("SELECT * FROM projects WHERE id = 'g_lapsed'").get(), { price_cents: 499 }),
     (e) => e.status === 403 && e.code === 'license_required',
-    'lapsed creator with ledger still cannot set paid game price',
+    'lapsed creator with sales history still cannot set paid game price',
   );
   await assert.rejects(
     setSkillPrice(w.env, S, w.DB.sql.prepare("SELECT * FROM projects WHERE id = 'g_lapsed'").get(), 999, 'console'),
     (e) => e.status === 403 && e.code === 'license_required',
-    'lapsed creator with ledger still cannot sell paid build skills',
+    'lapsed creator with sales history still cannot sell paid build skills',
   );
   seedGame(w, 'g_lapsed_paid', 'u_exp_ledger', { status: 'live', price_cents: 500 });
   await assert.rejects(
     applySale(w.env, w.DB.sql.prepare("SELECT * FROM projects WHERE id = 'g_lapsed_paid'").get(), { price_cents: 300, days: 5 }, 'console'),
     (e) => e.status === 403 && e.code === 'license_required',
-    'lapsed creator with ledger still cannot start sales',
+    'lapsed creator with sales history still cannot start sales',
   );
   const gLapsedGate = await releaseGate(
     w.env,
@@ -751,41 +726,7 @@ test('earnings & payouts: unlicensed & lapsed-without-history blocked (403 licen
     w.DB.sql.prepare("SELECT * FROM versions WHERE project_id = 'g_lapsed_paid' AND n = 1").get(),
     { mode: 'publish', deps: { settings: S, originality: async () => null } },
   );
-  assert.equal(gLapsedGate.failures.find((f) => f.id === 'license')?.code, 'license_required', 'lapsed creator with ledger still cannot publish paid game');
-
-  // Project-scoped payout delegation (/console/projects/:id/payout/* & /console/earnings/orders?project=...)
-  // enforces p.owner_id earnings access
-  const finPerms = JSON.stringify({ dev: 0, store: 0, buyers: 0, data: 0, pricing: 0, finance: 2, merge: false, publish: false });
-  seedGame(w, 'g_del_none', 'u_none', { status: 'live', price_cents: 0 });
-  seedGame(w, 'g_del_exp0', 'u_exp_zero', { status: 'live', price_cents: 0 });
-  seedGame(w, 'g_del_expL', 'u_exp_ledger', { status: 'live', price_cents: 500 });
-  seedGame(w, 'g_del_act', 'u_active', { status: 'live', price_cents: 500 });
-  for (const [pid, owner] of [['g_del_none', 'u_none'], ['g_del_exp0', 'u_exp_zero'], ['g_del_expL', 'u_exp_ledger'], ['g_del_act', 'u_active']]) {
-    w.DB.sql.prepare("INSERT INTO project_members (project_id, user_id, role, perms, added_by, created_at, updated_at) VALUES (?, 'u_fin', 'member', ?, ?, 0, 0)")
-      .run(pid, finPerms, owner);
-  }
-
-  const finApp = mountApp(w.env, { current: uFin, mfaUsed: true });
-  for (const pid of ['g_del_none', 'g_del_exp0']) {
-    for (const [method, path, body] of [
-      ['GET', `/api/console/projects/${pid}/payout/requirements`],
-      ['POST', `/api/console/projects/${pid}/payout/requirements`, {}],
-      ['PUT', `/api/console/projects/${pid}/payout/profile`, { legal_name: 'X' }],
-      ['PUT', `/api/console/projects/${pid}/payout/account`, {}],
-      ['GET', `/api/console/earnings/orders?project=${pid}`],
-      ['GET', `/api/console/earnings/orders.csv?project=${pid}`],
-    ]) {
-      const res = await jsonReq(finApp, method, path, body);
-      assert.equal(res.status, 403, `delegation ${method} ${path} must reject when owner lacks earnings access`);
-      assert.equal((await res.json()).code, 'license_required');
-    }
-  }
-  for (const pid of ['g_del_expL', 'g_del_act']) {
-    assert.equal((await jsonReq(finApp, 'GET', `/api/console/earnings/orders?project=${pid}`)).status, 200);
-    assert.equal((await jsonReq(finApp, 'GET', `/api/console/earnings/orders.csv?project=${pid}`)).status, 200);
-    const profRes = await jsonReq(finApp, 'PUT', `/api/console/projects/${pid}/payout/profile`, { legal_name: 'X' });
-    assert.notEqual((await profRes.json()).code, 'license_required', `delegated profile on ${pid} passes owner earnings access gate`);
-  }
+  assert.equal(gLapsedGate.failures.find((f) => f.id === 'license')?.code, 'license_required', 'lapsed creator with sales history still cannot publish paid game');
 
   // When creator_fee_required is off, unlicensed user gets earnings access
   await putSettings(w.env, { creator_fee_required: false });
@@ -805,7 +746,7 @@ test('Creator AI Assistant, team invitations, and hosting jams stay license-only
   const uLic = seedUser(w.DB, 'u_lic', { creator: 1, creator_plan: 'term', creator_until: nowMs + 30 * DAY });
   const uAdmin = seedUser(w.DB, 'u_admin', { role: 'admin', creator: 0 });
   seedUser(w.DB, 'u_invitee', { email: 'invitee@example.test', creator: 0 });
-  w.DB.sql.prepare("INSERT INTO creator_ledger (user_id, kind, amount_cents, ref, available_at, created_at) VALUES ('u_exp_hist', 'sale', 500, 'p_h', 1, 1)").run();
+  w.DB.sql.prepare("INSERT INTO purchases (id, user_id, project_id, owner_id, price_cents, fee_cents, net_cents, provider, provider_ref, status, created_at) VALUES ('p_h', 'u_free', 'g_h', 'u_exp_hist', 500, 50, 450, 'stripe', 'cs_h', 'paid', 1)").run();
 
   // 5a. Creator AI Assistant (mayUseAssistant + HTTP /api/assistant/sessions)
   assert.equal(mayUseAssistant(uFree, true, nowMs), false);
@@ -867,8 +808,8 @@ test('Creator AI Assistant, team invitations, and hosting jams stay license-only
   const uWinner = seedUser(w.DB, 'u_cash_winner', { creator: 0 });
   assert.equal(await hasEarningsAccess(w.env, uWinner), false);
   w.DB.sql.prepare("INSERT INTO jams (id, slug, host_id, kind, title, theme, criteria, starts_at, ends_at, voting_ends_at, featured, status, created_at) VALUES ('j_cash', 'cash-jam', 'u_admin', 'jam', 'Cash Jam', 'Gold', '[\"Fun\"]', 1, 2, 3, 1, 'active', 0)").run();
-  w.DB.sql.prepare("INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_pence, created_at) VALUES ('pr_cash', 'j_cash', 'first', 'overall', 'creator', 1, 1, 'cash_gbp', '{\"en\":\"1st\"}', 25000, 0)").run();
-  w.DB.sql.prepare("INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_pence, status, created_at, updated_at) VALUES ('aw_cash', 'j_cash', 'pr_cash', 'g_inv_free', 'u_cash_winner', 'creator', 1, 'cash_gbp', 25000, 'awaiting_claim', 0, 0)").run();
+  w.DB.sql.prepare("INSERT INTO jam_prizes (id, jam_id, slot_key, track, recipient_role, rank_from, rank_to, kind, label_i18n, amount_cents, created_at) VALUES ('pr_cash', 'j_cash', 'first', 'overall', 'creator', 1, 1, 'cash', '{\"en\":\"1st\"}', 25000, 0)").run();
+  w.DB.sql.prepare("INSERT INTO jam_awards (id, jam_id, prize_id, project_id, user_id, recipient_role, rank, kind, amount_cents, status, created_at, updated_at) VALUES ('aw_cash', 'j_cash', 'pr_cash', 'g_inv_free', 'u_cash_winner', 'creator', 1, 'cash', 25000, 'awaiting_claim', 0, 0)").run();
   assert.equal(await hasEarningsAccess(w.env, uWinner), true, 'cash_gbp jam_awards grants earnings access without a creator license');
   assert.equal(await hasEarningsAccessById(w.env, 'u_cash_winner'), true);
 });

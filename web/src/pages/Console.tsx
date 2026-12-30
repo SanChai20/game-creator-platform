@@ -1,6 +1,6 @@
 // Creator Console (/console): quiet software dashboard with .ap-head, .ap-stats, .ap-cards project grid, readiness & agents.
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { ago, api, date, Fail, Link, num, price, t, gbp, useAct, useApp, useData, count } from '../lib';
+import { ago, api, date, Fail, Link, num, price, t, usd, useAct, useApp, useData, count } from '../lib';
 import { Badge, Button, Icon, ListPager, Notice, Segmented, Select, Stat, StatusBadge, keyStyle } from '../ui';
 import { Skeleton, Sk, SkBtn, SkT } from '../ui/skeleton';
 import { ConnectChoice } from './Creators';
@@ -39,7 +39,7 @@ function ConsoleHeading({ name, earningsAccess }: { name?: string; earningsAcces
       </div>
       <div className="acts">
         {earningsAccess
-          ? <Button to="/console/earnings"><Icon kind="coin" />{t('Earnings and payouts', '收益与提现')}</Button>
+          ? <Button to="/console/earnings"><Icon kind="coin" />{t('Sales', '销售')}</Button>
           : <Button to="/license"><Icon kind="key" />{t('Creator license', '创作者许可')}</Button>}
         <Button to="/console/workbench" variant="primary"><Icon kind="wand" />{t('Open Workbench', '打开工作台')}</Button>
       </div>
@@ -137,7 +137,7 @@ function OwnerConsole() {
 
       {u.license?.plan === 'term' && u.license.until && u.license.until - Date.now() < 30 * 86400000 && (
         <Notice tone="info" title={t('Your creator license ends on {date}', '你的创作者许可将于 {date} 到期', { date: date(u.license.until) })} actions={<Button size="sm" to="/license">{t('View license', '查看许可')}</Button>}>
-          {t('After that you can still manage and publish free games and withdraw existing earnings; paid-game updates, pricing, the creator assistant, team invitations and hosting jams pause until you get a new license. Your live games stay live.', '到期后你仍可管理和发布免费游戏，并提现已有收益；付费游戏更新、定价与促销、创作者助手、团队邀请和主办活动会暂停，直到获取新许可。已上线的游戏会继续保持在线。')}
+          {t('After that you can still manage and publish free games and open your selling account; paid-game updates, pricing, the creator assistant, team invitations and hosting jams pause until you get a new license. Your live games stay live.', '到期后你仍可管理和发布免费游戏，并进入你的收款商户账户；付费游戏更新、定价与促销、创作者助手、团队邀请和主办活动会暂停，直到获取新许可。已上线的游戏会继续保持在线。')}
         </Notice>
       )}
       {u.creator && !me?.two_factor && <ProtectNotice />}
@@ -149,14 +149,14 @@ function OwnerConsole() {
         <Stat label={t('Plays', '游玩次数')} value={num(stats.total_plays)} sub={`${num(stats.total_minutes)} ${t('minutes played', '分钟游玩时长')}`} />
         {earningsAccess ? (
           <>
-            <Stat label={t('Game sales', '游戏销量')} value={num(data.sales.n)} sub={`${gbp(data.sales.net)} ${t('earned', '累计收益')}`} />
-            <Stat to="/creator-store" label={t('Skill sales', '技能销量')} value={num(data.skill_sales?.n || 0)} sub={`${gbp(data.skill_sales?.net || 0)} ${t('earned', '累计收益')}`} />
-            <Stat to="/console/earnings" label={t('Payouts', '提现')} value={data.user?.seller_ready ? t('Profile added', '已填写资料') : t('Not set up', '未设置')} sub={data.user?.seller_ready ? t('Manage under Sales', '前往销售页管理') : t('Needed to withdraw earnings', '提现收益时需要')} />
+            <Stat label={t('Game sales', '游戏销量')} value={num(data.sales.n)} sub={`${usd(data.sales.net)} ${t('earned', '累计收益')}`} />
+            <Stat to="/creator-store" label={t('Skill sales', '技能销量')} value={num(data.skill_sales?.n || 0)} sub={`${usd(data.skill_sales?.net || 0)} ${t('earned', '累计收益')}`} />
+            <Stat to="/console/earnings" label={t('Selling account', '收款商户账户')} value={data.user?.seller_ready ? t('Ready', '已就绪') : t('Not ready', '未就绪')} sub={data.user?.seller_ready ? t('Players can pay you', '玩家可以向你付款') : t('Needed to sell games and skills', '出售游戏和技能前需要开通')} />
           </>
         ) : (
           <>
             <Stat to="/creator-store" label={t('Skills shared', '已分享技能')} value={num(stats.skills_shared || 0)} sub={t('In the Creator Store', '在创作者商店中')} />
-            <Stat to="/license" label={t('Creator license', '创作者许可')} value={t('Free tier', '免费创作')} sub={t('Upgrade for paid games, AI assistant and payouts', '升级解锁付费游戏、AI 助手与提现')} />
+            <Stat to="/license" label={t('Creator license', '创作者许可')} value={t('Free tier', '免费创作')} sub={t('Upgrade for paid games and the AI assistant', '升级解锁付费游戏与 AI 助手')} />
           </>
         )}
       </div>
@@ -374,12 +374,12 @@ export const ConsoleSkeleton = ({ nag, name, earningsAccess }: { nag?: boolean; 
         <>
           <Stat label={t('Game sales', '游戏销量')} value={<SkT w={30} />} sub={<><SkT w={48} /> {t('earned', '累计收益')}</>} />
           <Stat label={t('Skill sales', '技能销量')} value={<SkT w={30} />} sub={<><SkT w={48} /> {t('earned', '累计收益')}</>} />
-          <Stat label={t('Payouts', '提现')} value={<SkT w={70} />} sub={<SkT w={90} />} />
+          <Stat label={t('Selling account', '收款商户账户')} value={<SkT w={70} />} sub={<SkT w={90} />} />
         </>
       ) : (
         <>
           <Stat label={t('Skills shared', '已分享技能')} value={<SkT w={30} />} sub={t('In the Creator Store', '在创作者商店中')} />
-          <Stat label={t('Creator license', '创作者许可')} value={t('Free tier', '免费创作')} sub={t('Upgrade for paid games, AI assistant and payouts', '升级解锁付费游戏、AI 助手与提现')} />
+          <Stat label={t('Creator license', '创作者许可')} value={t('Free tier', '免费创作')} sub={t('Upgrade for paid games and the AI assistant', '升级解锁付费游戏与 AI 助手')} />
         </>
       )}
     </div>

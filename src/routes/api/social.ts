@@ -3,6 +3,7 @@ import { AppError, notFound, type Env, type Project, type User } from '../../env
 import { clientNet, ipHash, isGuestId, loginIdOf, rateLimit, requireUser, type Ctx } from '../../auth';
 import { CONFIRM_WINDOW_MS } from '../../email-auth';
 import { hasStrongFactor, requireMfa } from '../../mfa';
+import type {} from '../../sandbox/stage';
 import { actingJudge, assertJamJudge, findJamJudge, getJudgeView, saveJuryRanking, saveJuryScore } from '../../jam-jury';
 import { uaHashOf } from '../../risk';
 import { accessFor } from '../../collab';
@@ -497,15 +498,18 @@ api.get('/jams/:slug/judge', async (c) => {
     loginIdOf(c.req.raw, c.get('site')),
   ]);
   const sessionSite = c.get('site') === 'admin' ? 'admin' : 'app';
-  const sess = sid
+  const sbxSso = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
+    ? await (await import('../../sandbox/access')).isSandboxAccessSso(c.env, c.req.raw, me, c.get('site'))
+    : false;
+  const sess = !sbxSso && sid
     ? await c.env.DB.prepare('SELECT mfa_at FROM sessions WHERE id = ? AND site = ?').bind(sid, sessionSite).first<{ mfa_at: number | null }>()
     : null;
-  const mfaVerified = !!(mfaSetup && sess?.mfa_at && sess.mfa_at + CONFIRM_WINDOW_MS >= now());
+  const mfaVerified = sbxSso || !!(mfaSetup && sess?.mfa_at && sess.mfa_at + CONFIRM_WINDOW_MS >= now());
   c.header('cache-control', 'private, no-store');
   return c.json({
     jam: localized[0],
     ...view,
-    mfa_setup: mfaSetup,
+    mfa_setup: sbxSso || mfaSetup,
     mfa_verified: mfaVerified,
   });
 });
