@@ -4,6 +4,7 @@ import { AppError, type Env } from './env';
 import { loginIdOf, requireUser, type Ctx } from './auth';
 import { CONFIRM_WINDOW_MS, confirmWindowFor, confirmedUntil } from './email-auth';
 import { now } from './util';
+import { isAdminAccessSso } from './cf-access';
 import type {} from './sandbox/stage';
 
 /**
@@ -24,6 +25,7 @@ export async function requireMfa(c: Ctx): Promise<void> {
   if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
     if (await (await import('./sandbox/access')).isSandboxAccessSso(c.env, c.req.raw, u, c.get('site'))) return;
   }
+  if (await isAdminAccessSso(c.env, c.req.raw, u, c.get('site'))) return;
   if (!(await hasStrongFactor(c.env, u))) throw new AppError(403, 'Turn on two-factor sign-in or add a passkey on your account page first. Changing your email and opening your selling account need one.', 'mfa_setup_required');
   const id = await loginIdOf(c.req.raw, c.get('site'));
   const site = c.get('site') === 'admin' ? 'admin' : 'app';
@@ -37,7 +39,12 @@ export async function requireMfa(c: Ctx): Promise<void> {
  * remove the owner's (audit A-02). An account with no factor yet sets up its first one with the emailed confirmation.
  */
 export async function requireMfaIfStrong(c: Ctx): Promise<void> {
-  if (await hasStrongFactor(c.env, requireUser(c))) await requireMfa(c);
+  const u = requireUser(c);
+  if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+    if (await (await import('./sandbox/access')).isSandboxAccessSso(c.env, c.req.raw, u, c.get('site'))) return;
+  }
+  if (await isAdminAccessSso(c.env, c.req.raw, u, c.get('site'))) return;
+  if (await hasStrongFactor(c.env, u)) await requireMfa(c);
 }
 
 export async function stepUpByFactor(c: Ctx): Promise<boolean> {
@@ -50,6 +57,7 @@ export async function requireConfirmed(c: Ctx): Promise<void> {
   if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
     if (await (await import('./sandbox/access')).isSandboxAccessSso(c.env, c.req.raw, u, c.get('site'))) return;
   }
+  if (await isAdminAccessSso(c.env, c.req.raw, u, c.get('site'))) return;
   if (await stepUpByFactor(c)) return requireMfa(c);
   if (!(await confirmedUntil(c.env, await loginIdOf(c.req.raw, c.get('site')), now(), confirmWindowFor(c.get('site'))))) {
     throw new AppError(403, 'Confirm it is you first.', 'confirm_required');

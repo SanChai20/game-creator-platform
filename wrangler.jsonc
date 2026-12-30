@@ -94,7 +94,12 @@
     "STRIPE_API_BASE": "https://api.stripe.com",
     // the AI Gateway every Workers AI call goes through (Cloudflare dashboard > AI > AI Gateway); "" calls Workers AI
     // directly. A name with no gateway behind it falls back to direct calls and logs the miss (src/ai-gateway.ts).
-    "AI_GATEWAY_ID": "hearthcade"
+    "AI_GATEWAY_ID": "hearthcade",
+    // Production Admin (`admin.hearthcade.com`) Cloudflare Access SSO (src/cf-access.ts): strictly admin site only,
+    // human allowlisted email matched against existing active `role='admin'` row in D1; AUD is disjoint from Sandbox.
+    "CF_ACCESS_TEAM_DOMAIN": "proud-meadow-e01c.cloudflareaccess.com",
+    "CF_ACCESS_AUD": "b608e597228222f7481efc56b23b727c031446ac26f427682eec71c7558cc4c5",
+    "ADMIN_EMAILS": "danuberiverferryman@gmail.com"
   }
   // Secrets (wrangler secret put …):
   //   SESSION_SECRET          signs play tokens and consent cookies (required)

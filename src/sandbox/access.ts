@@ -10,27 +10,13 @@ import { PLUGIN_UI_LABEL, PLUGIN_UI_PATH } from '../plugin-ui';
 import { PROFILE_TEXT, limitText, normalizedName, textLength } from '../public-text.js';
 import { resolveSiteOrigins, type Site } from '../sites';
 import { now, sha256 } from '../util';
+import {
+  parseAccessList,
+  resetCfAccessJwksCache as resetSharedCfAccessJwksCache,
+  verifyCfAccessClaims,
+  type CfAccessVerifyResult as SharedCfAccessVerifyResult,
+} from '../cf-access';
 import { hasPaytestKeyAuth, hasSandboxControlAuth } from './guards';
-
-interface JwksEntry {
-  keys: JsonWebKey[];
-  fetchedAt: number;
-}
-
-const JWKS_TTL_MS = 5 * 60_000;
-const JWKS_REFRESH_MIN_MS = 30_000;
-
-let jwksCache: Map<string, JwksEntry> | null = null;
-function getJwksCache(): Map<string, JwksEntry> {
-  if (!jwksCache) jwksCache = new Map();
-  return jwksCache;
-}
-
-let verifyMemo: WeakMap<Request, { envKey: string; promise: Promise<CfAccessVerifyResult> }> | null = null;
-function getVerifyMemo(): WeakMap<Request, { envKey: string; promise: Promise<CfAccessVerifyResult> }> {
-  if (!verifyMemo) verifyMemo = new WeakMap();
-  return verifyMemo;
-}
 
 let ssoUserByRequest: WeakMap<Request, string> | null = null;
 function getSsoUserMap(): WeakMap<Request, string> {
@@ -39,195 +25,31 @@ function getSsoUserMap(): WeakMap<Request, string> {
 }
 
 export function resetCfAccessJwksCache(): void {
-  if (jwksCache) jwksCache.clear();
-  verifyMemo = null;
+  resetSharedCfAccessJwksCache();
   ssoUserByRequest = null;
 }
 
-function decodeB64UrlBytes(b64u: string): Uint8Array | null {
-  if (!b64u || !/^[A-Za-z0-9_-]+$/.test(b64u)) return null;
-  try {
-    const pad = b64u.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(b64u.length / 4) * 4, '=');
-    const bin = atob(pad);
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
-  } catch {
-    return null;
-  }
-}
-
-function decodeB64UrlJson<T = Record<string, unknown>>(b64u: string): T | null {
-  const bytes = decodeB64UrlBytes(b64u);
-  if (!bytes) return null;
-  try {
-    return JSON.parse(new TextDecoder().decode(bytes)) as T;
-  } catch {
-    return null;
-  }
-}
-
-function normalizeTeamDomain(raw?: string | null): string | null {
-  const s = String(raw || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '').toLowerCase();
-  if (!s || !/^[a-z0-9][a-z0-9.-]*[a-z0-9]$/.test(s) || s.includes('..')) return null;
-  return s;
-}
-
-function parseList(raw?: string | null): string[] {
-  return String(raw || '').split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
-}
-
-async function loadJwks(teamDomain: string, fetchImpl: typeof fetch, forceRefresh = false): Promise<JsonWebKey[]> {
-  const cache = getJwksCache();
-  const t = Date.now();
-  const cached = cache.get(teamDomain);
-  if (cached && !forceRefresh && t - cached.fetchedAt < JWKS_TTL_MS) {
-    return cached.keys;
-  }
-  if (cached && forceRefresh && t - cached.fetchedAt < JWKS_REFRESH_MIN_MS) {
-    return cached.keys;
-  }
-  const res = await fetchImpl(`https://${teamDomain}/cdn-cgi/access/certs`, {
-    headers: { accept: 'application/json' },
-    signal: AbortSignal.timeout(8000),
-  }).catch(() => null);
-  if (!res?.ok) return cached?.keys || [];
-  const data = await res.json<{ keys?: JsonWebKey[] }>().catch(() => null);
-  const keys = Array.isArray(data?.keys) ? data.keys : [];
-  if (keys.length) cache.set(teamDomain, { keys, fetchedAt: t });
-  return keys;
-}
-
-export interface CfAccessVerifyResult {
-  ok: boolean;
-  email?: string;
+export interface CfAccessVerifyResult extends SharedCfAccessVerifyResult {
   commonName?: string;
-  reason?: string;
 }
 
 /**
- * Cryptographically verifies a Cloudflare Access `Cf-Access-Jwt-Assertion` JWT against the team's JWKS
- * (`https://<teamDomain>/cdn-cgi/access/certs`), checking RS256 signature, `iss`, `aud`, `exp`/`nbf`/`iat`,
- * and optional `ADMIN_EMAILS` allowlist. Always fails closed when `CF_ACCESS_TEAM_DOMAIN` or `CF_ACCESS_AUD`
- * is unset; never trusts raw `cf-access-authenticated-user-email` headers.
+ * Sandbox Cloudflare Access JWT verifier: delegates RS256 JWKS & claim verification to shared `src/cf-access.ts`
+ * (`verifyCfAccessClaims`) and enforces Sandbox allowlists (`SANDBOX_ADMIN_EMAILS` / `ADMIN_EMAILS` for human
+ * admins, plus `CF_ACCESS_SERVICE_CLIENT_ID` `common_name` for Sandbox CI/smoke Service Tokens).
  */
-export async function verifyCfAccessJwt(
+export async function verifySandboxCfAccessJwt(
   req: Request,
   env: Partial<Pick<Env, 'CF_ACCESS_TEAM_DOMAIN' | 'CF_ACCESS_AUD' | 'SANDBOX_ADMIN_EMAILS' | 'ADMIN_EMAILS' | 'CF_ACCESS_SERVICE_CLIENT_ID'>>,
   opts: { fetchImpl?: typeof fetch; nowSec?: number } = {},
 ): Promise<CfAccessVerifyResult> {
-  const canMemo = opts.fetchImpl === undefined && opts.nowSec === undefined;
-  if (canMemo) {
-    const envKey = [
-      env.CF_ACCESS_TEAM_DOMAIN || '',
-      env.CF_ACCESS_AUD || '',
-      env.SANDBOX_ADMIN_EMAILS || '',
-      env.ADMIN_EMAILS || '',
-      env.CF_ACCESS_SERVICE_CLIENT_ID || '',
-    ].join('|');
-    const memo = getVerifyMemo();
-    const hit = memo.get(req);
-    if (hit && hit.envKey === envKey) return hit.promise;
-    const promise = verifyCfAccessJwtUncached(req, env, opts);
-    memo.set(req, { envKey, promise });
-    return promise;
-  }
-  return verifyCfAccessJwtUncached(req, env, opts);
-}
+  const claims = await verifyCfAccessClaims(req, env, opts);
+  if (!claims.ok) return claims;
 
-async function verifyCfAccessJwtUncached(
-  req: Request,
-  env: Partial<Pick<Env, 'CF_ACCESS_TEAM_DOMAIN' | 'CF_ACCESS_AUD' | 'SANDBOX_ADMIN_EMAILS' | 'ADMIN_EMAILS' | 'CF_ACCESS_SERVICE_CLIENT_ID'>>,
-  opts: { fetchImpl?: typeof fetch; nowSec?: number } = {},
-): Promise<CfAccessVerifyResult> {
-  const teamDomain = normalizeTeamDomain(env.CF_ACCESS_TEAM_DOMAIN);
-  const expectedAuds = parseList(env.CF_ACCESS_AUD);
-  if (!teamDomain || !expectedAuds.length) return { ok: false, reason: 'access_unconfigured' };
-
-  const token = (req.headers.get('cf-access-jwt-assertion') || '').trim()
-    || (readCookie(req, 'CF_Authorization') || '').trim();
-  if (!token) return { ok: false, reason: 'missing_jwt' };
-
-  const parts = token.split('.');
-  if (parts.length !== 3 || !parts.every(Boolean)) return { ok: false, reason: 'malformed_jwt' };
-  const [hPart, pPart, sPart] = parts as [string, string, string];
-
-  const header = decodeB64UrlJson<{ alg?: string; kid?: string }>(hPart);
-  const payload = decodeB64UrlJson<{
-    iss?: string;
-    aud?: string | string[];
-    exp?: number;
-    nbf?: number;
-    iat?: number;
-    email?: string;
-    common_name?: string;
-  }>(pPart);
-  const sigBytes = decodeB64UrlBytes(sPart);
-  if (!header || !payload || !sigBytes) return { ok: false, reason: 'invalid_encoding' };
-  if (header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) {
-    return { ok: false, reason: 'unsupported_alg' };
-  }
-
-  const nowSec = opts.nowSec ?? Math.floor(Date.now() / 1000);
-  const expectedIss = `https://${teamDomain}`;
-  const iss = String(payload.iss || '').replace(/\/+$/, '').toLowerCase();
-  if (iss !== expectedIss) return { ok: false, reason: 'iss_mismatch' };
-
-  const tokenAuds = Array.isArray(payload.aud)
-    ? payload.aud.map(String)
-    : typeof payload.aud === 'string' ? [payload.aud] : [];
-  if (!tokenAuds.some((a) => expectedAuds.includes(a))) return { ok: false, reason: 'aud_mismatch' };
-
-  if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp) || payload.exp <= nowSec) {
-    return { ok: false, reason: 'expired' };
-  }
-  if (typeof payload.nbf === 'number' && payload.nbf > nowSec + 60) {
-    return { ok: false, reason: 'not_yet_valid' };
-  }
-  if (typeof payload.iat === 'number' && payload.iat > nowSec + 60) {
-    return { ok: false, reason: 'future_iat' };
-  }
-
-  const fetchImpl = opts.fetchImpl || globalThis.fetch;
-  let keys = await loadJwks(teamDomain, fetchImpl, false);
-  let match = keys.find((k) => (k as { kid?: string }).kid === header.kid);
-  if (!match) {
-    keys = await loadJwks(teamDomain, fetchImpl, true);
-    match = keys.find((k) => (k as { kid?: string }).kid === header.kid);
-  }
-  if (!match || match.kty !== 'RSA' || typeof match.n !== 'string' || typeof match.e !== 'string') {
-    return { ok: false, reason: 'kid_not_found' };
-  }
-
-  let cryptoKey: CryptoKey;
-  try {
-    // Strip `ext` (and extraneous JWK fields): Cloudflare Access JWKS entries with `"ext": true`
-    // throw in `workerd` when imported with `extractable: false`.
-    const rsaJwk: JsonWebKey = { kty: 'RSA', n: match.n, e: match.e, alg: 'RS256' };
-    cryptoKey = await crypto.subtle.importKey(
-      'jwk',
-      rsaJwk,
-      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
-      false,
-      ['verify'],
-    );
-  } catch {
-    return { ok: false, reason: 'jwk_import_failed' };
-  }
-
-  const signingInput = new TextEncoder().encode(`${hPart}.${pPart}`);
-  const validSig = await crypto.subtle.verify(
-    'RSASSA-PKCS1-v1_5',
-    cryptoKey,
-    sigBytes as BufferSource,
-    signingInput,
-  ).catch(() => false);
-  if (!validSig) return { ok: false, reason: 'invalid_signature' };
-
-  const email = String(payload.email || '').trim().toLowerCase();
-  const commonName = String(payload.common_name || '').trim();
-  const adminEmails = parseList(env.SANDBOX_ADMIN_EMAILS || env.ADMIN_EMAILS).map((x) => x.toLowerCase());
-  const serviceClients = parseList(env.CF_ACCESS_SERVICE_CLIENT_ID).map((x) => x.toLowerCase());
+  const email = String(claims.payload.email || '').trim().toLowerCase();
+  const commonName = String(claims.payload.common_name || '').trim();
+  const adminEmails = parseAccessList(env.SANDBOX_ADMIN_EMAILS || env.ADMIN_EMAILS).map((x) => x.toLowerCase());
+  const serviceClients = parseAccessList(env.CF_ACCESS_SERVICE_CLIENT_ID).map((x) => x.toLowerCase());
   if (!adminEmails.length && !serviceClients.length) {
     return { ok: false, reason: 'identity_allowlist_unconfigured' };
   }
@@ -239,6 +61,8 @@ async function verifyCfAccessJwtUncached(
   return { ok: true, ...(emailAllowed ? { email } : {}), ...(serviceAllowed ? { commonName } : {}) };
 }
 
+export { verifySandboxCfAccessJwt as verifyCfAccessJwt };
+
 /**
  * Sandbox-only SSO resolution: maps a cryptographically verified human allowlisted Cloudflare Access JWT
  * (`access.ok && access.email`) to an active admin user row in D1 (lazily created via idempotent `INSERT OR IGNORE`).
@@ -247,7 +71,7 @@ async function verifyCfAccessJwtUncached(
  */
 export async function sandboxAccessUserFromRequest(env: Env, req: Request, site?: Site): Promise<User | null> {
   if (!env.DB) return null;
-  const access = await verifyCfAccessJwt(req, env);
+  const access = await verifySandboxCfAccessJwt(req, env);
   if (!access.ok || !access.email) return null;
 
   const email = access.email.toLowerCase();
@@ -287,7 +111,7 @@ export async function isSandboxAccessSso(
   // refuse if an explicit session cookie is present so cookie-authenticated test users never inherit Access SSO MFA.
   const sites = resolveSiteOrigins(env, new URL(req.url));
   if (sessionToken(req, site, sites.split ? sites.rootDomain : undefined)) return false;
-  const access = await verifyCfAccessJwt(req, env);
+  const access = await verifySandboxCfAccessJwt(req, env);
   return !!(access.ok && access.email && user.email.toLowerCase() === access.email.toLowerCase());
 }
 
@@ -366,7 +190,7 @@ export async function enforceSandboxEntryGate(req: Request, env: Partial<Env>): 
   if (hasPaytestKeyAuth(req, env as Pick<Env, 'PAYTEST_KEY'>)) return null;
 
   // 5. Cryptographically verified Cloudflare Access JWT (fails closed when unconfigured)
-  const access = await verifyCfAccessJwt(req, env);
+  const access = await verifySandboxCfAccessJwt(req, env);
   if (access.ok) return null;
 
   // 6. Game-host (*--sandbox.hearthcade.app) and plugin-ui iframe (plugin-ui--sandbox.hearthcade.app) requests:

@@ -73,7 +73,9 @@ const FORBIDDEN_IN_PROD = [
   'function assertSandboxStripe',
   'function assertSandboxStripeEvent',
   'function enforceSandboxEntryGate',
-  'function verifyCfAccessJwt',
+  'function verifySandboxCfAccessJwt',
+  'SANDBOX_ADMIN_EMAILS',
+  'CF_ACCESS_SERVICE_CLIENT_ID',
   'function hasVerifiedAdminSession',
   'function sandboxAccessUserFromRequest',
   'function isSandboxAccessSso',
@@ -195,7 +197,24 @@ try {
     console.error(`[FAIL] assistant/wrangler.sandbox.jsonc must have 0 cron triggers (got ${JSON.stringify(sbxAssistantCfg.triggers.crons)}).`);
     process.exit(1);
   }
-  console.log('[PASS] Sandbox cost-controlled AI config invariants verified (ai paired with hearthcade-sandbox, 0 browser, 0 send_email, 0 assistant crons).');
+  const prodSandboxVars = Object.keys(prodPlatformCfg.vars || {}).filter((k) => k.startsWith('SANDBOX_') || k === 'CF_ACCESS_SERVICE_CLIENT_ID');
+  if (prodSandboxVars.length) {
+    console.error(`[FAIL] wrangler.jsonc must not contain sandbox-only vars: ${prodSandboxVars.join(', ')}`);
+    process.exit(1);
+  }
+  const parseAuds = (v) => String(v || '').split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
+  const prodAuds = parseAuds(prodPlatformCfg.vars?.CF_ACCESS_AUD);
+  const sbxAuds = parseAuds(sbxPlatformCfg.vars?.CF_ACCESS_AUD);
+  if (!prodAuds.length || !sbxAuds.length) {
+    console.error('[FAIL] Both wrangler.jsonc and wrangler.sandbox.jsonc must define non-empty vars.CF_ACCESS_AUD.');
+    process.exit(1);
+  }
+  const overlappingAuds = prodAuds.filter((a) => sbxAuds.includes(a));
+  if (overlappingAuds.length) {
+    console.error(`[FAIL] wrangler.jsonc and wrangler.sandbox.jsonc must have disjoint CF_ACCESS_AUD values, found overlap: ${overlappingAuds.join(', ')}`);
+    process.exit(1);
+  }
+  console.log('[PASS] Sandbox cost-controlled AI config & disjoint CF_ACCESS_AUD invariants verified (ai paired with hearthcade-sandbox, 0 browser, 0 send_email, 0 assistant crons, disjoint Access AUDs, 0 SANDBOX_* vars in prod).');
 
   // 1. Production platform Worker bundle: ZERO sandbox/mock/paytest tokens and ZERO .wasm files
   const prodPlatformDir = join(tmpRoot, 'prod-platform');

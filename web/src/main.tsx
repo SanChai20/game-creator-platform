@@ -1245,7 +1245,16 @@ function App() {
     return wrapWithShell(<RouteSkeleton path={sk} brand={shell.brand} site={site} user={hint} notFound={<NotFound />} />, hint, shell.brand, () => {}, true);
   }
 
-  const logout = async () => { await api('/auth/logout', { method: 'POST' }).catch(() => {}); announceAuth(); await refresh(); navigate('/'); };
+  const logout = async () => {
+    const res = await api<{ ok?: boolean; logout_url?: string }>('/auth/logout', { method: 'POST' }).catch(() => null);
+    announceAuth();
+    if (res?.logout_url && res.logout_url.startsWith('/cdn-cgi/access/logout')) {
+      location.assign(res.logout_url);
+      return;
+    }
+    await refresh();
+    navigate('/');
+  };
   const brand = state.config.settings.brand_name as string;
   const routes = (
     <RouteFrame>

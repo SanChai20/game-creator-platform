@@ -35,6 +35,9 @@ export const FORBIDDEN_RL_NAMESPACES = new Set([
   '5201', '5202', '5203', '5204', '5205',
 ]);
 export const FORBIDDEN_AI_GATEWAY_IDS = new Set(['hearthcade']);
+export const FORBIDDEN_CF_ACCESS_AUDS = new Set([
+  'b608e597228222f7481efc56b23b727c031446ac26f427682eec71c7558cc4c5',
+]);
 
 export function isValidSandboxAiGatewayId(id) {
   const s = String(id || '').trim();
@@ -197,6 +200,14 @@ export function assertSandboxConfig(cfg, configLabel = 'wrangler.sandbox.jsonc',
     }
   }
   if (vars.GAMES_BUCKET && FORBIDDEN_R2_BUCKETS.has(vars.GAMES_BUCKET)) issues.push(`vars.GAMES_BUCKET "${vars.GAMES_BUCKET}" is forbidden`);
+  if (vars.CF_ACCESS_AUD) {
+    const auds = String(vars.CF_ACCESS_AUD).split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
+    for (const aud of auds) {
+      if (FORBIDDEN_CF_ACCESS_AUDS.has(aud)) {
+        issues.push(`vars.CF_ACCESS_AUD "${aud}" overlaps production admin Access AUD`);
+      }
+    }
+  }
   if ('CF_API_TOKEN' in vars) issues.push('vars.CF_API_TOKEN must be omitted in sandbox');
   if ('VERIFIER_URL' in vars) issues.push('vars.VERIFIER_URL must be omitted in sandbox');
   if ('WISE_API_BASE' in vars) issues.push('vars.WISE_API_BASE is forbidden on Stripe Connect + USD sandbox');

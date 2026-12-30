@@ -5,6 +5,7 @@ import { AppError, type Env, type User } from './env';
 import { hmacHex, now, rid, sha256, token, safeEqual } from './util';
 import { withLicense } from './license';
 import { resolveSiteOrigins, type Site, type SiteOrigins } from './sites';
+import { adminAccessUserFromRequest } from './cf-access';
 import type {} from './sandbox/stage';
 
 const SESSION_DAYS = 30;
@@ -111,6 +112,9 @@ export async function userFromRequest(env: Env, req: Request, site?: Site): Prom
   activeLoginMap.set(req, null);
   if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
     return (await import('./sandbox/access')).sandboxAccessUserFromRequest(env, req, site);
+  }
+  if (site === 'admin') {
+    return adminAccessUserFromRequest(env, req, site);
   }
   return null;
 }

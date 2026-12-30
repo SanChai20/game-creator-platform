@@ -96,7 +96,7 @@ export function registerV1OpenApiRoutes(): void {
   reg('post', '/api/v1/auth/passkey/login', 'Authenticate with a WebAuthn passkey', 'Auth', 'none');
   reg('post', '/api/v1/auth/logout', 'Sign out current session and close social sockets', 'Auth', 'session', {
     operationId: 'logoutSession',
-    responses: { 200: { description: 'Signed out', schema: okSchema } },
+    responses: { 200: { description: 'Signed out', schema: s.object({ ok: s.boolean(), logout_url: s.string().optional() }) } },
   });
   reg('post', '/api/v1/auth/handoff', 'Issue cross-site authentication handoff token', 'Auth');
   reg('post', '/api/v1/auth/handoff/redeem', 'Redeem cross-site authentication handoff token', 'Auth', 'none');

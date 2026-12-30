@@ -6,6 +6,7 @@ import { AppError, bad, notFound, type Env, type User } from '../env';
 import { ChallengeError, clearDaily, schedule as dailySchedule, setDaily } from '../challenges.js';
 import { loginIdOf, requireAdmin, type AppVariables } from '../auth';
 import { hasStrongFactor, requireMfa } from '../mfa';
+import { isAdminAccessSso } from '../cf-access';
 import type {} from '../sandbox/stage';
 import { freeSkillShared, keptFeeSql, keptGrossSql, keptNetSql, liftTakedown, recordPurchase } from '../earnings';
 import { adminRefund, adminRefundRequests, adminRefundRequestsPage, decideRefund, failedRefunds, resolveFailedRefund, setRefundReview, stripePay } from '../refunds';
@@ -68,7 +69,8 @@ admin.use('*', async (c, next) => {
       const sbxSso = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
         ? await (await import('../sandbox/access')).isSandboxAccessSso(c.env, c.req.raw, me, c.get('site'))
         : false;
-      if (!sbxSso) {
+      const accessSso = sbxSso || (await isAdminAccessSso(c.env, c.req.raw, me, c.get('site')));
+      if (!accessSso) {
         if (!(await hasStrongFactor(c.env, me))) throw new AppError(403, 'Admin changes need two-factor sign-in or a passkey on your account. Add one on your account page, then try again.', 'admin_strong_auth');
         const id = await loginIdOf(c.req.raw, c.get('site'));
         const sessionSite = c.get('site') === 'admin' ? 'admin' : 'app';
@@ -89,7 +91,8 @@ admin.use('*', async (c, next) => {
   const sbxSso = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
     ? await (await import('../sandbox/access')).isSandboxAccessSso(c.env, c.req.raw, me, c.get('site'))
     : false;
-  if (!sbxSso) {
+  const accessSso = sbxSso || (await isAdminAccessSso(c.env, c.req.raw, me, c.get('site')));
+  if (!accessSso) {
     if (s.admin_strong_auth && !me.totp_enabled_at && !(await c.env.DB.prepare('SELECT 1 FROM passkeys WHERE user_id = ? LIMIT 1').bind(me.id).first()))
       throw new AppError(403, 'Admin changes need two-factor sign-in or a passkey on your account. Add one on your account page, then try again.', 'admin_strong_auth');
     const sensitive = adminSensitive(path);

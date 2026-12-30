@@ -111,7 +111,23 @@ test('platform configs maintain 1:1 runtime parity while isolating all stateful 
   assert.equal(sbxPlatform.vars.CF_ACCESS_AUD, '5678f662f54b8836c33bb3276afa2bb511a3318bddd07f3c6a20168e8d770f47');
   assert.equal(sbxPlatform.vars.SANDBOX_ADMIN_EMAILS, 'sanchai20@163.com,danuberiverferryman@gmail.com');
   assert.equal(sbxPlatform.vars.CF_ACCESS_SERVICE_CLIENT_ID, 'e2350845aa3d1348abe35190623e23a1.access');
-  assert.equal(Object.hasOwn(prodPlatform.vars, 'CF_ACCESS_TEAM_DOMAIN'), false, 'prod wrangler.jsonc must not carry sandbox Access vars');
+
+  // Production Admin Cloudflare Access SSO vars (strictly disjoint AUD from sandbox, ZERO SANDBOX_* / service-client vars)
+  assert.equal(prodPlatform.vars.CF_ACCESS_TEAM_DOMAIN, 'proud-meadow-e01c.cloudflareaccess.com');
+  assert.equal(prodPlatform.vars.CF_ACCESS_AUD, 'b608e597228222f7481efc56b23b727c031446ac26f427682eec71c7558cc4c5');
+  assert.equal(prodPlatform.vars.ADMIN_EMAILS, 'danuberiverferryman@gmail.com');
+  assert.notEqual(prodPlatform.vars.CF_ACCESS_AUD, sbxPlatform.vars.CF_ACCESS_AUD, 'prod and sandbox CF_ACCESS_AUD must be disjoint');
+  const prodAudSet = new Set(String(prodPlatform.vars.CF_ACCESS_AUD).split(/[\s,]+/).filter(Boolean));
+  const sbxAudList = String(sbxPlatform.vars.CF_ACCESS_AUD).split(/[\s,]+/).filter(Boolean);
+  for (const aud of sbxAudList) {
+    assert.equal(prodAudSet.has(aud), false, `CF_ACCESS_AUD overlap between prod and sandbox: ${aud}`);
+  }
+  assert.deepEqual(
+    Object.keys(prodPlatform.vars).filter((k) => k.startsWith('SANDBOX_')),
+    [],
+    'prod wrangler.jsonc must have zero SANDBOX_* vars',
+  );
+  assert.equal(Object.hasOwn(prodPlatform.vars, 'CF_ACCESS_SERVICE_CLIENT_ID'), false, 'prod wrangler.jsonc must never carry CF_ACCESS_SERVICE_CLIENT_ID');
   assert.equal(sbxPlatform.vars.AI_GATEWAY_ID, 'hearthcade-sandbox', 'sandbox must route AI strictly through hearthcade-sandbox AI Gateway');
   assert.notEqual(sbxPlatform.vars.AI_GATEWAY_ID, prodPlatform.vars.AI_GATEWAY_ID, 'sandbox AI_GATEWAY_ID must differ from prod');
   assert.equal(Object.hasOwn(sbxPlatform.vars, 'WISE_API_BASE'), false, 'WISE_API_BASE must not exist on Connect branch');
@@ -221,6 +237,10 @@ test('sandbox-guard rejects all production hosts, gcp-staging, live Stripe secre
   assert.throws(() => assertSandboxConfig({ ...sbxPlatform, queues: { producers: [{ queue: 'q', binding: 'Q' }] } }, 'bad-q'), (e) => e.exitCode === 2);
   assert.throws(() => assertSandboxConfig({ ...sbxPlatform, hyperdrive: [{ binding: 'HD', id: 'x' }] }, 'bad-hd'), (e) => e.exitCode === 2);
   assert.throws(() => assertSandboxConfig({ ...sbxPlatform, analytics_engine_datasets: [{ binding: 'AE' }] }, 'bad-ae'), (e) => e.exitCode === 2);
+  assert.throws(
+    () => assertSandboxConfig({ ...sbxPlatform, vars: { ...sbxPlatform.vars, CF_ACCESS_AUD: prodPlatform.vars.CF_ACCESS_AUD } }, 'bad-prod-aud'),
+    (e) => e.exitCode === 2,
+  );
   assert.throws(
     () => assertSandboxConfig({ ...sbxPlatform, vars: { ...sbxPlatform.vars, CF_API_TOKEN: 'cf-tok' } }, 'bad-cf-token'),
     (e) => e.exitCode === 2,

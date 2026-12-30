@@ -20,6 +20,7 @@ import { AppError, type Env, type User } from './env';
 // @ts-ignore plain JS module
 import { describeError } from './error-catalog.js';
 import { loginIdOf, rateLimit, sessionToken, userFromRequest, type AppVariables } from './auth';
+import { isAdminAccessSso } from './cf-access';
 import { CONFIRM_WINDOW_MS, checkCode, confirmedUntil, markConfirmed, safeNext, startCode } from './email-auth';
 import { checkFactorCode } from './two-factor';
 import { sendAuthMail } from './auth-mail';
@@ -1131,6 +1132,16 @@ app.all('*', async (c) => {
   }
   const path = rawPath.replace(/\/+$/, '') || '/';
   const siteKind = c.get('site'), sites = c.get('sites'), metaOrigin = siteKind === 'creator' ? sites.creator : siteKind === 'admin' ? sites.admin : sites.play;
+  if (siteKind === 'admin' && (method === 'GET' || method === 'HEAD') && (path === '/login' || path === '/signup')) {
+    if (typeof __HC_STAGE__ === 'undefined' || __HC_STAGE__ !== 'sandbox') {
+      const reqUrl = new URL(c.req.url);
+      const u = await userFromRequest(c.env, c.req.raw, siteKind);
+      if (u && (await isAdminAccessSso(c.env, c.req.raw, u, siteKind))) {
+        const nextParam = safeNext(reqUrl.searchParams.get('next'));
+        return c.redirect(nextParam || '/', 302);
+      }
+    }
+  }
   if (siteKind === 'admin' && (path === '/signup' || path === '/verify')) return c.redirect('/login', 302);
   if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox' && method === 'GET' && path === '/login') {
     const reqUrl = new URL(c.req.url);
