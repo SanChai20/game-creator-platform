@@ -182,6 +182,20 @@ v2.core.account.closed
 `STRIPE_ACCOUNTS_WEBHOOK_SECRET`. The admin health panel shows whether each one is set, what the key can read, and which
 endpoints Stripe has.
 
+#### Retired production secrets (unused after the 2026-12-30 Connect + USD cutover)
+
+The following secrets remain stored on `game-creator-platform` for now as a rollback/reference safeguard (the archived GBP + Wise
+plan lives on `backup/main-gbp-wise-2026-12-30`), but **nothing in the live Connect + USD codebase reads them** and they can be
+safely deleted via `npx wrangler secret delete <NAME>` once live stability is confirmed:
+
+- `WISE_API_BASE` — retired Wise API base URL (Wise payouts removed)
+- `WISE_API_TOKEN` — retired Wise API token (Wise payouts removed)
+- `WISE_PROFILE_ID` — retired Wise business profile ID (Wise payouts removed)
+- `WISE_WEBHOOK_PUBLIC_KEY` — retired Wise webhook RSA public key (`/webhooks/wise` removed)
+- `DIDIT_API_KEY` — retired Didit KYC API key (identity checks delegated to Stripe Express)
+- `DIDIT_WORKFLOW_ID` — retired Didit KYC workflow ID (identity checks delegated to Stripe Express)
+- `IDENTITY_REF_KEY` — retired HMAC key for local KYC document fingerprints (`identity_checks` dropped)
+
 ### 5. The platform's own bank account
 
 The commission and the license sales land in the platform's Stripe balance in US dollars. If the platform account has no
