@@ -41,7 +41,7 @@ Sandbox exists to prove Live behavior. Every core product domain below MUST rema
 
 | Surface | Live (`wrangler.jsonc`) | Sandbox (`wrangler.sandbox.jsonc`) | Why It Diverges |
 | --- | --- | --- | --- |
-| **Workers** | `game-creator-platform`, `hearthcade-assistant` | `game-creator-platform-sandbox`, `hearthcade-assistant-sandbox` | Standalone configs (`wrangler.sandbox.jsonc`, `assistant/wrangler.sandbox.jsonc`) prevent Wrangler `--env` mistakes from ever hitting production. |
+| **Workers** | `game-creator-platform`, `hearthcade-assistant`, `hearthcade-compute` | `game-creator-platform-sandbox`, `hearthcade-assistant-sandbox`, `hearthcade-compute-sandbox` | Standalone configs (`wrangler.sandbox.jsonc`, `assistant/wrangler.sandbox.jsonc`, `compute/wrangler.sandbox.jsonc`) prevent Wrangler `--env` mistakes from ever hitting production. |
 | **Workers Builds Branch** | `main` ONLY | `sandbox` ONLY (`previews_enabled: false`) | Branch-decoupled deploys guarantee `sandbox` pushes can never deploy to Live and `main` stays clean Live. |
 | **Hosts (Zero-ACM)** | `hearthcade.com`, `creator.hearthcade.com`, `admin.hearthcade.com`, `*.hearthcade.app` | `sandbox.hearthcade.com`, `creator-sandbox.hearthcade.com`, `admin-sandbox.hearthcade.com`, `*--sandbox.hearthcade.app/*` (`GAME_HOST_SUFFIX="--sandbox"`) | Single-level subdomains covered by Cloudflare Universal SSL ($0 ACM); `*--sandbox.hearthcade.app/*` outranks production's wildcard route. |
 | **Storage & Rate Limits** | `gcp-db`, `gcp-games`, `gcp-oauth`, RL `4201`–`4205` | `gcp-sandbox-db`, `gcp-sandbox-games`, `gcp-sandbox-oauth`, RL `6201`–`6205` | Complete stateful isolation; identical rate-limit quotas and periods with zero cross-environment interference. |
@@ -123,10 +123,9 @@ Some capabilities — notably **real LLM response quality / tool-calling accurac
 
 ### 3.4 Active Feature-Branch Delta Currently on `sandbox`
 
-As of the owner's 2026-12-22 decision, `sandbox` (aligned with `feature/stripe-connect-usd`) currently carries the **Stripe Connect Accounts v2 Direct Charges + 100% USD** payment architecture (`migrations/0900_connect_usd.sql`, `docs/connect-usd.md`, `src/sellers.ts`, `src/platform-fees.ts`, `src/seller-countries.js`, Connect-adapted `paytest/`), whereas `main` remains on the **GBP + Wise payouts + self-managed tax** architecture (archived in `backup/wise-gbp-payouts-self-managed-tax`).
+`sandbox` carries the **Stripe Connect Accounts v2 Direct Charges + 100% USD** payment architecture (`migrations/0900_connect_usd.sql`, `docs/connect-usd.md`, `src/sellers.ts`, `src/platform-fees.ts`, `src/seller-countries.js`, Connect-adapted `paytest/`), converged with `main`'s Rust/Wasm compute worker (`compute/`, `crates/`, `cli/`) and SEO hardening (`e6510e38`). Pre-cutover GBP + Wise `main` (`e645d4cf`) is backed up on `backup/main-gbp-wise-2026-12-30` (earlier 2026-12-22 snapshot: `backup/wise-gbp-payouts-self-managed-tax`).
 
-- **Never merge `sandbox` directly into `main`** while this feature-branch delta is active unless the owner explicitly approves switching Live to Connect + USD.
-- Never apply `migrations/0900_connect_usd.sql` to production `gcp-db`.
+- **Never merge `sandbox` directly into `main`** or apply `migrations/0900_connect_usd.sql` to production `gcp-db` until the owner explicitly triggers Phase B live cutover (and sets `STRIPE_CONNECT_WEBHOOK_SECRET` / `STRIPE_ACCOUNTS_WEBHOOK_SECRET` + Connect-enabled `STRIPE_SECRET_KEY` on `game-creator-platform`).
 
 ---
 
@@ -138,7 +137,7 @@ As of the owner's 2026-12-22 decision, `sandbox` (aligned with `feature/stripe-c
 
 | Category | Exact Paths |
 | --- | --- |
-| **Standalone Sandbox Wrangler Configs** | `wrangler.sandbox.jsonc`, `assistant/wrangler.sandbox.jsonc` |
+| **Standalone Sandbox Wrangler Configs** | `wrangler.sandbox.jsonc`, `assistant/wrangler.sandbox.jsonc`, `compute/wrangler.sandbox.jsonc` |
 | **Sandbox Runtime Modules (`__HC_STAGE__ === 'sandbox'` DCE-isolated)** | `src/sandbox/access.ts`, `src/sandbox/ai.ts`, `src/sandbox/control.ts`, `src/sandbox/faults.ts`, `src/sandbox/guards.ts`, `src/sandbox/mocks.ts`, `src/sandbox/norulo.ts`, `src/sandbox/stage.ts` |
 | **Migrated Connect+USD Paytest Harness (`/t/*`)** | `paytest/**` (`paytest/harness.ts`, `paytest/console.ts`, `paytest/index.ts`, `paytest/run.sh`, `paytest/deploy.sh`, `paytest/report.mjs`, `paytest/README.md`, `paytest/tsconfig.json`, `paytest/tests/**`) |
 | **Sandbox Operational Scripts** | `scripts/sandbox-deploy.mjs`, `scripts/sandbox-guard.mjs`, `scripts/sandbox-reset.mjs`, `scripts/sandbox-seed.mjs`, `scripts/sandbox-verify-dce.mjs`, `scripts/smoke-sandbox.sh`, `scripts/e2e/sandbox-full.mjs`, `scripts/e2e/gamejury-sandbox.mjs` |
@@ -154,8 +153,9 @@ Every production file below contains only strictly guarded `if (typeof __HC_STAG
 
 #### C. Live-Only Production Configs (NEVER modify for Sandbox work)
 
-- `wrangler.jsonc` (`__HC_STAGE__ = "production"`, `gcp-db`, `gcp-games`, `gcp-oauth`, `hearthcade.com` routes, `send_email`)
+- `wrangler.jsonc` (`__HC_STAGE__ = "production"`, `gcp-db`, `gcp-games`, `gcp-oauth`, `hearthcade.com` routes, `send_email`, `hearthcade-assistant`, `hearthcade-compute`)
 - `assistant/wrangler.jsonc` (`__HC_STAGE__ = "production"`, `hearthcade-assistant`)
+- `compute/wrangler.jsonc` (`__HC_STAGE__ = "production"`, `hearthcade-compute`, `gcp-games`)
 
 ### 4.2 Sync Protocol: `main` -> `sandbox` (Bringing Live Changes into Sandbox)
 

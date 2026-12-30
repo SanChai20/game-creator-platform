@@ -2,8 +2,8 @@
 
 HearthCade strictly decouples **Production (Live)** and **Sandbox** by Git branch across both **GitHub Actions** and **Cloudflare Workers Builds**:
 
-- **`main` branch -> Production (Live) ONLY** (`game-creator-platform`, `hearthcade-assistant`, `gcp-db`, `gcp-games`, `gcp-oauth`). Non-`main` branches can NEVER touch production Workers, D1/R2/KV, or live secrets.
-- **`sandbox` branch -> Sandbox ONLY** (`game-creator-platform-sandbox`, `hearthcade-assistant-sandbox`, `gcp-sandbox-db`, `gcp-sandbox-games`, `gcp-sandbox-oauth`, Stripe Test keys).
+- **`main` branch -> Production (Live) ONLY** (`game-creator-platform`, `hearthcade-assistant`, `hearthcade-compute`, `gcp-db`, `gcp-games`, `gcp-oauth`). Non-`main` branches can NEVER touch production Workers, D1/R2/KV, or live secrets.
+- **`sandbox` branch -> Sandbox ONLY** (`game-creator-platform-sandbox`, `hearthcade-assistant-sandbox`, `hearthcade-compute-sandbox`, `gcp-sandbox-db`, `gcp-sandbox-games`, `gcp-sandbox-oauth`, Stripe Test keys).
 
 All new features and fixes are developed and verified in **`sandbox`** first, pass live Sandbox Smoke / E2E / `paytest` suites, and only then promote via Pull Request to **`main`**.
 
@@ -13,7 +13,7 @@ All new features and fixes are developed and verified in **`sandbox`** first, pa
 | --- | --- | --- |
 | **Cloudflare Workers Builds (Production)** | Push to `main` ONLY | Builds, runs `typecheck` + `sandbox:verify-dce` + `npm test`, checks `gcp-db` migrations, and deploys `game-creator-platform` (and `hearthcade-assistant` on `assistant/**` changes). |
 | **Cloudflare Workers Builds (Sandbox)** | Push to `sandbox` ONLY | Builds, runs `typecheck` + `sandbox:verify-dce`, checks `gcp-sandbox-db` migrations, and deploys `game-creator-platform-sandbox` (and `hearthcade-assistant-sandbox` on `assistant/**` changes). |
-| `.github/workflows/test.yml` | `pull_request`, `push` (`branches-ignore: [main]`), `workflow_dispatch` | Runs `build`, `typecheck`, `sandbox:verify-dce`, 4-config Wrangler `--dry-run`, sharded `npm test`, and Chromium `npm run test:browser` on PRs and non-`main` branches (including `sandbox` and feature branches). |
+| `.github/workflows/test.yml` | `pull_request`, `push` (`branches-ignore: [main]`), `workflow_dispatch` | Runs `build`, `typecheck`, `sandbox:verify-dce`, 6-config Wrangler `--dry-run`, sharded `npm test`, and Chromium `npm run test:browser` on PRs and non-`main` branches (including `sandbox` and feature branches). |
 | `.github/workflows/capture.yml` | `pull_request` (path-filtered), `workflow_dispatch` | Cross-browser SDK capture & capture contract Playwright suites (`chromium`, `firefox`, `webkit`). |
 | `.github/workflows/scroll-keys.yml` | `pull_request` (path-filtered), `workflow_dispatch` | Cross-browser scroll-keys Playwright suite. |
 | `.github/workflows/ad-prompt.yml` | `pull_request` (path-filtered), `workflow_dispatch` | Ad consent prompt Chromium Playwright suite + screenshots artifact. |
@@ -66,7 +66,7 @@ Cloudflare Workers Builds only deploys Worker code and Static Assets — it does
 
 ### Safety Invariants (`wrangler*.jsonc` & Branch Isolation)
 
-1. **Standalone Wrangler configs**: Production uses `wrangler.jsonc` / `assistant/wrangler.jsonc` (`__HC_STAGE__="production"`). Sandbox uses standalone `wrangler.sandbox.jsonc` / `assistant/wrangler.sandbox.jsonc` (`__HC_STAGE__="sandbox"`) with 100% disjoint D1/R2/KV/RateLimit/AI Gateway/routes and zero `send_email` or `CF_API_TOKEN`.
+1. **Standalone Wrangler configs**: Production uses `wrangler.jsonc` / `assistant/wrangler.jsonc` / `compute/wrangler.jsonc` (`__HC_STAGE__="production"`). Sandbox uses standalone `wrangler.sandbox.jsonc` / `assistant/wrangler.sandbox.jsonc` / `compute/wrangler.sandbox.jsonc` (`__HC_STAGE__="sandbox"`) with 100% disjoint D1/R2/KV/RateLimit/AI Gateway/routes and zero `send_email` or `CF_API_TOKEN`. `hearthcade-compute` (`npm run deploy:compute`) and `hearthcade-compute-sandbox` (`npm run sandbox:deploy`) are deployed ahead of platform Workers whenever `compute/` or Wasm changes.
 2. **Never enable PR Preview deploys or `preview_urls`** on any Worker (`workers_dev: false`, `preview_urls: false`, `previews_enabled: false`).
 3. **Zero cross-branch deployment**: Production Workers listen strictly to `main`; Sandbox Workers listen strictly to `sandbox`. Feature branches run GitHub Actions `test.yml` only and never deploy.
 4. **Fail-closed migration & DCE gates**: Every platform deploy verifies `sandbox:verify-dce` (0 sandbox/mock/paytest symbols in production bundles) and `scripts/check-migrations.mjs` against that environment's own D1 database.

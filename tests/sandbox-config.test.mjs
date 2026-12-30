@@ -24,6 +24,8 @@ const prodPlatform = readJsoncFile(join(root, 'wrangler.jsonc'));
 const sbxPlatform = readJsoncFile(join(root, 'wrangler.sandbox.jsonc'));
 const prodAssistant = readJsoncFile(join(root, 'assistant/wrangler.jsonc'));
 const sbxAssistant = readJsoncFile(join(root, 'assistant/wrangler.sandbox.jsonc'));
+const prodCompute = readJsoncFile(join(root, 'compute/wrangler.jsonc'));
+const sbxCompute = readJsoncFile(join(root, 'compute/wrangler.sandbox.jsonc'));
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 const ciYml = readFileSync(join(root, '.github/workflows/test.yml'), 'utf8');
 
@@ -91,6 +93,11 @@ test('platform configs maintain 1:1 runtime parity while isolating all stateful 
   assert.notEqual(sbxPlatform.kv_namespaces[0].id, prodPlatform.kv_namespaces[0].id);
   assert.equal(sbxPlatform.services[0].service, 'hearthcade-assistant-sandbox');
   assert.notEqual(sbxPlatform.services[0].service, prodPlatform.services[0].service);
+  const prodComputeBinding = prodPlatform.services.find((s) => s.binding === 'COMPUTE');
+  const sbxComputeBinding = sbxPlatform.services.find((s) => s.binding === 'COMPUTE');
+  assert.equal(prodComputeBinding?.service, 'hearthcade-compute');
+  assert.equal(sbxComputeBinding?.service, 'hearthcade-compute-sandbox');
+  assert.notEqual(sbxComputeBinding?.service, prodComputeBinding?.service);
 
   // Sandbox vars invariants (strictly Connect + USD; ZERO Wise/TaxBandits vars)
   assert.equal(sbxPlatform.vars.DEPLOY_DRIVER, 'shared');
@@ -139,6 +146,26 @@ test('assistant configs maintain 1:1 runtime parity with disjoint sandbox bindin
   assert.notEqual(sbxAssistant.vars.AI_GATEWAY_ID, prodAssistant.vars.AI_GATEWAY_ID, 'sandbox assistant AI_GATEWAY_ID must differ from prod');
 
   assert.equal(assertSandboxConfig(sbxAssistant, 'assistant/wrangler.sandbox.jsonc'), true);
+});
+
+test('compute configs maintain 1:1 runtime parity with disjoint R2 buckets and zero external routes', () => {
+  assert.equal(prodCompute.name, 'hearthcade-compute');
+  assert.equal(sbxCompute.name, 'hearthcade-compute-sandbox');
+  assert.equal(prodCompute.define?.__HC_STAGE__, '"production"');
+  assert.equal(sbxCompute.define?.__HC_STAGE__, '"sandbox"');
+  assert.equal(sbxCompute.main, prodCompute.main);
+  assert.equal(sbxCompute.compatibility_date, prodCompute.compatibility_date);
+  assert.deepEqual(sbxCompute.compatibility_flags, prodCompute.compatibility_flags);
+  assert.equal(prodCompute.workers_dev, false);
+  assert.equal(prodCompute.preview_urls, false);
+  assert.equal(sbxCompute.workers_dev, false);
+  assert.equal(sbxCompute.preview_urls, false);
+  assert.deepEqual(sbxCompute.rules, prodCompute.rules);
+  assert.deepEqual(sbxCompute.limits, prodCompute.limits);
+  assert.equal(prodCompute.r2_buckets[0].bucket_name, 'gcp-games');
+  assert.equal(sbxCompute.r2_buckets[0].bucket_name, 'gcp-sandbox-games');
+  assert.notEqual(sbxCompute.r2_buckets[0].bucket_name, prodCompute.r2_buckets[0].bucket_name);
+  assert.equal(assertSandboxConfig(sbxCompute, 'compute/wrangler.sandbox.jsonc', { requireProvisionedIds: true }), true);
 });
 
 test('sandbox-guard rejects all production hosts, gcp-staging, live Stripe secrets, prod IDs, and forbidden legacy vars', () => {
@@ -231,6 +258,8 @@ test('package.json scripts, CI workflow dry-run + DCE gate, .gitattributes, and 
   assert.match(ciYml, /--config wrangler\.sandbox\.jsonc/);
   assert.match(ciYml, /--config assistant\/wrangler\.jsonc/);
   assert.match(ciYml, /--config assistant\/wrangler\.sandbox\.jsonc/);
+  assert.match(ciYml, /--config compute\/wrangler\.jsonc/);
+  assert.match(ciYml, /--config compute\/wrangler\.sandbox\.jsonc/);
 
   const gitattrs = readFileSync(join(root, '.gitattributes'), 'utf8');
   assert.match(gitattrs, /\*\.sh\s+text\s+eol=lf/);
