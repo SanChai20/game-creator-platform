@@ -15,6 +15,7 @@ import { listingLangs } from '../../listing';
 import { pageLang } from '../../consent-text';
 import { writeChecked } from '../../ai';
 import { counterInfo, receiveCounter, receiveNotice, type NoticeInput } from '../../copyright';
+import { verifyTurnstile, type TurnstilePayload } from '../../turnstile';
 import type {} from '../../sandbox/stage';
 import { parsePage } from '../../paging';
 import { now } from '../../util';
@@ -936,24 +937,9 @@ api.post('/copyright/notices', async (c) => {
   const net = clientNet(c.req.raw);
   await rateLimit(c.env, 'copyright:' + net, 5, 3600);
   const b = await c.req
-    .json<NoticeInput & { turnstile_token?: unknown; 'cf-turnstile-response'?: unknown }>()
-    .catch(() => ({} as NoticeInput & { turnstile_token?: unknown; 'cf-turnstile-response'?: unknown }));
-  const turnstileSecret = (c.env as any).TURNSTILE_SECRET_KEY;
-  if (turnstileSecret) {
-    const token = String(b.turnstile_token || b['cf-turnstile-response'] || c.req.header('cf-turnstile-response') || '').trim();
-    if (!token) throw new AppError(400, 'Please complete the human verification challenge.', 'turnstile_required');
-    const form = new URLSearchParams({ secret: String(turnstileSecret), response: token });
-    const ip = c.req.header('cf-connecting-ip');
-    if (ip) form.set('remoteip', ip);
-    const verifyRes = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox')
-      ? await (await import('../../sandbox/mocks')).mockSandboxTurnstileFetch(c.env, token).catch(() => null)
-      : await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
-          method: 'POST',
-          body: form,
-        }).catch(() => null);
-    const verify = verifyRes ? await verifyRes.json<{ success?: boolean }>().catch(() => null) : null;
-    if (!verify?.success) throw new AppError(403, 'Verification challenge failed. Please try again.', 'turnstile_failed');
-  }
+    .json<NoticeInput & TurnstilePayload>()
+    .catch(() => ({} as NoticeInput & TurnstilePayload));
+  await verifyTurnstile(c.env, c.req.raw, b);
   return c.json(await receiveNotice(c.env, b, { userId: c.get('user')?.id ?? null, net }));
 });
 

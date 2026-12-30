@@ -6,7 +6,7 @@
 
 Creators sell on their **own Stripe account**, in **US dollars**. HearthCade (Horylo LLC) runs the store and the checkout
 and takes one commission from each payment. It never holds creators' money, so it has no balances, withdrawals, bank
-details, identity checks or creator tax forms of its own.
+details, identity checks or US 1099-K creator tax forms of its own.
 
 Stripe's side (permissions, webhooks, Dashboard settings, the sandbox) is in [stripe.md](stripe.md). The risk rules are in
 [risk-model.md](risk-model.md).
@@ -42,7 +42,7 @@ refunds, disputes, webhook inbox and admin queues stay, and the creator's accoun
    `payment_intent_data.application_fee_amount` = the commission.
 4. **Payment.** The sale is recorded once, by whichever comes first: the buyer coming back or the webhook.
 5. **The creator's money** is in their Stripe balance. Stripe pays it out to their bank on their own schedule; the creator
-   sees balance, payouts, tax forms and disputes in the dashboard opened from Sales. HearthCade shows sales, commission
+   sees balance, payouts, tax forms (where applicable, e.g. US Form 1099-K) and disputes in the dashboard opened from Sales. HearthCade shows sales, commission
    and refunds per game and per buyer, from its own purchase rows.
 
 For a $10.00 game at the default commission: the buyer pays $10.00, HearthCade takes $1.00, Stripe takes its processing fee
@@ -112,9 +112,11 @@ Disputes on creator licenses are the platform's own and go to the admins.
 ## Where creators can sell
 
 `src/seller-countries.js` lists 40 countries: the US, the UK, Canada, Australia, New Zealand, Hong Kong, Japan, Singapore,
-Mexico, Switzerland, Gibraltar, and the EU and EEA countries Stripe offers. Each one must **also** be turned on in the
-Stripe Dashboard (Settings, Connect, Onboarding options, Countries). The admin setting `seller_countries` can only shorten
-the list.
+Mexico, Switzerland, Gibraltar, and the EU and EEA countries Stripe offers. Stripe's US Express Dashboard lists 42 countries
+(these 40 plus UAE and Thailand), but HearthCade intentionally keeps 40 because UAE and Thailand are incompatible with
+HearthCade's individual-only Direct Charges + application fee model. Each of the 40 must **also** be turned on in the
+Stripe Dashboard (Settings, Connect, Onboarding options, Countries) — uncheck `AE` and `TH` there to match. The admin
+setting `seller_countries` can only shorten the list.
 
 Creators who live elsewhere can publish free games, but cannot sell. The ones most likely to be missed:
 
@@ -122,9 +124,10 @@ Creators who live elsewhere can publish free games, but cannot sell. The ones mo
 | --- | --- |
 | Mainland China | Stripe opens no accounts there |
 | India | Stripe India is by invitation, and its accounts cannot sell abroad through a foreign platform |
-| Brazil | a platform outside Brazil cannot take a commission from Brazilian accounts |
-| UAE, Thailand | Stripe's support has to enable them for a platform |
-| Malaysia | not offered to this platform for onboarding |
+| Brazil | a platform outside Brazil cannot take a commission (`application_fee_amount`) from Brazilian accounts, and Express is unavailable |
+| UAE (`AE`) | Stripe UAE requires a UAE trade license / company entity and does not support `entity_type: 'individual'`; Express onboarding is not self-serve |
+| Thailand (`TH`) | Stripe prohibits US platforms from collecting `application_fee_amount` on Direct Charges for Thai accounts; Express onboarding is not self-serve |
+| Malaysia (`MY`) | US platforms cannot offer full-service Express accounts or collect cross-border `application_fee_amount` for Malaysian accounts |
 
 The buyer of a creator license declares where they live first. If selling accounts are closed there, the page advises
 against buying and asks for an explicit yes (`src/license-declaration.ts`).
@@ -156,7 +159,7 @@ Made while building this branch. Each is easy to change, except the first.
 
 | Choice | Why | Where |
 | --- | --- | --- |
-| Direct charges, not transfers | the version that passed the sandbox; Stripe carries losses, tax forms and payouts | the whole plan |
+| Direct charges, not transfers | the version that passed the sandbox; Stripe carries losses, US 1099-K tax forms and payouts | the whole plan |
 | Commission 10% / 5% / 5% | `main` takes 15% / 8% / 15%, but there the platform pays the card fee | the three settings above |
 | No penalty after a confirmed violation | `main` keeps back up to 20% of unpaid earnings; here there are none to keep it from | [risk-model.md](risk-model.md) |
 | High risk stops new sales | `main` holds withdrawals; here the only thing to stop is a new sale | [risk-model.md](risk-model.md) |
@@ -165,13 +168,25 @@ Made while building this branch. Each is easy to change, except the first.
 
 ## Tax: a question for a tax adviser
 
-Creators are the sellers and answer for the taxes on their sales. Stripe reports US creators' payments to the IRS (1099-K).
-HearthCade calculates tax only on its own sale, the creator license (`stripe_tax_enabled`).
+Creators are the sellers and answer for the taxes on their sales. Under Direct Charges (`fees_collector: "stripe"`),
+Stripe handles US tax information collection and reports eligible US creators' payments to the IRS (Form 1099-K) where
+US law requires it; Stripe does not routinely collect Form W-8BEN or issue local annual income tax forms for non-US
+creators (it only requests a W-8 if an account shows US indicia). HearthCade calculates tax only on its own sale, the
+creator license (`stripe_tax_enabled`), and collects W-9/W-8BEN separately only for manual Game Jam cash prizes paid by
+Horylo LLC outside Stripe (`src/prize-payee.ts`).
 
-**Not settled.** Some laws can still make a store that runs the checkout responsible for the buyer's tax, even when somebody
-else is the seller: US *marketplace facilitator* laws in most states, and the EU and UK rules on electronic services sold
-through a platform. The Creator Distribution Agreement allows HearthCade to add such a tax at checkout. The code does not do
-it for creators' sales. Ask a tax adviser before going live.
+**Not settled — confirm two areas with a tax adviser before scaling paid sales:**
+
+1. **Indirect / buyer transaction tax:** Some laws can still make a store that runs the checkout responsible for the
+   buyer's tax even when somebody else is the seller — US *marketplace facilitator* laws in most states, and the EU and UK
+   rules on electronic services sold through a platform. The Creator Distribution Agreement allows HearthCade to add such
+   a tax at checkout. The code does not do it for creators' sales.
+2. **International digital platform tax reporting (OECD MRDP / SERR):** Platform-operator reporting rules apply to the
+   platform (Horylo LLC), not Stripe, even under Direct Charges, and Stripe does not collect seller local tax IDs or file
+   these reports automatically. In particular, **Australia's Sharing Economy Reporting Regime (SERR)** explicitly covers
+   intangible digital goods, software and games (and Australia is one of HearthCade's 40 seller countries). Confirm SERR
+   obligations and verify digital-goods scope under EU DAC7, UK HMRC, Canada Part XX and New Zealand MRDP with a tax
+   adviser.
 
 ## Switching to this plan
 

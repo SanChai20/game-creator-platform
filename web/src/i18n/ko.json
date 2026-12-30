@@ -7187,7 +7187,7 @@
   "These refunds failed after they were sent. The buyer keeps the game and the sale counts again. Settle it with the buyer, then mark each one resolved.": "이 환불은 보낸 뒤 실패했습니다. 구매자는 게임을 유지하고 판매는 다시 집계됩니다. 구매자와 해결한 뒤 하나씩 해결됨으로 표시하세요.",
   "Selling accounts": "판매 계정",
   "About selling accounts": "판매 계정 안내",
-  "Every sale is paid to the creator's own Stripe account, and our commission comes out of it at that moment. Stripe checks who they are, pays them out and issues their tax forms. An account that does not take payments sells nothing here until the creator completes it. A creator who reports a change they did not make locks the way into their account; unlock it once you know it is them.": "모든 판매 대금은 크리에이터 본인의 Stripe 계정으로 직접 들어가며, 플랫폼 수수료는 결제 시점에 차감됩니다. 본인 확인, 지급, 세금 양식은 Stripe가 처리합니다. 결제를 받을 수 없는 계정은 크리에이터가 정보를 채울 때까지 판매할 수 없습니다. 본인이 하지 않은 변경을 신고한 크리에이터는 계정으로 가는 경로가 잠깁니다. 본인임을 확인한 뒤 해제하세요.",
+  "Every sale is paid to the creator's own Stripe account, and our commission comes out of it at that moment. Stripe checks who they are, pays them out and issues US tax forms such as Form 1099-K where US law requires them. An account that does not take payments sells nothing here until the creator completes it. A creator who reports a change they did not make locks the way into their account; unlock it once you know it is them.": "모든 판매 대금은 크리에이터 본인의 Stripe 계정으로 직접 들어가며, 플랫폼 수수료는 결제 시점에 차감됩니다. 본인 확인, 지급, 그리고 미국 법령상 필요한 경우 Form 1099-K 등 미국 세금 양식 발급은 Stripe가 처리합니다. 결제를 받을 수 없는 계정은 크리에이터가 정보를 채울 때까지 판매할 수 없습니다. 본인이 하지 않은 변경을 신고한 크리에이터는 계정으로 가는 경로가 잠깁니다. 본인임을 확인한 뒤 해제하세요.",
   "Open them in Stripe": "Stripe에서 열기",
   "No creator matches.": "일치하는 크리에이터가 없습니다.",
   "No creator sells yet.": "아직 판매하는 크리에이터가 없습니다.",

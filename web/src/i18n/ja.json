@@ -7187,7 +7187,7 @@
   "These refunds failed after they were sent. The buyer keeps the game and the sale counts again. Settle it with the buyer, then mark each one resolved.": "これらの返金は送信後に失敗しました。購入者はゲームを保持し、販売は再び計上されます。購入者と解決してから、それぞれを解決済みにしてください。",
   "Selling accounts": "販売アカウント",
   "About selling accounts": "販売アカウントについて",
-  "Every sale is paid to the creator's own Stripe account, and our commission comes out of it at that moment. Stripe checks who they are, pays them out and issues their tax forms. An account that does not take payments sells nothing here until the creator completes it. A creator who reports a change they did not make locks the way into their account; unlock it once you know it is them.": "すべての売上はクリエイター本人の Stripe アカウントに直接支払われ、当社の手数料はその時点で差し引かれます。本人確認、入金、税務書類は Stripe が担当します。支払いを受け付けられないアカウントは、クリエイターが手続きを終えるまで販売できません。身に覚えのない変更を報告したクリエイターは、アカウントへの入口がロックされます。本人と確認できてから解除してください。",
+  "Every sale is paid to the creator's own Stripe account, and our commission comes out of it at that moment. Stripe checks who they are, pays them out and issues US tax forms such as Form 1099-K where US law requires them. An account that does not take payments sells nothing here until the creator completes it. A creator who reports a change they did not make locks the way into their account; unlock it once you know it is them.": "すべての売上はクリエイター本人の Stripe アカウントに直接支払われ、当社の手数料はその時点で差し引かれます。本人確認、入金、および米国法で義務付けられる場合の Form 1099-K などの米国税務書類の発行は Stripe が担当します。支払いを受け付けられないアカウントは、クリエイターが手続きを終えるまで販売できません。身に覚えのない変更を報告したクリエイターは、アカウントへの入口がロックされます。本人と確認できてから解除してください。",
   "Open them in Stripe": "Stripe で開く",
   "No creator matches.": "一致するクリエイターはいません。",
   "No creator sells yet.": "販売しているクリエイターはまだいません。",

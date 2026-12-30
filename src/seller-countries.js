@@ -1,11 +1,13 @@
 // Where a creator can open their selling account. Creators sell with Stripe direct charges on their own connected account
 // (docs/stripe.md), so the money settles in the creator's own country and currency and Stripe pays it out to their bank
 // there: no cross-border transfer from the platform is involved, and a US platform can create Express accounts in most
-// countries Stripe supports (docs.stripe.com/connect/express-accounts, stripe.com/global). Left out on purpose:
+// countries Stripe supports (docs.stripe.com/connect/express-accounts, stripe.com/global).
+// Stripe's US Express Dashboard lists 42 countries (these 40 plus AE and TH), but HearthCade opens 40 on purpose:
 //   BR  a platform outside Brazil cannot collect application fees from Brazilian accounts (docs.stripe.com/connect/direct-charges, Collect fees)
 //   IN  Stripe India is invite only, and Indian accounts cannot sell abroad through a foreign platform
-//   AE, TH  Stripe does not let platforms self-serve Express accounts there (support has to enable it)
-//   MY  not offered for Express onboarding to this platform (Settings, Connect, Onboarding options, Countries)
+//   AE  Stripe UAE requires a UAE trade license / company entity and does not support `entity_type: 'individual'`; Express onboarding is not self-serve (support.stripe.com/questions/connect-availability-in-the-uae)
+//   TH  Stripe prohibits US platforms from collecting `application_fee_amount` on Direct Charges for Thai connected accounts; Express onboarding is not self-serve (support.stripe.com/questions/stripe-thailand-support-for-marketplace)
+//   MY  US platforms cannot offer full-service Express onboarding or collect cross-border `application_fee_amount` for Malaysian accounts (Settings, Connect, Onboarding options, Countries)
 // Each country here must also be turned on for onboarding in the Stripe Dashboard (Settings, Connect, Onboarding options,
 // Countries), or Stripe refuses to create the account.
 export const SELLER_COUNTRIES = [

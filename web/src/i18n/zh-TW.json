@@ -7206,7 +7206,7 @@
   "These refunds failed after they were sent. The buyer keeps the game and the sale counts again. Settle it with the buyer, then mark each one resolved.": "這些退款送出後失敗了。買家保留遊戲，銷售重新計入。請與買家解決後逐一標記為已處理。",
   "Selling accounts": "收款商戶帳戶",
   "About selling accounts": "關於收款商戶帳戶",
-  "Every sale is paid to the creator's own Stripe account, and our commission comes out of it at that moment. Stripe checks who they are, pays them out and issues their tax forms. An account that does not take payments sells nothing here until the creator completes it. A creator who reports a change they did not make locks the way into their account; unlock it once you know it is them.": "每筆銷售直接付到創作者自己的 Stripe 帳戶，平台抽成在付款時扣除。身分驗證、撥款和稅表都由 Stripe 負責。帳戶不能收款時，創作者補齊資料前無法銷售。創作者回報非本人的變更後，進入該帳戶的入口會被鎖定；確認是本人後再解鎖。",
+  "Every sale is paid to the creator's own Stripe account, and our commission comes out of it at that moment. Stripe checks who they are, pays them out and issues US tax forms such as Form 1099-K where US law requires them. An account that does not take payments sells nothing here until the creator completes it. A creator who reports a change they did not make locks the way into their account; unlock it once you know it is them.": "每筆銷售直接付到創作者自己的 Stripe 帳戶，平台抽成在付款時扣除。身分驗證、撥款，以及依美國法律要求出具 1099-K 等美國稅表，均由 Stripe 負責。帳戶不能收款時，創作者補齊資料前無法銷售。創作者回報非本人的變更後，進入該帳戶的入口會被鎖定；確認是本人後再解鎖。",
   "Open them in Stripe": "在 Stripe 中檢視",
   "No creator matches.": "沒有符合的創作者。",
   "No creator sells yet.": "還沒有創作者在銷售。",

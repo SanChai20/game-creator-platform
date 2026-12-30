@@ -6,6 +6,7 @@ import { Badge, Button, EmptyState, Icon, KeyValue, ListPager, Notice, Segmented
 import { Skeleton, Sk, SkBtn, SkLines, SkT, SkText } from '../ui/skeleton';
 import { headingId, SkillMarkdown } from '../skill-md';
 import { useBuyConsent } from '../buy-consent';
+import { legalTitle } from '../legal-title';
 
 const PER = 24;
 // How many cards the last list showed: the loading skeleton draws as many, so nothing jumps when the list arrives.
@@ -317,6 +318,12 @@ export function SkillPage({ slug }: { slug: string }) {
               <ol style={{ paddingLeft: '1.3em', display: 'grid', gap: 6 }}>{sections.map((h) => <li key={h}>{h}</li>)}</ol>
               <p className="hc-small">{t('Build skills are non-refundable: the full skill shows the moment you pay. Only games can be refunded.', '构建技能不可退款：付款后立即显示完整技能。只有游戏可以退款。')}</p>
               <p className="hc-small">{t('About {n} words. You keep access for good, and it updates with every release of the game.', '约 {n} 词。购买后永久可用，并随游戏每次发布更新。', { n: num(Math.round(chars / 6)) })}</p>
+              {config.payments && !s.free && (
+                <p className="hc-faint fs-xs">
+                  {t('Sold by {seller}.', '由 {seller} 销售。', { seller: g.by || t('Creator', '开发者') })}{' '}
+                  <Link to="/legal/purchases" className="hc-link">{legalTitle('purchases')}</Link> · <Link to="/legal/refunds" className="hc-link">{legalTitle('refunds')}</Link>
+                </p>
+              )}
             </section>
           ) : (
             <section className="ap-panel ap-doc"><SkillMarkdown text={d.skill_md || ''} /></section>

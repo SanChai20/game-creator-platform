@@ -1,10 +1,14 @@
 # Every page of the web app asks for its own agent cluster, so Chrome puts it in a process of its own: a game frame busy
 # loading never freezes the store page around it. Pages may only be framed by the platform itself (clickjacking of
-# sign-in, purchase and consent buttons). The Worker adds the same headers to the pages it renders itself (src/index.ts).
+# sign-in, purchase and consent buttons) and send baseline security headers. The Worker adds the same headers to HTML
+# pages it renders or serves itself (src/index.ts), while Admin overrides with stricter headers and /embed/* keeps its own CSP.
 /*
   Origin-Agent-Cluster: ?1
   Content-Security-Policy: frame-ancestors 'self'
   X-Frame-Options: SAMEORIGIN
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
 
 # Build files carry a hash of their content in their name, so a name never changes meaning: kept for a year without
 # asking again. Fonts and icons keep their names across deploys, so they are kept for a while and refreshed behind.

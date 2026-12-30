@@ -1238,14 +1238,27 @@ function accessHelp(origin: string, hadToken: boolean, accessTtl: number) {
 // (<script>.<account>.workers.dev), and Chrome keeps same-site frames in one process, so a game that is busy loading
 // froze the platform page around it. An origin-keyed page gets a process of its own, and so does the game frame inside
 // it. web/public/_headers does the same for the web app's static pages, and the game runtime for game pages.
-// They also refuse to be framed by any other site (clickjacking of sign-in, purchase and consent buttons).
-function isolated(res: Response): Response {
-  if (res.headers.has('origin-agent-cluster') || !(res.headers.get('content-type') || '').includes('text/html') || res.status === 101) return res;
+// They also refuse to be framed by any other site (clickjacking of sign-in, purchase and consent buttons) and send
+// baseline security headers (nosniff, Referrer-Policy, and HSTS on https:) without overwriting stricter Admin headers
+// or permissive /embed/* CSP headers already set on the response.
+function isolated(res: Response, https = false): Response {
+  if (res.status === 101 || !(res.headers.get('content-type') || '').includes('text/html')) return res;
+  const needOac = !res.headers.has('origin-agent-cluster');
+  const needCsp = !res.headers.has('content-security-policy');
+  const csp = res.headers.get('content-security-policy') || '';
+  const needXfo = !res.headers.has('x-frame-options') && !/frame-ancestors \*/.test(csp);
+  const needNoSniff = !res.headers.has('x-content-type-options');
+  const needRef = !res.headers.has('referrer-policy');
+  const needHsts = https && !res.headers.has('strict-transport-security');
+  if (!needOac && !needCsp && !needXfo && !needNoSniff && !needRef && !needHsts) return res;
   const set = (h: Headers) => {
-    h.set('origin-agent-cluster', '?1');
-    if (!h.has('content-security-policy')) h.set('content-security-policy', "frame-ancestors 'self'");
+    if (needOac) h.set('origin-agent-cluster', '?1');
+    if (needCsp) h.set('content-security-policy', "frame-ancestors 'self'");
     // the embed card (/embed/:slug) is the one page other sites may frame: it says so in its own CSP
-    if (!h.has('x-frame-options') && !/frame-ancestors \*/.test(h.get('content-security-policy') || '')) h.set('x-frame-options', 'SAMEORIGIN');
+    if (needXfo) h.set('x-frame-options', 'SAMEORIGIN');
+    if (needNoSniff) h.set('x-content-type-options', 'nosniff');
+    if (needRef) h.set('referrer-policy', 'strict-origin-when-cross-origin');
+    if (needHsts) h.set('strict-transport-security', 'max-age=31536000; includeSubDomains');
   };
   // in place where possible, so a precompressed body keeps its encodeBody "manual" (see unlisted)
   try { set(res.headers); return res; } catch { /* headers of a fetched response */ }
@@ -1580,7 +1593,7 @@ async function handlePlatformFetch(request: Request, env: Env, ctx: ExecutionCon
       return new Response(JSON.stringify({ ...meta, device_authorization_endpoint: `${origin}/oauth/device`, grant_types_supported: [...new Set([...grants, DEVICE_GRANT])] }), { status: 200, headers: h });
     }
   }
-  return isolated(unlisted(url.pathname, res));
+  return isolated(unlisted(url.pathname, res), url.protocol === 'https:');
 }
 
 const handler = {

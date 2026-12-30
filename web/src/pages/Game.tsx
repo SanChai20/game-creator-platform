@@ -21,7 +21,6 @@ import { AgeBadge, ageLabel, Glance, LangPill, LanguagesSection, playersText, ty
 import type { Lang } from '../lib';
 import { offeredListings } from '../languages';
 import { legalTitle } from './Legal';
-import { OPERATOR } from '../operator';
 import { RefundBox, type RefundState } from '../refund-ui';
 import { VerifyEmailDialog } from '../confirm';
 import { GiftDialog, type GameGift } from '../gift-ui';
@@ -891,7 +890,7 @@ export function Game({ slug }: { slug: string }) {
                 {showRefundBox && <RefundBox st={refundSt!} title={title} onDone={reload} compact />}
                 {showSellerLegal && (
                   <p className="hc-faint fs-xs">
-                    {t('Sold by {seller}.', '由 {seller} 销售。', { seller: OPERATOR.name })} <Link to="/legal/purchases" className="hc-link">{legalTitle('purchases')}</Link> · <Link to="/legal/refunds" className="hc-link">{legalTitle('refunds')}</Link>
+                    {t('Sold by {seller}.', '由 {seller} 销售。', { seller: g.author || t('Creator', '开发者') })} <Link to="/legal/purchases" className="hc-link">{legalTitle('purchases')}</Link> · <Link to="/legal/refunds" className="hc-link">{legalTitle('refunds')}</Link>
                   </p>
                 )}
               </div>

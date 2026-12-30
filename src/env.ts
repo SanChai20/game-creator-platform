@@ -62,7 +62,9 @@ export interface Env {
   VERIFY_ORIGIN?: string;           // dev only: origin the local verifier can reach
   /** Optional Google Search Console verification tokens (comma-separated `google<16-hex>.html` file tokens and/or `<meta>` content tokens). */
   GOOGLE_SITE_VERIFICATION?: string;
-  /** Optional Cloudflare Turnstile secret key (copyright notice verification). */
+  /** Optional Cloudflare Turnstile site key exposed via /api/config (copyright notices, signup, login). */
+  TURNSTILE_SITE_KEY?: string;
+  /** Optional Cloudflare Turnstile secret key (copyright notices, signup, login). */
   TURNSTILE_SECRET_KEY?: string;
   /** Sandbox-only control plane & fault-injection bearer token (dead-code-eliminated from production). */
   SANDBOX_CONTROL_TOKEN?: string;

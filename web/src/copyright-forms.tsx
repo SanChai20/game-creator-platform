@@ -5,6 +5,7 @@
 import { useState, type ReactNode } from 'react';
 import { api, Fail, loginUrl, query, t, useApp, useData, date } from './lib';
 import { Button, Field, Input, Notice, Segmented, Textarea } from './ui';
+import { TurnstileWidget } from './turnstile';
 import type { ApiError } from './lib';
 
 type Kind = 'notice' | 'counter';
@@ -46,13 +47,22 @@ function Sent({ id, children }: { id: string; children: ReactNode }) {
 }
 
 function NoticeForm() {
-  const { user } = useApp(), f = useForm({ email: user?.email || '' });
+  const { user, config } = useApp(), f = useForm({ email: user?.email || '' });
+  const tsSiteKey = config.turnstile_site_key || null;
   const [busy, setBusy] = useState(false), [err, setErr] = useState<ApiError | null>(null), [done, setDone] = useState<string | null>(null);
+  const [tsToken, setTsToken] = useState(''), [tsReset, setTsReset] = useState(0), [tsLoadErr, setTsLoadErr] = useState(false);
   if (done) return <Sent id={done}>{t('We emailed you a copy. Our copyright agent reviews it and writes to you when it is decided.', '我们已把副本发到你的邮箱。版权代理人审核后会写信告知结果。')}</Sent>;
   const submit = async (e: { preventDefault: () => void }) => {
     e.preventDefault(); setBusy(true); setErr(null);
-    try { const r = await api<{ id: string; ids?: string[] }>('/copyright/notices', { body: { ...f.v, ...f.ticks } }); setDone((r.ids || [r.id]).join(', ')); }
-    catch (x) { setErr(x as ApiError); } finally { setBusy(false); }
+    try {
+      const r = await api<{ id: string; ids?: string[] }>('/copyright/notices', {
+        body: { ...f.v, ...f.ticks, ...(tsToken ? { turnstile_token: tsToken } : {}) },
+      });
+      setDone((r.ids || [r.id]).join(', '));
+    } catch (x) {
+      setErr(x as ApiError);
+      if (tsSiteKey) { setTsToken(''); setTsReset((n) => n + 1); }
+    } finally { setBusy(false); }
   };
   return (
     <form className="hc-col" style={{ gap: 14 }} onSubmit={submit}>
@@ -64,8 +74,9 @@ function NoticeForm() {
       <div className="hc-col" style={{ gap: 10 }}>{NOTICE_STATEMENTS.map(([k, s]) => f.tick(k, s))}</div>
       <Field label={t('Signature: type your full name', '签名：输入你的全名')}><Input required {...f.field('signature')} autoComplete="off" /></Field>
       <p className="hc-small">{t('Knowingly misrepresenting that material infringes can make you liable for damages.', '故意虚假陈述内容侵权，可能需承担损害赔偿责任。')}</p>
+      <TurnstileWidget siteKey={tsSiteKey} action="copyright_notice" onToken={setTsToken} onLoadError={() => setTsLoadErr(true)} resetKey={tsReset} />
       {err && <Fail error={err} />}
-      <div><Button type="submit" variant="primary" loading={busy}>{t('Send notice', '提交通知')}</Button></div>
+      <div><Button type="submit" variant="primary" loading={busy} disabled={busy || (!!tsSiteKey && !tsToken && !tsLoadErr)}>{t('Send notice', '提交通知')}</Button></div>
     </form>
   );
 }

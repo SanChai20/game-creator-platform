@@ -11,6 +11,7 @@ import { Skeleton, SkBtn, SkLines, SkT } from '../ui/skeleton';
 import { getPasskey, passkeyAutofill, passkeyCancelled, passkeysSupported } from '../passkey';
 import { legalTitle } from './Legal';
 import { useTallFrame } from '../portrait';
+import { TurnstileWidget } from '../turnstile';
 
 const safeNext = (n: string | null | undefined, fallback = '/') => (n && n.startsWith('/') && !n.startsWith('//') && !n.startsWith('/\\') ? n : fallback);
 const go = (to: string) => { if (to.startsWith('/authorize') || to.startsWith('/oauth')) location.href = to; else navigate(to, true); };
@@ -151,8 +152,10 @@ export function Auth({ mode, tools }: { mode: 'login' | 'signup'; tools?: ReactN
 
 function SignIn({ next, forAgent }: { next: string; forAgent: boolean }) {
   const { refresh, config } = useApp(), site = currentSite();
+  const tsSiteKey = config.turnstile_site_key || null;
   const [email, setEmail] = useState(query().get('email') || ''), [code, setCode] = useState(''), [handle, setHandle] = useState(''), [challenge, setChallenge] = useState('');
   const [err, setErr] = useState(''), [busy, setBusy] = useState(''), [wait, startWait] = useCooldown(), [resent, setResent] = useState(false);
+  const [tsToken, setTsToken] = useState(''), [tsReset, setTsReset] = useState(0), [tsLoadErr, setTsLoadErr] = useState(false);
   // the handles of codes asked for earlier in this sign-in: an email can arrive late, after a new code was asked for
   const [earlier, setEarlier] = useState<string[]>([]);
   const auto = useRef<AbortController | null>(null);
@@ -180,10 +183,13 @@ function SignIn({ next, forAgent }: { next: string; forAgent: boolean }) {
   const send = async (e?: FormEvent) => {
     e?.preventDefault(); setErr(''); setBusy('send');
     try {
-      const r = await api<{ challenge: string }>('/auth/login', { body: { email, next } });
+      const r = await api<{ challenge: string }>('/auth/login', {
+        body: { email, next, ...(tsToken ? { turnstile_token: tsToken } : {}) },
+      });
       auto.current?.abort();
       setResent(!!handle); setEarlier(handle ? [handle, ...earlier].slice(0, 4) : []); setHandle(r.challenge); setCode(''); startWait();
     } catch (x) { setErr(authError(x)); }
+    if (tsSiteKey) { setTsToken(''); setTsReset((n) => n + 1); }
     setBusy('');
   };
   const verify = async (e: FormEvent) => {
@@ -214,8 +220,9 @@ function SignIn({ next, forAgent }: { next: string; forAgent: boolean }) {
       <Button type="submit" variant={primaryVariant} size="lg" block loading={busy === 'verify'} disabled={!!busy || code.length !== 6}>
         {t('Sign in', '登录')}
       </Button>
+      <TurnstileWidget key="login-resend" siteKey={tsSiteKey} action="login" onToken={setTsToken} onLoadError={() => setTsLoadErr(true)} resetKey={tsReset} />
       <div className="hc-row wrap" style={{ justifyContent: 'center', gap: 18 }}>
-        <button type="button" className="hc-link hc-small" disabled={wait > 0 || !!busy} onClick={() => void send()}>{wait > 0 ? t('Send a new code in {n}s', '{n} 秒后可重新发送', { n: wait }) : t('Send a new code', '重新发送验证码')}</button>
+        <button type="button" className="hc-link hc-small" disabled={wait > 0 || !!busy || (!!tsSiteKey && !tsToken && !tsLoadErr)} onClick={() => void send()}>{wait > 0 ? t('Send a new code in {n}s', '{n} 秒后可重新发送', { n: wait }) : t('Send a new code', '重新发送验证码')}</button>
         <button type="button" className="hc-link hc-small" onClick={() => { setHandle(''); setEarlier([]); setCode(''); setErr(''); setResent(false); }}>{t('Use a different email', '使用其他邮箱')}</button>
       </div>
     </form>
@@ -237,8 +244,9 @@ function SignIn({ next, forAgent }: { next: string; forAgent: boolean }) {
         <Field label={t('Email', '邮箱')} hint={t('We email you a code to sign in. There are no passwords.', '我们会通过邮件发送登录验证码，无需密码。')}>
           <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="username webauthn" autoFocus placeholder="you@example.com" />
         </Field>
+        <TurnstileWidget key="login-start" siteKey={tsSiteKey} action="login" onToken={setTsToken} onLoadError={() => setTsLoadErr(true)} resetKey={tsReset} />
         {err && <Notice tone="bad" role="alert">{err}</Notice>}
-        <Button type="submit" variant={primaryVariant} size="lg" block loading={busy === 'send'} disabled={!!busy}>
+        <Button type="submit" variant={primaryVariant} size="lg" block loading={busy === 'send'} disabled={!!busy || (!!tsSiteKey && !tsToken && !tsLoadErr)}>
           {t('Email me a code', '通过邮件发送验证码')}
         </Button>
         {passkeysSupported() && (
@@ -261,15 +269,23 @@ function SignIn({ next, forAgent }: { next: string; forAgent: boolean }) {
 
 function SignUp({ next, forAgent }: { next: string; forAgent: boolean }) {
   const { config } = useApp(), site = currentSite();
+  const tsSiteKey = config.turnstile_site_key || null;
   const [email, setEmail] = useState(query().get('email') || ''), [name, setName] = useState(''), [ageOk, setAgeOk] = useState(false), [sent, setSent] = useState(false);
   const [err, setErr] = useState(''), [busy, setBusy] = useState(false), [wait, startWait] = useCooldown(), [again, setAgain] = useState(false);
+  const [tsToken, setTsToken] = useState(''), [tsReset, setTsReset] = useState(0), [tsLoadErr, setTsLoadErr] = useState(false);
   const primaryVariant = site === 'play' ? 'ink' : 'primary';
 
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
     if (!validDisplayName(name) || !ageOk) return;
     setErr(''); setBusy(true);
-    try { await api('/auth/signup', { body: { email, name, next, age_confirmed: ageOk } }); setAgain(sent); setSent(true); startWait(); } catch (x) { setErr(authError(x)); }
+    try {
+      await api('/auth/signup', {
+        body: { email, name, next, age_confirmed: ageOk, ...(tsToken ? { turnstile_token: tsToken } : {}) },
+      });
+      setAgain(sent); setSent(true); startWait();
+    } catch (x) { setErr(authError(x)); }
+    if (tsSiteKey) { setTsToken(''); setTsReset((n) => n + 1); }
     setBusy(false);
   };
   if (sent) return (
@@ -279,8 +295,9 @@ function SignUp({ next, forAgent }: { next: string; forAgent: boolean }) {
       <p className="hc-mute">{t('We sent a link to {email}. Open it to create your account: the account exists only once you do. The link works once, for 24 hours. Check your spam folder if it does not arrive.', '我们已向 {email} 发送了一个链接。打开它即可创建账户：只有打开链接后账户才会创建。链接只能使用一次，24 小时内有效。如果没有收到，请检查垃圾邮件。', { email })}</p>
       {again && !err && <Notice tone="good" role="status">{t('We sent a new link. Use the one in the latest email.', '我们已发送新的链接，请使用最新一封邮件中的链接。')}</Notice>}
       {err && <Notice tone="bad" role="alert">{err}</Notice>}
+      <TurnstileWidget key="signup-resend" siteKey={tsSiteKey} action="signup" onToken={setTsToken} onLoadError={() => setTsLoadErr(true)} resetKey={tsReset} />
       <div className="hc-row wrap" style={{ justifyContent: 'center', gap: 18 }}>
-        <button type="button" className="hc-link hc-small" disabled={wait > 0 || busy} onClick={() => void submit()}>{wait > 0 ? t('Send a new link in {n}s', '{n} 秒后可重新发送链接', { n: wait }) : t('Send a new link', '重新发送链接')}</button>
+        <button type="button" className="hc-link hc-small" disabled={wait > 0 || busy || (!!tsSiteKey && !tsToken && !tsLoadErr)} onClick={() => void submit()}>{wait > 0 ? t('Send a new link in {n}s', '{n} 秒后可重新发送链接', { n: wait }) : t('Send a new link', '重新发送链接')}</button>
         <button type="button" className="hc-link hc-small" onClick={() => { setSent(false); setErr(''); setAgain(false); }}>{t('Use a different email', '使用其他邮箱')}</button>
       </div>
     </div>
@@ -314,8 +331,9 @@ function SignUp({ next, forAgent }: { next: string; forAgent: boolean }) {
             {t('I confirm I am at least 13 years old and agree to the {terms} and the {privacy}.', '我确认我已年满 13 岁，并同意{terms}和{privacy}。').split(/(\{terms\}|\{privacy\})/).map((part, i) => part === '{terms}' ? <a key={i} href="/legal/terms" target="_blank" rel="noopener" className="hc-link">{legalTitle('terms')}</a> : part === '{privacy}' ? <a key={i} href="/legal/privacy" target="_blank" rel="noopener" className="hc-link">{legalTitle('privacy')}</a> : part)}
           </span>
         </label>
+        <TurnstileWidget key="signup-start" siteKey={tsSiteKey} action="signup" onToken={setTsToken} onLoadError={() => setTsLoadErr(true)} resetKey={tsReset} />
         {err && <Notice tone="bad" role="alert">{err}</Notice>}
-        <Button type="submit" variant={primaryVariant} size="lg" block loading={busy} disabled={busy || !validDisplayName(name) || !ageOk}>{t('Email me a link', '通过邮件发送链接')}</Button>
+        <Button type="submit" variant={primaryVariant} size="lg" block loading={busy} disabled={busy || !validDisplayName(name) || !ageOk || (!!tsSiteKey && !tsToken && !tsLoadErr)}>{t('Email me a link', '通过邮件发送链接')}</Button>
       </div>
       <p className="hc-mute center hc-small">
         {t('Already have an account?', '已有账户？')} <Link to={`/login?next=${encodeURIComponent(next)}${email ? `&email=${encodeURIComponent(email)}` : ''}`} className="hc-link">{t('Sign in', '登录')}</Link>

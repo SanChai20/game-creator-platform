@@ -87,6 +87,7 @@ import {
   signInSession,
 } from '../../services/users';
 import { createRouter } from './shared';
+import { turnstileSiteKey, verifyTurnstile, type TurnstilePayload } from '../../turnstile';
 import type {} from '../../sandbox/stage';
 
 export { TWO_FACTOR_CODES_PER_15_MIN, TWO_FACTOR_CODES_PER_DAY, requireConfirmed, stepUpByFactor };
@@ -123,10 +124,12 @@ api.get('/config', async (c) => {
   for (const [k, d] of Object.entries(SETTING_DEFS)) {
     if ((d as { public?: boolean }).public) out[k] = (s as Record<string, unknown>)[k];
   }
+  const turnstileKey = turnstileSiteKey(c.env);
   return c.json({
     settings: out,
     payments: stripeReady(c.env),
     ads_choice: adsOn(c.env, s),   // whether a visitor from an ad is asked about ad measurement (web/src/ad-choice.tsx)
+    ...(turnstileKey ? { turnstile_site_key: turnstileKey } : {}),
     mcp_url: `${c.get('origin')}/mcp`,
     origin: c.get('origin'),
     site,
@@ -163,7 +166,7 @@ api.delete('/me/queue-seen', async (c) => {
 // ----- signup + login ----------------------------------------------------------------------------
 api.post('/auth/signup', async (c) => {
   if (c.get('site') === 'admin' || (await adminSiteGate(c))) throw adminOnlyError();
-  const b = await c.req.json<{ email?: string; name?: string; next?: string; age_confirmed?: unknown }>().catch(() => ({} as any));
+  const b = await c.req.json<{ email?: string; name?: string; next?: string; age_confirmed?: unknown } & TurnstilePayload>().catch(() => ({} as any));
   const s = await getSettings(c.env);
   if (!s.signups_open) throw forbidden('Sign-ups are closed right now.');
   await rateLimit(c.env, 'signup:' + clientNet(c.req.raw), 30, 3600);
@@ -183,6 +186,7 @@ api.post('/auth/signup', async (c) => {
   if (testMailbox(c.env, c.req.raw, email)) {
     return c.json({ ok: true, sent: true, test_token: taken ? null : await newSignupLink(c.env, email, name, next, ageConfirmedAt, ageConfirmedAt) });
   }
+  await verifyTurnstile(c.env, c.req.raw, b, { requireSiteKey: true });
   await rateLimit(c.env, 'signupcool:' + canon, 1, 45);
   await rateLimit(c.env, 'signupmail:' + canon, 3, 3600);
   await rateLimit(c.env, 'signupmail24:' + canon, 6, 86400);
@@ -262,7 +266,7 @@ export const LOGIN_MAIL_PER_H = 6;
 const KNOWN_NET_S = 90 * 86400;
 
 api.post('/auth/login', async (c) => {
-  const b = await c.req.json<{ email?: string; next?: string }>().catch(() => ({} as any));
+  const b = await c.req.json<{ email?: string; next?: string } & TurnstilePayload>().catch(() => ({} as any));
   const email = normEmail(b.email);
   const net = clientNet(c.req.raw);
   if (!validEmail(email)) throw bad('Enter a valid email address.');
@@ -276,6 +280,7 @@ api.post('/auth/login', async (c) => {
   await rateLimit(c.env, 'loginall:' + canon + '|' + net, 20, 86400 / 4);
   const isTest = c.get('site') !== 'admin' && testMailbox(c.env, c.req.raw, email);
   if (!isTest) {
+    await verifyTurnstile(c.env, c.req.raw, b, { requireSiteKey: true });
     await rateLimit(c.env, 'logincool:' + canon + '|' + net, 1, 45);
     if (!(await hasMark(c.env, 'loginok:' + email + '|' + net))) {
       await rateLimit(c.env, 'loginmail:' + canon, LOGIN_MAIL_PER_H, 3600);
