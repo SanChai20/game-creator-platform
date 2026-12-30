@@ -267,7 +267,9 @@ test('uploadArtifact handles edge_proxy and direct_r2_presigned cleanly without 
     if (init.method === 'PUT' && String(url).startsWith('https://r2.cloudflarestorage.com/')) {
       assert.equal(h.get('authorization'), null, 'MUST NOT leak GameJury Bearer to R2 presigned URL');
       assert.equal(h.get('x-gamejury-sandbox-admin'), null, 'MUST NOT leak Sandbox Admin secret to R2 presigned URL');
+      assert.equal(h.get('cf-access-client-id'), null, 'MUST NOT leak CF Access client id to R2 presigned URL');
       assert.equal(h.get('cf-access-client-secret'), null, 'MUST NOT leak CF Access secret to R2 presigned URL');
+      assert.equal(h.get('user-agent'), null, 'direct R2 presigned PUT must only send required_headers');
       assert.equal(h.get('x-amz-checksum-sha256'), 'xyz');
       return new Response('', { status: 200, headers: { etag: '"etag1"' } });
     }
@@ -318,9 +320,95 @@ test('evaluateHearthCadePublishDecision NEVER auto-approves manual_review_pendin
   assert.equal(evaluateHearthCadePublishDecision({ status: 'l2_triage' }).canPublish, false);
 });
 
-test('verifyGameJuryWebhookSignature validates HMAC-SHA256, rejects tampered body, wrong secret, and >300s replay', async () => {
+test('submitAndWaitSanitize handles both sync 200 (unwrapping result) and async 202 (polling GET /v1/sanitize/:id)', async () => {
+  // 1. Sync 200 OK with `result` wrapper
+  const syncCalls = [];
+  const { client: syncClient } = makeClient(async (url, init) => {
+    syncCalls.push({ method: init.method, url: String(url) });
+    assert.ok(new Headers(init.headers).get('idempotency-key'), 'POST /v1/sanitize must send Idempotency-Key');
+    return jsonRes({
+      sanitize_id: 'snz_sync_1',
+      status: 'completed',
+      cache_hit: false,
+      verdict: 'sanitized',
+      status_url: 'https://gamejury-console-sandbox.sanchai-a65.workers.dev/v1/sanitize/snz_sync_1',
+      estimated_ms: 85,
+      result: {
+        sanitize_id: 'snz_sync_1',
+        status: 'completed',
+        verdict: 'sanitized',
+        profile: 'ugc-image',
+        security_report: { cdr_duration_ms: 85 },
+        ai_decision: { status: 'evaluated', model: '@cf/cloudflare/clef-2' },
+        output: { download_url: '/v1/sanitize/snz_sync_1/artifacts/clean?exp=9999999999&sig=abc', sha256: 'c'.repeat(64) },
+      },
+    }, 200);
+  });
+
+  const syncOut = await syncClient.submitAndWaitSanitize({
+    profile: 'ugc-image',
+    input: { kind: 'uploaded_artifact', upload_id: 'upl_img_1', sha256: 'd'.repeat(64) },
+    wait_ms: 5000,
+  });
+  assert.equal(syncOut.httpStatus, 200);
+  assert.equal(syncOut.polled, false);
+  assert.equal(syncOut.report.sanitize_id, 'snz_sync_1');
+  assert.equal(syncOut.report.ai_decision?.status, 'evaluated');
+  assert.match(String(syncOut.report.output?.download_url || ''), /\/v1\/sanitize\/snz_sync_1\/artifacts\/clean/);
+  assert.equal(syncCalls.length, 1);
+
+  // 2. Async 202 Accepted fallback (e.g. Cloud Run cold start) -> polls GET /v1/sanitize/:id until completed
+  let pollCount = 0;
+  const { client: asyncClient } = makeClient(async (url, init) => {
+    if (init.method === 'POST' && String(url).endsWith('/v1/sanitize')) {
+      return jsonRes({
+        sanitize_id: 'snz_async_1',
+        status: 'queued',
+        cache_hit: false,
+        verdict: null,
+        result: null,
+      }, 202);
+    }
+    if (init.method === 'GET' && String(url).endsWith('/v1/sanitize/snz_async_1')) {
+      pollCount++;
+      if (pollCount === 1) {
+        return jsonRes({ sanitize_id: 'snz_async_1', status: 'sanitizing', verdict: null }, 200);
+      }
+      return jsonRes({
+        sanitize_id: 'snz_async_1',
+        status: 'completed',
+        verdict: 'sanitized',
+        security_report: { cdr_duration_ms: 420 },
+        ai_decision: { status: 'evaluated' },
+        output: {
+          download_url: '/v1/sanitize/snz_async_1/artifacts/clean?exp=9999999999&sig=def',
+          review_handoff: {
+            artifact: { kind: 'sanitized_artifact', sanitize_id: 'snz_async_1', sha256: 'e'.repeat(64) },
+          },
+        },
+      }, 200);
+    }
+    throw new Error(`Unexpected call: ${init.method} ${url}`);
+  });
+
+  const asyncOut = await asyncClient.submitAndWaitSanitize(
+    {
+      profile: 'game-bundle',
+      input: { kind: 'uploaded_artifact', upload_id: 'upl_zip_1', sha256: 'f'.repeat(64) },
+    },
+    { pollIntervalMs: 1, timeoutMs: 5000 },
+  );
+  assert.equal(asyncOut.httpStatus, 202);
+  assert.equal(asyncOut.polled, true);
+  assert.equal(pollCount, 2);
+  assert.equal(asyncOut.report.output?.review_handoff?.artifact?.kind, 'sanitized_artifact');
+  assert.equal(asyncOut.report.output?.review_handoff?.artifact?.sanitize_id, 'snz_async_1');
+});
+
+test('verifyGameJuryWebhookSignature validates HMAC-SHA256 over {ts}.{delivery_id}.{rawBody}, rejects missing delivery_id, tampered body, and >300s replay', async () => {
   const secret = 'whsec_gamejury_test_0123456789abcdef';
   const nowSec = 1_798_548_800;
+  const deliveryId = 'dlv_1';
   const rawBody = JSON.stringify({
     event_id: 'evt_gj_1',
     event_type: 'review.completed',
@@ -328,7 +416,7 @@ test('verifyGameJuryWebhookSignature validates HMAC-SHA256, rejects tampered bod
     tenant_id: 'ten_hc_sandbox',
     data: { review_id: 'rev_123', verdict: 'manual_review_pending', overall_score: 74.5, report_url: '/v1/reviews/rev_123' },
   });
-  const sig = `v1=${await hmacHex(secret, `${nowSec}.${rawBody}`)}`;
+  const sig = `v1=${await hmacHex(secret, `${nowSec}.${deliveryId}.${rawBody}`)}`;
 
   const ok = await verifyGameJuryWebhookSignature({
     rawBody,
@@ -336,21 +424,31 @@ test('verifyGameJuryWebhookSignature validates HMAC-SHA256, rejects tampered bod
     nowSec,
     headers: {
       'X-Funnel-Timestamp': String(nowSec),
-      'X-Funnel-Delivery-Id': 'dlv_1',
+      'X-Funnel-Delivery-Id': deliveryId,
       'X-Funnel-Event-Id': 'evt_gj_1',
       'X-Funnel-Signature': sig,
     },
   });
   assert.equal(ok.ok, true);
-  assert.equal(ok.deliveryId, 'dlv_1');
+  assert.equal(ok.deliveryId, deliveryId);
   assert.equal(ok.envelope?.data?.review_id, 'rev_123');
+
+  // Missing delivery ID rejected
+  const noDelivery = await verifyGameJuryWebhookSignature({
+    rawBody,
+    webhookSecret: secret,
+    nowSec,
+    headers: { 'X-Funnel-Timestamp': String(nowSec), 'X-Funnel-Signature': sig },
+  });
+  assert.equal(noDelivery.ok, false);
+  assert.equal(noDelivery.reason, 'missing_delivery_id');
 
   // Replay older than 300s rejected
   const stale = await verifyGameJuryWebhookSignature({
     rawBody,
     webhookSecret: secret,
     nowSec: nowSec + 301,
-    headers: { 'X-Funnel-Timestamp': String(nowSec), 'X-Funnel-Signature': sig },
+    headers: { 'X-Funnel-Timestamp': String(nowSec), 'X-Funnel-Delivery-Id': deliveryId, 'X-Funnel-Signature': sig },
   });
   assert.equal(stale.ok, false);
   assert.equal(stale.reason, 'timestamp_out_of_window');
@@ -360,7 +458,7 @@ test('verifyGameJuryWebhookSignature validates HMAC-SHA256, rejects tampered bod
     rawBody: rawBody.replace('74.5', '99.9'),
     webhookSecret: secret,
     nowSec,
-    headers: { 'X-Funnel-Timestamp': String(nowSec), 'X-Funnel-Signature': sig },
+    headers: { 'X-Funnel-Timestamp': String(nowSec), 'X-Funnel-Delivery-Id': deliveryId, 'X-Funnel-Signature': sig },
   });
   assert.equal(tampered.ok, false);
   assert.equal(tampered.reason, 'signature_mismatch');
@@ -392,6 +490,7 @@ test('Worker routes /api/webhooks/gamejury, /api/v1/webhooks/gamejury, and /webh
   };
 
   const nowSec = Math.floor(Date.now() / 1000);
+  const deliveryId = 'dlv_route_1';
   const body = JSON.stringify({
     event_id: 'evt_route_1',
     event_type: 'review.completed',
@@ -399,7 +498,7 @@ test('Worker routes /api/webhooks/gamejury, /api/v1/webhooks/gamejury, and /webh
     tenant_id: 'ten_1',
     data: { review_id: 'rev_route_1', verdict: 'approved', overall_score: 86 },
   });
-  const sig = `v1=${await hmacHex(secret, `${nowSec}.${body}`)}`;
+  const sig = `v1=${await hmacHex(secret, `${nowSec}.${deliveryId}.${body}`)}`;
 
   for (const [path, v1] of [
     ['/api/webhooks/gamejury', false],
@@ -413,7 +512,7 @@ test('Worker routes /api/webhooks/gamejury, /api/v1/webhooks/gamejury, and /webh
         headers: {
           'content-type': 'application/json',
           'x-funnel-timestamp': String(nowSec),
-          'x-funnel-delivery-id': 'dlv_route_1',
+          'x-funnel-delivery-id': deliveryId,
           'x-funnel-event-id': 'evt_route_1',
           'x-funnel-signature': sig,
         },
@@ -435,6 +534,7 @@ test('Worker routes /api/webhooks/gamejury, /api/v1/webhooks/gamejury, and /webh
         headers: {
           'content-type': 'application/json',
           'x-funnel-timestamp': String(nowSec),
+          'x-funnel-delivery-id': deliveryId,
           'x-funnel-signature': 'v1=' + '0'.repeat(64),
         },
         body,
@@ -452,6 +552,7 @@ test('Worker routes /api/webhooks/gamejury, /api/v1/webhooks/gamejury, and /webh
           'content-type': 'application/json',
           'content-length': String(MAX_WEBHOOK_BYTES + 1),
           'x-funnel-timestamp': String(nowSec),
+          'x-funnel-delivery-id': deliveryId,
           'x-funnel-signature': sig,
         },
         body: 'x'.repeat(32),
@@ -461,6 +562,55 @@ test('Worker routes /api/webhooks/gamejury, /api/v1/webhooks/gamejury, and /webh
     );
     assert.equal(bigRes.status, 413, `${path} oversized body must return 413`);
   }
+});
+
+test('waitForReview keeps polling when GET /v1/reviews/:id returns an in-flight interim manual_review_pending fallback', async () => {
+  let reviewPolls = 0;
+  const seenStatuses = [];
+  const { client } = makeClient(async (url) => {
+    const u = String(url);
+    if (u.endsWith('/v1/reviews/rev_inflight_1')) {
+      reviewPolls++;
+      if (reviewPolls < 3) {
+        return jsonRes({
+          review_id: 'rev_inflight_1',
+          status: 'manual_review_pending',
+          verdict: 'manual_review_pending',
+          terminal_stage: 'L0',
+          hard_gates: [],
+          rubric_scores: [],
+          remediation_hints: [],
+          completed_at: null,
+        });
+      }
+      return jsonRes({
+        review_id: 'rev_inflight_1',
+        status: 'approved',
+        verdict: 'approved',
+        terminal_stage: 'L3',
+        overall_score: 84,
+        hard_gates: [{ id: 'l0_archive', passed: true }],
+        rubric_scores: [{ dimension: 'core_loop_completeness', raw_score: 85 }],
+        l3_telemetry: { executed: true, avg_fps: 58.2, active_play_s: 15 },
+        completed_at: '2026-12-29T16:35:00.000Z',
+      });
+    }
+    if (u.includes('/v1/reviews/rev_inflight_1/events')) {
+      const evStatus = reviewPolls === 1 ? 'submitted' : 'l3_gpu_eval';
+      return jsonRes({ review_id: 'rev_inflight_1', events: [{ seq: reviewPolls, status: evStatus }] });
+    }
+    throw new Error(`Unexpected URL: ${u}`);
+  });
+
+  const finalReport = await client.waitForReview('rev_inflight_1', {
+    pollIntervalMs: 1,
+    timeoutMs: 5000,
+    onPoll: (r) => seenStatuses.push(r.status),
+  });
+  assert.equal(reviewPolls, 3);
+  assert.deepEqual(seenStatuses, ['submitted', 'l3_gpu_eval', 'approved']);
+  assert.equal(finalReport.status, 'approved');
+  assert.equal(finalReport.l3_telemetry?.executed, true);
 });
 
 test('parseRetryAfterMs, redactGameJurySecrets, and createGameJuryClientFromEnv behave deterministically', () => {

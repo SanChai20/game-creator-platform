@@ -89,12 +89,14 @@ async function handleGameJuryWebhook(c: Ctx) {
     return c.json({ error: 'Invalid GameJury webhook signature.', code: verified.reason || 'invalid_signature' }, 401);
   }
   const reviewId = typeof verified.envelope.data?.review_id === 'string' ? verified.envelope.data.review_id : null;
+  const sanitizeId = typeof verified.envelope.data?.sanitize_id === 'string' ? verified.envelope.data.sanitize_id : null;
   return c.json({
     received: true,
     event_id: verified.eventId,
     delivery_id: verified.deliveryId,
     event_type: verified.envelope.event_type,
     review_id: reviewId,
+    ...(sanitizeId ? { sanitize_id: sanitizeId } : {}),
   });
 }
 

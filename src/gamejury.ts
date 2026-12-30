@@ -141,15 +141,17 @@ export interface GameJuryHealthResponse {
 
 export interface SeedSandboxTenantInput {
   tenant_name: string;
-  contact_email: string;
+  contact_email?: string;
   allowed_domains: string[];
-  billing_mode?: 'trial_only' | (string & {});
+  billing_mode?: 'trial_only' | 'prepaid_credits' | 'stripe_postpaid' | (string & {});
   scopes?: string[];
   [key: string]: unknown;
 }
 
 export interface SeedSandboxTenantResponse {
   tenant_id: string;
+  fk_live_key?: string;
+  live_key_id?: string;
   api_key?: string;
   webhook_secret?: string;
   [key: string]: unknown;
@@ -307,6 +309,7 @@ export interface SubmitSanitizeInput {
   input: SanitizeInputRef;
   retention_policy?: string;
   wait_ms?: number;
+  callback_url?: string;
   options?: Record<string, unknown>;
   external_ref?: Record<string, unknown>;
   [key: string]: unknown;
@@ -373,6 +376,7 @@ export interface GameJuryWebhookEnvelope {
   tenant_id?: string;
   data?: {
     review_id?: string;
+    sanitize_id?: string;
     verdict?: string;
     overall_score?: number | null;
     report_url?: string;
@@ -566,8 +570,9 @@ export function evaluateHearthCadePublishDecision(report: Pick<ReviewReport, 'st
 }
 
 /**
- * Verifies an incoming GameJury webhook request using `X-Funnel-Timestamp` and `X-Funnel-Signature: v1=<hex>`:
- *   HMAC-SHA256(webhookSecret, `${X-Funnel-Timestamp}.${rawBodyUtf8}`)
+ * Verifies an incoming GameJury webhook request using `X-Funnel-Timestamp`, `X-Funnel-Delivery-Id`,
+ * and `X-Funnel-Signature: v1=<hex>`:
+ *   HMAC-SHA256(webhookSecret, `${X-Funnel-Timestamp}.${X-Funnel-Delivery-Id}.${rawBodyUtf8}`)
  * Enforces constant-time comparison and rejects timestamps skewed more than 300s from `nowSec`.
  */
 export async function verifyGameJuryWebhookSignature(params: {
@@ -604,6 +609,10 @@ export async function verifyGameJuryWebhookSignature(params: {
     return { ok: false, reason: 'timestamp_out_of_window', timestampSec: tsSec, deliveryId, eventId };
   }
 
+  if (!deliveryId) {
+    return { ok: false, reason: 'missing_delivery_id', timestampSec: tsSec, deliveryId, eventId };
+  }
+
   if (!sigRaw) {
     return { ok: false, reason: 'missing_signature', timestampSec: tsSec, deliveryId, eventId };
   }
@@ -619,7 +628,7 @@ export async function verifyGameJuryWebhookSignature(params: {
     return { ok: false, reason: 'malformed_signature', timestampSec: tsSec, deliveryId, eventId };
   }
 
-  const expected = (await hmacHex(secret, `${tsRaw}.${params.rawBody}`)).toLowerCase();
+  const expected = (await hmacHex(secret, `${tsRaw}.${deliveryId}.${params.rawBody}`)).toLowerCase();
   let matched = false;
   for (const cand of candidates) {
     if (safeEqual(expected, cand)) matched = true;
@@ -785,9 +794,12 @@ export class GameJuryClient {
     accept?: string;
     idempotencyKey?: string;
     extraHeaders?: Record<string, string>;
+    omitDefaultUserAgent?: boolean;
   }): Headers {
     const h = new Headers();
-    h.set('user-agent', this.userAgent);
+    if (!opts.omitDefaultUserAgent) {
+      h.set('user-agent', this.userAgent);
+    }
     if (opts.accept) h.set('accept', opts.accept);
     if (opts.contentType) h.set('content-type', opts.contentType);
 
@@ -820,8 +832,19 @@ export class GameJuryClient {
 
     if (opts.extraHeaders) {
       for (const [k, v] of Object.entries(opts.extraHeaders)) {
+        const lower = k.toLowerCase();
         // Server-to-server adapter: never forward browser Origin headers to GameJury
-        if (k.toLowerCase() === 'origin') continue;
+        if (lower === 'origin') continue;
+        // Strict direct R2 presigned PUT guard: never forward auth/access headers
+        if (
+          opts.authMode === 'none'
+          && (lower === 'authorization'
+            || lower === 'cf-access-client-id'
+            || lower === 'cf-access-client-secret'
+            || lower === 'x-gamejury-sandbox-admin')
+        ) {
+          continue;
+        }
         if (v !== undefined && v !== null) h.set(k, String(v));
       }
     }
@@ -845,6 +868,7 @@ export class GameJuryClient {
     accept?: string;
     idempotencyKey?: string;
     extraHeaders?: Record<string, string>;
+    omitDefaultUserAgent?: boolean;
     timeoutMs?: number;
     allowRetry?: boolean;
   }): Promise<{ res: Response; requestId: string | null; durationMs: number; attempt: number }> {
@@ -861,6 +885,7 @@ export class GameJuryClient {
         accept: params.accept,
         idempotencyKey: params.idempotencyKey,
         extraHeaders: params.extraHeaders,
+        omitDefaultUserAgent: params.omitDefaultUserAgent,
       });
 
       const startedAt = Date.now();
@@ -1135,6 +1160,17 @@ export class GameJuryClient {
     return data;
   }
 
+  async cleanupSandboxTenant(tenantId: string, body?: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const { data } = await this.requestJson<Record<string, unknown>>({
+      method: 'DELETE',
+      pathOrUrl: `/v1/internal/sandbox/cleanup/${encodeURIComponent(tenantId)}`,
+      authMode: 'sandbox_admin_only',
+      ...(body ? { jsonBody: body } : {}),
+      allowRetry: false,
+    });
+    return data;
+  }
+
   // ---- Chain A: Uploads -> Reviews -> Feedback / Evidence -> Lifecycle ----
 
   async requestUpload(input: RequestUploadInput): Promise<RequestUploadResponse> {
@@ -1171,13 +1207,15 @@ export class GameJuryClient {
     bytes: Uint8Array,
     requiredHeaders: Record<string, string> = {},
   ): Promise<{ status: number; etag: string | null }> {
-    // Strictly authMode: 'none' so GameJury Bearer, Sandbox Admin, and CF Access headers are NEVER leaked to R2.
+    // Strictly authMode: 'none' and omitDefaultUserAgent: true so ONLY `requiredHeaders`
+    // (content-length, x-amz-content-sha256) are sent to R2 — never Bearer, Access, or Admin headers.
     const { res } = await this.requestRaw({
       method: 'PUT',
       pathOrUrl: putUrl,
       authMode: 'none',
       body: bytes,
       extraHeaders: requiredHeaders,
+      omitDefaultUserAgent: true,
     });
     await res.body?.cancel().catch(() => {});
     return { status: res.status, etag: res.headers.get('etag') };
@@ -1338,16 +1376,49 @@ export class GameJuryClient {
     for (;;) {
       pollCount++;
       const report = await this.getReview(reviewId);
-      opts.onPoll?.(report, pollCount);
       const st = String(report.status || '').toLowerCase();
-      if (TERMINAL_REVIEW_STATUSES.has(st) || (!IN_PROGRESS_REVIEW_STATUSES.has(st) && Boolean(report.verdict))) {
+
+      // GameJury `GET /v1/reviews/:id` synthesizes an interim report with `status: "manual_review_pending"`,
+      // `completed_at: null`, and empty gates/rubric/hints while `row.report_json` is still NULL (in-flight).
+      // Cross-check `/v1/reviews/:id/events` so we never exit polling prematurely while L0/L1/L2/L3 is still running.
+      let effectiveStatus = st;
+      let isInterimInFlight = false;
+      const looksLikeInterimFallback =
+        st === 'manual_review_pending'
+        && !report.completed_at
+        && (!Array.isArray(report.hard_gates) || report.hard_gates.length === 0)
+        && (!Array.isArray(report.rubric_scores) || report.rubric_scores.length === 0)
+        && (!Array.isArray(report.remediation_hints) || report.remediation_hints.length === 0);
+
+      if (looksLikeInterimFallback) {
+        try {
+          const evRes = await this.getReviewEvents(reviewId, 0);
+          const lastEv = evRes.events.length ? evRes.events[evRes.events.length - 1] : null;
+          const evStatus = String(lastEv?.status || lastEv?.event || '').toLowerCase();
+          if (evStatus && IN_PROGRESS_REVIEW_STATUSES.has(evStatus)) {
+            effectiveStatus = evStatus;
+            isInterimInFlight = true;
+          } else if (evStatus && TERMINAL_REVIEW_STATUSES.has(evStatus)) {
+            // Terminal transition landed between `getReview` and `getReviewEvents`; re-fetch once for finalized report_json.
+            const fresh = await this.getReview(reviewId);
+            opts.onPoll?.(fresh, pollCount);
+            return fresh;
+          }
+        } catch {
+          // If events lookup fails transiently, fall through to normal terminal check
+        }
+      }
+
+      opts.onPoll?.(isInterimInFlight ? { ...report, status: effectiveStatus } : report, pollCount);
+
+      if (!isInterimInFlight && (TERMINAL_REVIEW_STATUSES.has(st) || (!IN_PROGRESS_REVIEW_STATUSES.has(st) && Boolean(report.verdict)))) {
         return report;
       }
       if (Date.now() >= deadline) {
         throw new GameJuryError({
           status: 504,
           code: 'ERR_REVIEW_POLL_TIMEOUT',
-          message: `Review ${reviewId} did not reach a terminal status within ${timeoutMs}ms (last status: ${report.status}).`,
+          message: `Review ${reviewId} did not reach a terminal status within ${timeoutMs}ms (last status: ${effectiveStatus}).`,
           retryable: true,
         });
       }
@@ -1460,7 +1531,10 @@ export class GameJuryClient {
       ? undefined
       : (opts.idempotencyKey || crypto.randomUUID());
 
-    const { status, data, requestId } = await this.requestJson<SanitizeReport & { report?: SanitizeReport }>({
+    const { status, data, requestId } = await this.requestJson<SanitizeReport & {
+      result?: SanitizeReport | null;
+      report?: SanitizeReport | null;
+    }>({
       method: 'POST',
       pathOrUrl: '/v1/sanitize',
       authMode: 'tenant',
@@ -1468,10 +1542,40 @@ export class GameJuryClient {
       idempotencyKey,
       extraHeaders: opts.extraHeaders,
     });
-    const report = (data && typeof data.report === 'object' && data.report !== null && !('verdict' in data))
-      ? { ...data.report, sanitize_id: data.sanitize_id || data.report.sanitize_id }
-      : data;
+    // GameJury `POST /v1/sanitize` wraps sync 200 OK full reports inside `data.result` (and null on async 202).
+    const report = data && typeof data.result === 'object' && data.result !== null
+      ? { ...data.result, sanitize_id: data.result.sanitize_id || data.sanitize_id }
+      : data && typeof data.report === 'object' && data.report !== null
+        ? { ...data.report, sanitize_id: data.report.sanitize_id || data.sanitize_id }
+        : data;
     return { status, report, requestId };
+  }
+
+  /**
+   * Submits a CDR sanitize job and transparently handles BOTH sync `200 OK` (reads `result`)
+   * and async `202 Accepted` (polls `GET /v1/sanitize/:id` until terminal status, e.g. on Cloud Run cold start).
+   */
+  async submitAndWaitSanitize(
+    payload: SubmitSanitizeInput,
+    opts: SubmitSanitizeOptions & WaitOptions<SanitizeReport> = {},
+  ): Promise<{ httpStatus: number; polled: boolean; report: SanitizeReport; requestId: string | null }> {
+    const res = await this.submitSanitize(payload, {
+      idempotencyKey: opts.idempotencyKey,
+      extraHeaders: opts.extraHeaders,
+    });
+    const st = String(res.report?.status || '').toLowerCase();
+    const syncCompleted = res.status === 200
+      && TERMINAL_SANITIZE_STATUSES.has(st)
+      && Boolean(res.report?.security_report || res.report?.verdict);
+    if (syncCompleted || !res.report?.sanitize_id) {
+      return { httpStatus: res.status, polled: false, report: res.report, requestId: res.requestId };
+    }
+    const finalReport = await this.waitForSanitize(res.report.sanitize_id, {
+      pollIntervalMs: opts.pollIntervalMs,
+      timeoutMs: opts.timeoutMs,
+      onPoll: opts.onPoll,
+    });
+    return { httpStatus: res.status, polled: true, report: finalReport, requestId: res.requestId };
   }
 
   async getSanitize(sanitizeId: string): Promise<SanitizeReport> {
