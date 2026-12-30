@@ -65,7 +65,7 @@ test('ask, decline with a reason, wait out the cooldown, ask again, approve: the
   await R.decideShelf(env, admin, a.id, false, 'Fix the crash on level 2 first.', T + 2);
   await refused(() => R.decideShelf(env, admin, a.id, true, '', T + 3), /Only a waiting request/);
   assert.equal(proj(db).shelf, 'new');
-  const st = await Q.storeStatus(env, S, proj(db));
+  const st = await Q.storeStatus(env, S, proj(db), T + 3);
   assert.deepEqual([st.request.last.status, st.request.last.answer, st.request.can_ask, st.request.why], ['declined', 'Fix the crash on level 2 first.', false, 'cooldown']);
   const retryDay = new Date(T + 2 + S.shelf_request_cooldown_days * DAY).toISOString().slice(0, 10);
   await refused(() => R.askShelf(env, user, proj(db), NOTE, undefined, T + DAY), new RegExp(`declined\\. You can ask again from ${retryDay}`));

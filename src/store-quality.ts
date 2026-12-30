@@ -498,7 +498,7 @@ export interface StoreStatus {
   request: Awaited<ReturnType<typeof shelfRequestView>> | null;
 }
 /** Where the game stands in the store, for the console and the agent tools. */
-export async function storeStatus(env: Env, s: All, p: Project): Promise<StoreStatus> {
+export async function storeStatus(env: Env, s: All, p: Project, at?: number): Promise<StoreStatus> {
   const q = p as Project & { shelf?: string; hidden_at?: number | null; hidden_reason?: string | null; eng_players?: number; eng_avg_s?: number; eng_quit?: number };
   const open = await env.DB.prepare("SELECT COUNT(*) AS n FROM game_reports WHERE project_id = ? AND status = 'open'").bind(p.id).first<{ n: number }>();
   const shelf = q.shelf === 'main' ? 'main' : 'new', on = s.new_shelf !== false;
@@ -508,7 +508,7 @@ export async function storeStatus(env: Env, s: All, p: Project): Promise<StoreSt
     hidden: q.hidden_at ? { at: q.hidden_at, reason: q.hidden_reason || 'admin' } : null,
     reports_open: open?.n || 0,
     new_game_cap: p.published_at ? null : await publishCap(env, s, p.owner_id, p.id),
-    request: on ? await shelfRequestView(env, s, q) : null,
+    request: on ? await shelfRequestView(env, s, q, at) : null,
   };
 }
 /** The same as one paragraph for an agent. */

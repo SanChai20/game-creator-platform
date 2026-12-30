@@ -193,14 +193,15 @@ const h = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.char
 /** JSON for a <script> tag: nothing in it can close the tag. */
 const ld = (v: unknown) => JSON.stringify(v).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
 
-export interface PageMeta { title: string; description: string; path: string; image?: string | null; oembed?: string; type?: 'website' | 'video.game' | 'article'; jsonld?: unknown[]; noscript?: string; noindex?: boolean; verificationTokens?: string[] }
+export interface PageMeta { title: string; description: string; path: string; canonicalPath?: string; image?: string | null; oembed?: string; type?: 'website' | 'video.game' | 'article'; jsonld?: unknown[]; noscript?: string; noindex?: boolean; verificationTokens?: string[] }
 
 const ROBOTS_META_RE = /<meta\b[^>]*\bname\s*=\s*["']robots["'][^>]*>/i;
 
 /** Puts the page's meta into the app's index.html (its <title>, description and the tags after them). */
-export function injectMeta(html: string, origin: string, m: PageMeta, opts?: { verificationTokens?: string[] }): string {
+export function injectMeta(html: string, origin: string, m: PageMeta, opts?: { verificationTokens?: string[]; playOrigin?: string }): string {
   const forceNoindex = (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') || !!m.noindex;
-  const url = origin + m.path, desc = m.description.replace(/\s+/g, ' ').trim().slice(0, 300);
+  const url = origin + (m.canonicalPath ?? m.path), desc = m.description.replace(/\s+/g, ' ').trim().slice(0, 300);
+  const llmsOrigin = opts?.playOrigin || origin.replace(/^(https?:\/\/)creator\./i, '$1');
   const robotsTag = forceNoindex ? '<meta name="robots" content="noindex, nofollow">' : '<meta name="robots" content="index, follow">';
   const hasRobots = ROBOTS_META_RE.test(html);
   const verifs = !forceNoindex && m.path === '/' ? (m.verificationTokens ?? opts?.verificationTokens ?? []) : [];
@@ -214,7 +215,7 @@ export function injectMeta(html: string, origin: string, m: PageMeta, opts?: { v
       `<meta property="og:title" content="${h(m.title)}">`, `<meta property="og:description" content="${h(desc)}">`, `<meta property="og:site_name" content="HearthCade">`,
       m.image ? `<meta property="og:image" content="${h(m.image)}">` : '', m.image && m.type === 'video.game' ? `<meta property="og:image:width" content="1920"><meta property="og:image:height" content="1080"><meta property="og:image:alt" content="${h(m.title.split(':')[0])}">` : '',
       m.oembed ? `<link rel="alternate" type="application/json+oembed" href="${h(m.oembed)}" title="${h(m.title)}">` : '', `<meta name="twitter:card" content="${m.image ? 'summary_large_image' : 'summary'}">`,
-      `<link rel="alternate" type="text/plain" title="Summary for language models" href="${h(origin)}/llms.txt">`,
+      `<link rel="alternate" type="text/plain" title="Summary for language models" href="${h(llmsOrigin)}/llms.txt">`,
       ...(m.jsonld || []).map((j) => `<script type="application/ld+json">${ld(j)}</script>`),
     ].filter(Boolean).join('\n');
   // replacer functions, never replacement strings: a title or description with "$&", "$'" or "$1" in it is kept as written
@@ -276,7 +277,7 @@ export function homePage(origin: string, brand: string, games: { slug: string; t
   };
 }
 
-/** Public Creator landing page (creator.hearthcade.com/ and /create). */
+/** Public Creator landing page (creator.hearthcade.com/ and /create, both canonicalized to /). */
 export function creatorHomePage(origin: string, brand: string, path: '/' | '/create' = '/'): PageMeta {
   return {
     title: path === '/'
@@ -284,6 +285,7 @@ export function creatorHomePage(origin: string, brand: string, path: '/' | '/cre
       : `Turn ideas into playable web games, fast | ${brand} Creator`,
     description: `${brand} is the lightweight web game publishing platform for individual creators. Turn ideas into playable browser games effortlessly, verify every build in a real browser, and iterate faster than on heavyweight platforms.`,
     path,
+    canonicalPath: '/',
     noscript: `<article><h1>Turn ideas into playable web games, fast.</h1><p>${h(brand)} is a lightweight web game publishing platform for individual creators (solo or collaborating on a project). Skip heavyweight setups and long approval queues: build with an AI agent, the CLI, or a web engine export, verify every build in a real browser, and iterate fast. Company and business accounts are not supported.</p><p>Read <a href="${h(origin)}/docs">the docs</a> or browse <a href="${h(origin)}/creator-store">the Creator Store</a>.</p></article>`,
   };
 }

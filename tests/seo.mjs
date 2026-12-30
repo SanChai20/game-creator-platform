@@ -404,7 +404,13 @@ test('Worker fetch(): dynamic SEO routes, noindex/404 handling, and Play/Creator
   q("INSERT INTO bundles (id, slug, owner_id, title, description, percent_off, created_at, updated_at) VALUES ('b1', 'two-pack', 'u1', 'Two Pack', 'Bundle desc', 20, ?, ?)", t, t);
   q("INSERT INTO bundle_games (bundle_id, project_id, position) VALUES ('b1', 'p_vis', 0), ('b1', 'p_vis2', 1)");
 
-  const env = makeWorkerEnv(DB, { verification: 'metaToken_verifyRootOnly' });
+  const env = makeWorkerEnv(DB, {
+    verification: 'metaToken_verifyRootOnly',
+    assetResponses: {
+      '/guides/about.md': { status: 200, body: '# About {{ORIGIN}}\n', contentType: 'text/markdown; charset=utf-8' },
+      '/cli/github-action.yml': { status: 200, body: 'name: deploy\n', contentType: 'text/yaml' },
+    },
+  });
 
   // Home emits meta verification token; subpath does not
   const homeRes = await worker.fetch(new Request('https://hearthcade.com/'), env, CTX);
@@ -446,6 +452,32 @@ test('Worker fetch(): dynamic SEO routes, noindex/404 handling, and Play/Creator
   const guideHtml = await guideRes.text();
   assert.match(guideHtml, /<meta name="robots" content="index, follow">/);
   assert.match(guideHtml, /<link rel="canonical" href="https:\/\/creator\.hearthcade\.com\/docs\/guide\/github-action">/);
+  assert.match(guideHtml, /<link rel="alternate" type="text\/plain" title="Summary for language models" href="https:\/\/hearthcade\.com\/llms\.txt">/);
+
+  // /create on creator.hearthcade.com canonicalizes to https://creator.hearthcade.com/
+  const createRes = await worker.fetch(new Request('https://creator.hearthcade.com/create'), env, CTX);
+  assert.equal(createRes.status, 200);
+  const createHtml = await createRes.text();
+  assert.match(createHtml, /<link rel="canonical" href="https:\/\/creator\.hearthcade\.com\/">/);
+
+  // Plain-text /llms.txt, /llms-full.txt, /guides/*.md, and /cli/* emit canonical Link headers pointing to Play apex
+  for (const [reqUrl, canonUrl] of [
+    ['https://hearthcade.com/llms.txt', 'https://hearthcade.com/llms.txt'],
+    ['https://creator.hearthcade.com/llms.txt', 'https://hearthcade.com/llms.txt'],
+    ['https://hearthcade.com/llms-full.txt', 'https://hearthcade.com/llms-full.txt'],
+    ['https://creator.hearthcade.com/llms-full.txt', 'https://hearthcade.com/llms-full.txt'],
+    ['https://hearthcade.com/guides/about.md', 'https://hearthcade.com/guides/about.md'],
+    ['https://creator.hearthcade.com/guides/about.md', 'https://hearthcade.com/guides/about.md'],
+    ['https://hearthcade.com/cli/github-action.yml', 'https://hearthcade.com/cli/github-action.yml'],
+    ['https://creator.hearthcade.com/cli/github-action.yml', 'https://hearthcade.com/cli/github-action.yml'],
+  ]) {
+    const r = await worker.fetch(new Request(reqUrl), env, CTX);
+    assert.equal(r.status, 200, reqUrl);
+    assert.equal(r.headers.get('link'), `<${canonUrl}>; rel="canonical"`, reqUrl);
+    if (reqUrl.endsWith('/guides/about.md')) {
+      assert.equal(await r.text(), '# About https://hearthcade.com\n', `${reqUrl} uses canonical Play origin`);
+    }
+  }
 
   // /g/hidden-game -> 200 with noindex, nofollow
   const hiddenGame = await worker.fetch(new Request('https://hearthcade.com/g/hidden-game'), env, CTX);
@@ -467,6 +499,11 @@ test('Worker fetch(): dynamic SEO routes, noindex/404 handling, and Play/Creator
   const playSm = await playSmRes.text();
   assert.match(playSm, /https:\/\/hearthcade\.com\/g\/visible-puzzle/);
   assert.doesNotMatch(playSm, /hidden-game/, 'hidden games excluded from Play sitemap');
+  assert.match(playSm, /https:\/\/hearthcade\.com\/c\/puzzle/, 'populated genre included in Play sitemap');
+  assert.match(playSm, /https:\/\/hearthcade\.com\/c\/2d/, 'populated tag included in Play sitemap');
+  assert.match(playSm, /https:\/\/hearthcade\.com\/c\/arcade/, 'second populated genre included in Play sitemap');
+  assert.doesNotMatch(playSm, /https:\/\/hearthcade\.com\/c\/zombies/, 'empty 0-game category excluded from Play sitemap');
+  assert.doesNotMatch(playSm, /https:\/\/hearthcade\.com\/c\/aliens/, 'empty 0-game tag excluded from Play sitemap');
   assert.match(playSm, /https:\/\/hearthcade\.com\/jams\/upcoming-jam/);
   assert.match(playSm, /https:\/\/hearthcade\.com\/collections\/public-list/);
   assert.doesNotMatch(playSm, /empty-public-list|private-list/, 'empty/private collections excluded');
@@ -478,10 +515,20 @@ test('Worker fetch(): dynamic SEO routes, noindex/404 handling, and Play/Creator
   const creatorSmRes = await worker.fetch(new Request('https://creator.hearthcade.com/sitemap.xml'), env, CTX);
   assert.equal(creatorSmRes.status, 200);
   const creatorSm = await creatorSmRes.text();
+  assert.match(creatorSm, /<loc>https:\/\/creator\.hearthcade\.com\/<\/loc>/);
+  assert.doesNotMatch(creatorSm, /<loc>https:\/\/creator\.hearthcade\.com\/create<\/loc>/, '/create duplicate excluded from Creator sitemap');
   assert.match(creatorSm, /https:\/\/creator\.hearthcade\.com\/creator-store\/visible-puzzle/);
   assert.doesNotMatch(creatorSm, /hidden-game/, 'hidden skills excluded from Creator sitemap');
   assert.match(creatorSm, /https:\/\/creator\.hearthcade\.com\/docs\/guide\/github-action/);
   assert.doesNotMatch(creatorSm, /\/guides\/about\.md/, 'Play Markdown guides are not duplicated in Creator sitemap');
+});
+
+test('SPA Link/Button automatically apply rel="nofollow" to private/auth routes', () => {
+  const libTsx = readFileSync(new URL('../web/src/lib.tsx', import.meta.url), 'utf8');
+  const compTsx = readFileSync(new URL('../web/src/ui/components.tsx', import.meta.url), 'utf8');
+  assert.match(libTsx, /isPrivatePath/);
+  assert.match(libTsx, /isPrivateHref\(href\) \? mergeRel\(rel, 'nofollow'\) : rel/);
+  assert.match(compTsx, /if \(isPrivateHref\(href\)\) rel = mergeRel\(rel, 'nofollow'\)/);
 });
 
 test('static config contracts for GSC & crawler isolation', () => {
