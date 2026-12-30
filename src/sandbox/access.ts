@@ -195,13 +195,18 @@ async function verifyCfAccessJwtUncached(
     keys = await loadJwks(teamDomain, fetchImpl, true);
     match = keys.find((k) => (k as { kid?: string }).kid === header.kid);
   }
-  if (!match || match.kty !== 'RSA') return { ok: false, reason: 'kid_not_found' };
+  if (!match || match.kty !== 'RSA' || typeof match.n !== 'string' || typeof match.e !== 'string') {
+    return { ok: false, reason: 'kid_not_found' };
+  }
 
   let cryptoKey: CryptoKey;
   try {
+    // Strip `ext` (and extraneous JWK fields): Cloudflare Access JWKS entries with `"ext": true`
+    // throw in `workerd` when imported with `extractable: false`.
+    const rsaJwk: JsonWebKey = { kty: 'RSA', n: match.n, e: match.e, alg: 'RS256' };
     cryptoKey = await crypto.subtle.importKey(
       'jwk',
-      match,
+      rsaJwk,
       { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
       false,
       ['verify'],

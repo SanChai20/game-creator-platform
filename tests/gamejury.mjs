@@ -561,6 +561,21 @@ test('Worker routes /api/webhooks/gamejury, /api/v1/webhooks/gamejury, and /webh
       WORKER_CTX,
     );
     assert.equal(bigRes.status, 413, `${path} oversized body must return 413`);
+
+    // Unconfigured secret fails closed 503 BEFORE reading body (even when content-length > MAX_WEBHOOK_BYTES)
+    const uncfgRes = await worker.fetch(
+      new Request(`https://sandbox.hearthcade.com${path}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'content-length': String(MAX_WEBHOOK_BYTES + 1),
+        },
+        body: 'x'.repeat(32),
+      }),
+      { ...env, GAMEJURY_WEBHOOK_SECRET: '' },
+      WORKER_CTX,
+    );
+    assert.equal(uncfgRes.status, 503, `${path} unconfigured secret must return 503 before body read`);
   }
 });
 

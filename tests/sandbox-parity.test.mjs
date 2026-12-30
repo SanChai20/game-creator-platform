@@ -1146,7 +1146,8 @@ test('Sandbox Cloudflare Access SSO auto-logins verified human admin email acros
   try {
     globalThis.fetch = async (url, init) => {
       if (String(url) === 'https://proud-meadow-e01c.cloudflareaccess.com/cdn-cgi/access/certs') {
-        return new Response(JSON.stringify({ keys: [pubJwk] }), { status: 200, headers: { 'content-type': 'application/json' } });
+        // Include `"ext": true` to verify `verifyCfAccessJwt` strips `ext` before `importKey(..., false, ['verify'])`
+        return new Response(JSON.stringify({ keys: [{ ...pubJwk, ext: true }] }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
       return origFetch(url, init);
     };
@@ -1908,7 +1909,7 @@ test('Opt-in real Norulo Sandbox bridge: default mock, /__sandbox/real-norulo va
 
     // 5) Sandbox Access SSO user (u_sbx_access_*) opening workbench -> /oauth/norulo succeeds with iss=https://sandbox-api.norulo.com
     const { recordSandboxAccessWorkbenchLogin } = await import('../src/sandbox/norulo.ts');
-    const { stopWorkbench, noruloToken } = await import('../src/norulo.ts');
+    const { endWorkbenchIfUnused, stopWorkbench, noruloToken } = await import('../src/norulo.ts');
     env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_sbx_access_test1234', 'sanchai20@163.com', 'sanchai20', '', 'admin', 'active', ?)").run(t);
     await recordSandboxAccessWorkbenchLogin(env, 'u_sbx_access_test1234', t);
     const b64 = (x) => Buffer.from(x).toString('base64url');
@@ -1930,7 +1931,24 @@ test('Opt-in real Norulo Sandbox bridge: default mock, /__sandbox/real-norulo va
     assert.equal(okSsoEx.status, 200, `SSO user /oauth/norulo with sandbox-api.norulo.com iss must succeed, got ${okSsoEx.status}: ${await okSsoEx.clone().text()}`);
     assert.equal(grants.size, 1);
 
-    // stopWorkbench revokes SSO user's workbench and blocks further exchanges
+    // Logout (`endWorkbenchIfUnused`) clears _sbx_sso_wb:* and revokes grants so /oauth/norulo refuses fresh mints
+    await endWorkbenchIfUnused(env, 'u_sbx_access_test1234');
+    assert.equal(grants.size, 0, 'endWorkbenchIfUnused must revoke SSO workbench grants');
+    const loggedOutEx = await exApp.request('/oauth/norulo', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange', subject_token: await makeAssertion('u_sbx_access_test1234', 'jti-sso-logout'), resource: 'https://sandbox.hearthcade.com/mcp' }).toString(),
+    }, env, CTX);
+    assert.equal(loggedOutEx.status, 400, 'logged-out SSO user workbench must be refused 400');
+
+    // Re-opening and calling stopWorkbench also revokes SSO user's workbench and increments workbench_gen
+    await recordSandboxAccessWorkbenchLogin(env, 'u_sbx_access_test1234', t);
+    const reOpenedEx = await exApp.request('/oauth/norulo', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange', subject_token: await makeAssertion('u_sbx_access_test1234', 'jti-sso-reopen'), resource: 'https://sandbox.hearthcade.com/mcp' }).toString(),
+    }, env, CTX);
+    assert.equal(reOpenedEx.status, 200);
+    assert.equal(grants.size, 1);
+
     await stopWorkbench(env, 'u_sbx_access_test1234', null);
     assert.equal(grants.size, 0);
     const stoppedEx = await exApp.request('/oauth/norulo', {

@@ -74,12 +74,12 @@ async function handleStripeWebhook(c: Ctx) {
  * `GET /v1/reviews/{review_id}` rather than trusting inline assets.
  */
 async function handleGameJuryWebhook(c: Ctx) {
-  const body = await readWebhookText(c);
-  if (body === null) return c.json({ error: 'Webhook payload too large.', code: 'too_large' }, 413);
   const secret = String(c.env.GAMEJURY_WEBHOOK_SECRET || '').trim();
   if (!secret) {
     return c.json({ error: 'GameJury webhook signing secret is not configured.', code: 'webhook_unconfigured' }, 503);
   }
+  const body = await readWebhookText(c);
+  if (body === null) return c.json({ error: 'Webhook payload too large.', code: 'too_large' }, 413);
   const verified = await verifyGameJuryWebhookSignature({
     rawBody: body,
     headers: c.req.raw.headers,

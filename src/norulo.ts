@@ -16,7 +16,7 @@
 // when sign-ins are ended for safety (stopWorkbench), so every bench opened before that stays without a token.
 import { Hono, type Context } from 'hono';
 import { AppError, type Env } from './env';
-import { loginIdOf, rateLimit, requireUser, userById, type AppVariables, type Ctx } from './auth';
+import { claimMark, loginIdOf, rateLimit, requireUser, userById, type AppVariables, type Ctx } from './auth';
 import { requireConfirmed } from './mfa';
 import { b64u, now, sha256, token } from './util';
 import { getSettings } from './settings';
@@ -86,7 +86,13 @@ export async function stopWorkbench(env: Env, userId: string, keep: string | nul
 /** One browser signed out: when no other sign-in has the bench open, its access ends now instead of within the hour. */
 export async function endWorkbenchIfUnused(env: Env, userId: string): Promise<void> {
   const open = await env.DB.prepare('SELECT 1 FROM workbench_logins w JOIN sessions s ON s.id = w.login_id AND s.expires_at > ?2 WHERE w.user_id = ?1 LIMIT 1').bind(userId, now()).first();
-  if (!open) await revokeWorkbenchGrants(env, userId).catch(() => false);
+  if (!open) {
+    if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
+      const { clearSandboxAccessWorkbenchLogin } = await import('./sandbox/norulo');
+      await clearSandboxAccessWorkbenchLogin(env, userId);
+    }
+    await revokeWorkbenchGrants(env, userId).catch(() => false);
+  }
 }
 
 function safeLanguageHint(raw: unknown): string | undefined {
@@ -100,7 +106,7 @@ export const noruloApi = new Hono<App>();
 noruloApi.post('/session', async (c) => {
   const u = requireUser(c as never);
   if ((u.status as string) !== 'active') throw new AppError(403, 'This account is not active.', 'forbidden');
-  const key = c.env.NORULO_API_KEY;
+  const key = String(c.env.NORULO_API_KEY || '').trim();
   if (!key) throw new AppError(503, 'The workbench is not set up yet. Try again later.', 'unavailable');
   await rateLimit(c.env, 'norulo-session:' + u.id, 30, 600);
   const body = await c.req.json<{ language?: unknown }>().catch(() => ({} as { language?: unknown }));
@@ -221,7 +227,7 @@ export function noruloToken(exchange: TokenExchange) {
   const r = new Hono<App>();
   r.post('/', async (c: Context<App>) => {
     const env = c.env, origin = c.get('origin');
-    const signingKey = env.NORULO_TOKEN_SIGNING_KEY;
+    const signingKey = String(env.NORULO_TOKEN_SIGNING_KEY || '').trim();
     if (!signingKey) return oauthError('server_error', 'Token exchange is not set up.', 503);
     const form = new URLSearchParams(await c.req.text().catch(() => ''));
     // every refusal is logged with its reason (never the token), so a failing exchange can be traced in the Worker's logs
@@ -256,10 +262,16 @@ export function noruloToken(exchange: TokenExchange) {
       : null;
     if (bad) return refuse('invalid_grant', 'The subject token is not valid.', bad, { iss: claims.iss, aud: claims.aud, exp_in: typeof exp === 'number' && Number.isFinite(exp) ? exp - t : null });
     const sub = claims.sub as string, jti = claims.jti as string, validExp = exp as number;
-    // each assertion is used once
+    // each assertion is used once (atomic D1 claim; fails closed 503 on storage error)
     const seen = `norulo-jti:${await sha256(jti)}`;
-    if (await env.OAUTH_KV.get(seen)) return refuse('invalid_grant', 'The subject token was already used.', 'jti_reused', { sub });
-    await env.OAUTH_KV.put(seen, '1', { expirationTtl: Math.max(60, Math.min(MAX_ASSERTION_TTL_S + 60, validExp - t + 60)) });
+    const jtiTtlS = Math.max(60, Math.min(MAX_ASSERTION_TTL_S + 60, validExp - t + 60));
+    let claimed: boolean;
+    try {
+      claimed = await claimMark(env, seen, jtiTtlS);
+    } catch {
+      return refuse('server_error', 'Could not verify token replay state.', 'jti_store_error', { sub }, 503);
+    }
+    if (!claimed) return refuse('invalid_grant', 'The subject token was already used.', 'jti_reused', { sub });
     const { uid, gen } = fromExternalId(sub), user = await userById(env, uid);
     if (!user || user.status !== 'active') return refuse('invalid_grant', 'This account is not active.', user ? 'inactive' : 'unknown_user', { sub });
     const stopped = () => refuse('invalid_grant', 'This workbench was signed out. Open it again on HearthCade.', 'signed_out', { sub });
