@@ -21,6 +21,11 @@ import {
   type SandboxChannel,
 } from './faults';
 import { sandboxNoruloBenchJs } from './mocks';
+import {
+  fetchSandboxNoruloSdkProxy,
+  readSandboxRealNoruloConfig,
+  setSandboxRealNoruloSettings,
+} from './norulo';
 import { handlePaytestRequest, type PlatformHooks } from '../../paytest/harness';
 
 function validCrons(): string[] {
@@ -241,7 +246,7 @@ export async function handleSandboxRoute(
   if (!pathname.startsWith('/__sandbox/')) return null;
   const sub = pathname.slice('/__sandbox/'.length);
 
-  // Public on Sandbox ONLY: deterministic mock Norulo embed SDK
+  // Admin-gated on Sandbox ONLY: deterministic mock Norulo embed SDK & opt-in real Norulo Sandbox SDK proxy
   if (sub === 'norulo-bench.js' && (req.method === 'GET' || req.method === 'HEAD')) {
     return new Response(req.method === 'HEAD' ? null : sandboxNoruloBenchJs(), {
       status: 200,
@@ -251,6 +256,10 @@ export async function handleSandboxRoute(
         'x-robots-tag': 'noindex, nofollow',
       },
     });
+  }
+  if (sub === 'norulo-sdk-proxy.js' && (req.method === 'GET' || req.method === 'HEAD')) {
+    const proxied = await fetchSandboxNoruloSdkProxy(env);
+    return req.method === 'HEAD' ? new Response(null, { status: proxied.status, headers: proxied.headers }) : proxied;
   }
 
   // Every other /__sandbox/* endpoint strictly requires SANDBOX_CONTROL_TOKEN
@@ -266,9 +275,10 @@ export async function handleSandboxRoute(
       const probe = await env.ASSISTANT.fetch(new Request('https://assistant.internal/sessions')).catch(() => null);
       assistantOk = !!probe && probe.status < 500;
     }
-    const [realAiCfg, realAiUsed] = await Promise.all([
+    const [realAiCfg, realAiUsed, realNoruloCfg] = await Promise.all([
       readSandboxRealAiConfig(env),
       getSandboxRealAiUsedToday(env),
+      readSandboxRealNoruloConfig(env),
     ]);
     return json({
       stage: 'sandbox',
@@ -290,10 +300,51 @@ export async function handleSandboxRoute(
       sandbox_real_ai_enabled: realAiCfg.enabled,
       sandbox_real_ai_daily_limit: realAiCfg.dailyLimit,
       sandbox_real_ai_used_today: realAiUsed,
+      sandbox_real_norulo_enabled: realNoruloCfg.enabled,
+      sandbox_norulo_bench_key_set: Boolean(realNoruloCfg.benchKey),
+      sandbox_norulo_api_base: realNoruloCfg.apiBase,
       browser_bound: !!env.BROWSER,
       cf_api_token_set: !!env.CF_API_TOKEN,
       problems: sandboxConfigProblems(env),
     });
+  }
+
+  // GET / POST / PUT /__sandbox/real-norulo — clean control-plane toggle for opt-in real Norulo Sandbox bridge
+  if (sub === 'real-norulo') {
+    if (req.method === 'GET') {
+      const cfg = await readSandboxRealNoruloConfig(env);
+      return json({
+        sandbox_real_norulo_enabled: cfg.enabled,
+        sandbox_norulo_bench_key: cfg.benchKey,
+        sandbox_norulo_api_base: cfg.apiBase,
+        norulo_api_key_set: Boolean(env.NORULO_API_KEY),
+        norulo_signing_key_set: Boolean(env.NORULO_TOKEN_SIGNING_KEY),
+      });
+    }
+    if (req.method === 'POST' || req.method === 'PUT') {
+      const b = await req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+      const enabled = b.enabled !== undefined ? b.enabled : b.sandbox_real_norulo_enabled;
+      const benchKey = b.bench_key !== undefined ? b.bench_key : b.sandbox_norulo_bench_key;
+      const apiBase = b.api_base !== undefined ? b.api_base : b.sandbox_norulo_api_base;
+      if (enabled === undefined && benchKey === undefined && apiBase === undefined) {
+        return json({ error: 'Provide enabled (true/false), bench_key, and/or api_base.' }, 400);
+      }
+      try {
+        const cfg = await setSandboxRealNoruloSettings(env, { enabled, bench_key: benchKey, api_base: apiBase });
+        return json({
+          ok: true,
+          sandbox_real_norulo_enabled: cfg.enabled,
+          sandbox_norulo_bench_key: cfg.benchKey,
+          sandbox_norulo_api_base: cfg.apiBase,
+          norulo_api_key_set: Boolean(env.NORULO_API_KEY),
+          norulo_signing_key_set: Boolean(env.NORULO_TOKEN_SIGNING_KEY),
+        });
+      } catch (e) {
+        const status = e instanceof AppError ? e.status : 400;
+        return json({ error: String((e as Error)?.message || e), code: e instanceof AppError ? e.code : 'bad_request' }, status);
+      }
+    }
+    return json({ error: 'Method not allowed.' }, 405);
   }
 
   // GET / POST / PUT /__sandbox/real-ai — clean control-plane toggle for opt-in real Workers AI in Sandbox

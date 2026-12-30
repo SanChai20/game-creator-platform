@@ -326,7 +326,10 @@ export async function enforceSandboxEntryGate(req: Request, env: Partial<Env>): 
     return null;
   }
 
-  // 2. Cryptographically HMAC-SHA256 verified webhook endpoints (Stripe & GameJury)
+  // 2. Cryptographically verified server-to-server provider callbacks:
+  //    - Stripe & GameJury HMAC-SHA256 webhooks
+  //    - Norulo RFC 8693 HS256 JWT token exchange (/oauth/norulo)
+  //    - Bearer-authenticated MCP Streamable HTTP calls (/mcp; anonymous requests without Bearer stay 403)
   if (
     method === 'POST'
     && (
@@ -336,13 +339,17 @@ export async function enforceSandboxEntryGate(req: Request, env: Partial<Env>): 
       || path === '/webhooks/gamejury'
       || path === '/api/webhooks/gamejury'
       || path === '/api/v1/webhooks/gamejury'
+      || path === '/oauth/norulo'
     )
   ) {
     return null;
   }
+  if (method === 'POST' && path === '/mcp' && /^Bearer\s+\S{16,}/i.test((req.headers.get('authorization') || '').trim())) {
+    return null;
+  }
 
   // 3. Dedicated control & paytest endpoints that enforce their own fail-closed 401 token auth
-  if (path.startsWith('/__sandbox/') && path !== '/__sandbox/norulo-bench.js') {
+  if (path.startsWith('/__sandbox/') && path !== '/__sandbox/norulo-bench.js' && path !== '/__sandbox/norulo-sdk-proxy.js') {
     return null;
   }
   if (path === '/t' || path.startsWith('/t/')) {

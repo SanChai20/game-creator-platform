@@ -60,7 +60,18 @@ test('token exchange refuses wrong grants, targets and claims', async () => {
   const err = async (body) => { const r = await post(body); return [r.status, (await r.json()).error]; };
   assert.deepEqual(await err({ grant_type: 'client_credentials' }), [400, 'unsupported_grant_type']);
   assert.deepEqual(await err({ grant_type: GRANT, resource: 'https://evil.example/mcp', subject_token: await jwt(good()) }), [400, 'invalid_target']);
-  for (const bad of [{ iss: 'https://evil.example' }, { aud: `${ORIGIN}/oauth/token` }, { exp: Math.floor(Date.now() / 1000) - 5 }, { sub: 7 }, { jti: '' }]) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  for (const bad of [
+    { iss: 'https://evil.example' },
+    { aud: `${ORIGIN}/oauth/token` },
+    { exp: nowSec - 5 },
+    { exp: nowSec + 7200 },
+    { exp: '9999999999' },
+    { nbf: nowSec + 300 },
+    { sub: 7 },
+    { sub: '' },
+    { jti: '' },
+  ]) {
     assert.deepEqual(await err({ grant_type: GRANT, subject_token: await jwt(good(bad)) }), [400, 'invalid_grant'], JSON.stringify(bad));
   }
   assert.deepEqual(await err({ grant_type: GRANT, subject_token: await jwt(good(), { key: 'other' }) }), [400, 'invalid_grant']);
@@ -100,10 +111,15 @@ test('the game shown: picked, then deployed, then the first', () => {
   assert.equal(shownGame([], 'a', 'a', 'a'), null);
 });
 
-test('the workbench page loads the player only when a preview opens, and hears when the bench fails to start', () => {
+test('the workbench page loads the player only when a preview opens, hears bench events, and wires V2 host tools', () => {
   const page = readFileSync(new URL('../web/src/pages/Bench.tsx', import.meta.url), 'utf8');
   assert.match(page, /lazy\(\(\) => import\('\.\.\/bench-preview'\)/);
   assert.doesNotMatch(page, /^import .*from '\.\.\/(player|bench-preview)';/m);
   assert.match(page, /on\?\.\('ready'/);
   assert.match(page, /on\?\.\('error'/);
+  assert.match(page, /on\?\.\('plugin'/);
+  assert.match(page, /registerClientTools\?\.\(/);
+  assert.match(page, /setLocale\?\.\(/);
+  assert.match(page, /zh-Hans/);
+  assert.match(page, /zh-Hant/);
 });

@@ -26,13 +26,27 @@ const PICK_KEY = 'wb.preview.project';
 const read = (k: string) => { try { return sessionStorage.getItem(k) || ''; } catch { return ''; } };
 const write = (k: string, v: string) => { try { sessionStorage.setItem(k, v); } catch { /* private mode */ } };
 
-export function PreviewPane({ games: { list, failed, newest }, onGame, onClose, closeLabel }: {
+export function PreviewPane({ games: { list, failed, newest }, onGame, onClose, closeLabel, requestedProject, reloadSeq = 0 }: {
   games: PreviewGames; onGame?: (p: PvProject | null) => void; onClose: () => void; closeLabel: string;
+  requestedProject?: { id: string; seq: number } | null; reloadSeq?: number;
 }) {
   const [pick, setPick] = useState(() => read(PICK_KEY));
   const [play, setPlay] = useState<Play | null>(null), [starting, setStarting] = useState(false), [err, setErr] = useState('');
   const [again, setAgain] = useState(0), [fresh, setFresh] = useState<number | null>(null), [threads, setThreads] = useState('');
   const seen = useRef<Record<string, number>>({});
+  const lastReloadRef = useRef(reloadSeq);
+  useEffect(() => {
+    if (!requestedProject?.id) return;
+    setPick(requestedProject.id);
+    write(PICK_KEY, requestedProject.id);
+    setBots(false);
+  }, [requestedProject]);
+  useEffect(() => {
+    if (reloadSeq !== lastReloadRef.current) {
+      lastReloadRef.current = reloadSeq;
+      setAgain((n) => n + 1);
+    }
+  }, [reloadSeq]);
   // With no game picked here, the pane follows one game: the one changed last when it opened, then whichever game gets a
   // newer preview (usePreviewGames). It never jumps because another game was merely touched (an upload starting, a setting
   // saved), which restarted the preview, splash and all, every few seconds while agents worked on two games.

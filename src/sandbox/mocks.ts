@@ -78,22 +78,49 @@ export function sandboxNoruloBenchJs(): string {
     loadBench: function(publishableKey) {
       return Promise.resolve({
         create: function(opts) {
-          var handlers = { ready: [], error: [], context: [], refresh: [] };
-          var lastContext = null;
+          var handlers = { ready: [], error: [], context: [], refresh: [], plugin: [], back: [] };
+          var lastContext = (opts && opts.context !== undefined) ? opts.context : null;
+          var locale = (opts && opts.locale) || null;
+          var theme = (opts && (opts.mode || opts.theme)) || null;
+          var clientTools = [];
           var rootEl = null;
           function emit(ev, payload) {
             (handlers[ev] || []).forEach(function(fn) { try { fn(payload); } catch (e) {} });
           }
-          return {
+          var api = {
             on: function(ev, fn) {
               if (!handlers[ev]) handlers[ev] = [];
               handlers[ev].push(fn);
               return function() { handlers[ev] = (handlers[ev] || []).filter(function(x) { return x !== fn; }); };
             },
+            onBack: function(fn) { return api.on('back', fn); },
+            isReady: function() { return !!rootEl; },
             updateContext: function(ctx) {
               lastContext = ctx;
               if (rootEl) rootEl.setAttribute('data-context', JSON.stringify(ctx || {}));
               emit('context', ctx);
+              return api;
+            },
+            setLocale: function(next) {
+              locale = next;
+              if (rootEl) rootEl.setAttribute('data-locale', String(next || ''));
+              return api;
+            },
+            setTheme: function(next) {
+              theme = typeof next === 'string' ? next : (next && (next.mode || next.theme)) || null;
+              if (rootEl) rootEl.setAttribute('data-theme', String(theme || ''));
+              return api;
+            },
+            setBack: function() { return api; },
+            sendPrompt: function() { return api; },
+            registerClientTools: function(list) {
+              var names = (list || []).map(function(t) { return t && t.name; }).filter(Boolean);
+              clientTools = clientTools.concat(names);
+              if (rootEl) rootEl.setAttribute('data-client-tools', clientTools.join(','));
+              return function() {
+                clientTools = clientTools.filter(function(n) { return names.indexOf(n) < 0; });
+                if (rootEl) rootEl.setAttribute('data-client-tools', clientTools.join(','));
+              };
             },
             refresh: function() {
               if (!opts || typeof opts.fetchClientSecret !== 'function') return Promise.resolve('');
@@ -114,11 +141,14 @@ export function sandboxNoruloBenchJs(): string {
                   rootEl.setAttribute('data-sandbox-norulo-bench', 'ready');
                   rootEl.setAttribute('data-publishable-key', String(publishableKey || ''));
                   rootEl.setAttribute('data-secret-prefix', String(secret).slice(0, 7));
+                  if (locale) rootEl.setAttribute('data-locale', String(locale));
+                  if (theme) rootEl.setAttribute('data-theme', String(theme));
+                  if (clientTools.length) rootEl.setAttribute('data-client-tools', clientTools.join(','));
                   if (lastContext) rootEl.setAttribute('data-context', JSON.stringify(lastContext));
                   rootEl.textContent = 'HearthCade Sandbox Workbench (Mock Norulo)';
                   el.textContent = '';
                   el.appendChild(rootEl);
-                  emit('ready');
+                  emit('ready', { benchId: 'bn_sandbox_mock', locale: locale });
                 })
                 .catch(function(err) {
                   emit('error', { code: 'secret_fetch_failed', message: String(err && err.message || err) });
@@ -129,6 +159,7 @@ export function sandboxNoruloBenchJs(): string {
               rootEl = null;
             }
           };
+          return api;
         }
       });
     }

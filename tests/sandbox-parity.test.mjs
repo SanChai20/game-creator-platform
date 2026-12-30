@@ -1795,3 +1795,150 @@ test('Sandbox originalityCheck, guardListing, and guardCover run rule-based mode
   );
   assert.equal(realAiCalls, 0);
 });
+
+// ---- 10. Opt-In Real Norulo Sandbox Bridge, SDK Proxy, Access SSO Token Exchange, & Narrow Entry Gate --------------
+test('Opt-in real Norulo Sandbox bridge: default mock, /__sandbox/real-norulo validation, SDK proxy rewrite, SSO /oauth/norulo, and entry gate', async () => {
+  globalThis.__HC_STAGE__ = 'sandbox';
+  resetCfAccessJwksCache();
+  const auth = { authorization: `Bearer ${SBX_CONTROL_TOKEN}` };
+  const grants = new Map();
+  let grantSeq = 0;
+  const env = makeSandboxEnv({
+    OAUTH_PROVIDER: {
+      createClient: async () => ({ clientId: 'c_sbx_' + ++grantSeq }),
+      completeAuthorization: async ({ userId }) => {
+        const gid = 'g_sbx_' + grantSeq;
+        grants.set(gid, userId);
+        return { redirectTo: `https://sandbox.hearthcade.com/oauth/code?code=${userId}:${gid}:tok` };
+      },
+      revokeGrant: async (gid) => { grants.delete(gid); },
+    },
+  });
+
+  // 1) Entry gate allows POST /oauth/norulo (HS256 verified -> 400 invalid grant on bad payload, never 403)
+  //    and POST /mcp WITH Bearer header (OAuth verified -> 401 on bogus bearer), while blocking GET /oauth/norulo & anonymous POST /mcp (403)
+  assert.equal((await worker.fetch(new Request('https://sandbox.hearthcade.com/oauth/norulo', { method: 'GET' }), env, CTX)).status, 403);
+  const badEx = await worker.fetch(new Request('https://sandbox.hearthcade.com/oauth/norulo', {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'grant_type=bad',
+  }), env, CTX);
+  assert.equal(badEx.status, 400, 'POST /oauth/norulo reaches HS256/OAuth handler (400, not 403)');
+  assert.equal((await worker.fetch(new Request('https://sandbox.hearthcade.com/mcp', { method: 'POST', body: '{}' }), env, CTX)).status, 403, 'anonymous POST /mcp without Bearer stays 403');
+  const bearerMcp = await worker.fetch(new Request('https://sandbox.hearthcade.com/mcp', {
+    method: 'POST', headers: { authorization: 'Bearer bogus_token_0123456789abcdef', 'content-type': 'application/json' }, body: '{}',
+  }), env, CTX);
+  assert.notEqual(bearerMcp.status, 403, 'Bearer POST /mcp passes entry gate to OAuth verification');
+  assert.equal((await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/norulo-sdk-proxy.js'), env, CTX)).status, 403, 'anonymous /__sandbox/norulo-sdk-proxy.js stays 403');
+
+  // 2) /__sandbox/real-norulo validation refuses prod https://api.norulo.com and invalid publishable keys
+  const badApiBase = await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/real-norulo', {
+    method: 'POST', headers: { ...auth, 'content-type': 'application/json' },
+    body: JSON.stringify({ enabled: true, api_base: 'https://api.norulo.com' }),
+  }), env, CTX);
+  assert.equal(badApiBase.status, 400, 'prod https://api.norulo.com must be refused fail-closed');
+
+  const badPk = await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/real-norulo', {
+    method: 'POST', headers: { ...auth, 'content-type': 'application/json' },
+    body: JSON.stringify({ enabled: true, bench_key: 'not-a-pk' }),
+  }), env, CTX);
+  assert.equal(badPk.status, 400, 'malformed publishable key refused');
+
+  const enableNorulo = await worker.fetch(new Request('https://sandbox.hearthcade.com/__sandbox/real-norulo', {
+    method: 'POST', headers: { ...auth, 'content-type': 'application/json' },
+    body: JSON.stringify({ enabled: true, bench_key: 'pk_live_sbxTestBenchKey12345', api_base: 'https://sandbox-api.norulo.com' }),
+  }), env, CTX);
+  assert.equal(enableNorulo.status, 200);
+  const enBody = await enableNorulo.json();
+  assert.equal(enBody.sandbox_real_norulo_enabled, true);
+  assert.equal(enBody.sandbox_norulo_bench_key, 'pk_live_sbxTestBenchKey12345');
+
+  // 3) /__sandbox/norulo-sdk-proxy.js patches hardcoded prod API URL in upstream bench.js
+  const origFetch = globalThis.fetch;
+  let upstreamSessionCalls = 0;
+  let lastSessionBody = null;
+  try {
+    globalThis.fetch = async (url, init) => {
+      const sUrl = String(url);
+      if (sUrl === 'https://sandbox-api.norulo.com/v1/bench.js') {
+        return new Response("var API = 'https://api.norulo.com/v1/bench/public/';", { status: 200, headers: { 'content-type': 'text/javascript' } });
+      }
+      if (sUrl === 'https://sandbox-api.norulo.com/v1/bench/sessions') {
+        upstreamSessionCalls++;
+        lastSessionBody = JSON.parse(String(init?.body || '{}'));
+        return new Response(JSON.stringify({ client_secret: 'cs_real_sandbox_secret_123', url: 'https://hc--sandbox.norulo.app/#cs=cs_real_sandbox_secret_123' }), {
+          status: 201, headers: { 'content-type': 'application/json' },
+        });
+      }
+      return origFetch(url, init);
+    };
+
+    const proxyRes = await worker.fetch(new Request('https://creator-sandbox.hearthcade.com/__sandbox/norulo-sdk-proxy.js', { headers: auth }), env, CTX);
+    assert.equal(proxyRes.status, 200);
+    assert.equal(proxyRes.headers.get('x-sandbox-norulo-patch'), 'api-origin-rewrite');
+    assert.equal(proxyRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+    assert.match(await proxyRes.text(), /https:\/\/sandbox-api\.norulo\.com\/v1\/bench\/public\//);
+
+    // 4) Real mode calls sandbox-api.norulo.com, while explicit X-Sandbox-Fault: norulo:503 still takes precedence!
+    const t = Date.now();
+    const tok = 'sbx_real_norulo_user_tok_0123456789';
+    env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_nr1', 'nr1@example.com', 'NR1', '', 'user', 'active', ?)").run(t);
+    env.DB.sql.prepare("INSERT INTO sessions (id, user_id, created_at, expires_at, confirmed_at, site) VALUES (?, 'u_nr1', ?, ?, ?, 'app')").run(await sha256(tok), t, t + 60_000, t);
+
+    const realSess = await worker.fetch(new Request('https://creator-sandbox.hearthcade.com/api/norulo/session', {
+      method: 'POST',
+      headers: { origin: 'https://creator-sandbox.hearthcade.com', cookie: `__Host-gcp_session=${tok}`, 'content-type': 'application/json', 'x-sandbox-token': SBX_CONTROL_TOKEN },
+      body: JSON.stringify({ language: 'zh-Hans' }),
+    }), env, CTX);
+    assert.equal(realSess.status, 200);
+    const realSessJson = await realSess.json();
+    assert.equal(realSessJson.mode, 'real-sandbox');
+    assert.equal(realSessJson.client_secret, 'cs_real_sandbox_secret_123');
+    assert.equal(realSessJson.publishable_key, 'pk_live_sbxTestBenchKey12345');
+    assert.equal(realSessJson.sdk, '/__sandbox/norulo-sdk-proxy.js');
+    assert.equal(upstreamSessionCalls, 1);
+    assert.equal(lastSessionBody?.host_context?.language, 'zh-Hans');
+
+    // Fault precedence: X-Sandbox-Fault: norulo:503 overrides real mode with 0 upstream calls
+    const faultSess = await worker.fetch(new Request('https://creator-sandbox.hearthcade.com/api/norulo/session', {
+      method: 'POST',
+      headers: { origin: 'https://creator-sandbox.hearthcade.com', cookie: `__Host-gcp_session=${tok}`, 'content-type': 'application/json', 'x-sandbox-token': SBX_CONTROL_TOKEN, 'x-sandbox-fault': 'norulo:503' },
+      body: '{}',
+    }), env, CTX);
+    assert.equal(faultSess.status, 502);
+    assert.equal(upstreamSessionCalls, 1, 'explicit norulo fault must NOT call upstream real Norulo');
+
+    // 5) Sandbox Access SSO user (u_sbx_access_*) opening workbench -> /oauth/norulo succeeds with iss=https://sandbox-api.norulo.com
+    const { recordSandboxAccessWorkbenchLogin } = await import('../src/sandbox/norulo.ts');
+    const { stopWorkbench, noruloToken } = await import('../src/norulo.ts');
+    env.DB.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('u_sbx_access_test1234', 'sanchai20@163.com', 'sanchai20', '', 'admin', 'active', ?)").run(t);
+    await recordSandboxAccessWorkbenchLogin(env, 'u_sbx_access_test1234', t);
+    const b64 = (x) => Buffer.from(x).toString('base64url');
+    const makeAssertion = async (sub, jti) => {
+      const h = b64(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+      const p = b64(JSON.stringify({ iss: 'https://sandbox-api.norulo.com', aud: 'https://sandbox.hearthcade.com/oauth/norulo', sub, jti, exp: Math.floor(Date.now() / 1000) + 120 }));
+      const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(env.NORULO_TOKEN_SIGNING_KEY), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+      const s = b64(new Uint8Array(await crypto.subtle.sign('HMAC', k, new TextEncoder().encode(`${h}.${p}`))));
+      return `${h}.${p}.${s}`;
+    };
+    const { Hono } = await import('hono');
+    const exApp = new Hono();
+    exApp.use('*', async (c, next) => { c.set('origin', 'https://sandbox.hearthcade.com'); await next(); });
+    exApp.route('/oauth/norulo', noruloToken(async (_e, _c, _o, f) => Response.json({ access_token: f.get('code'), expires_in: 900 })));
+    const okSsoEx = await exApp.request('/oauth/norulo', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange', subject_token: await makeAssertion('u_sbx_access_test1234', 'jti-sso-1'), resource: 'https://sandbox.hearthcade.com/mcp' }).toString(),
+    }, env, CTX);
+    assert.equal(okSsoEx.status, 200, `SSO user /oauth/norulo with sandbox-api.norulo.com iss must succeed, got ${okSsoEx.status}: ${await okSsoEx.clone().text()}`);
+    assert.equal(grants.size, 1);
+
+    // stopWorkbench revokes SSO user's workbench and blocks further exchanges
+    await stopWorkbench(env, 'u_sbx_access_test1234', null);
+    assert.equal(grants.size, 0);
+    const stoppedEx = await exApp.request('/oauth/norulo', {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange', subject_token: await makeAssertion('u_sbx_access_test1234', 'jti-sso-2'), resource: 'https://sandbox.hearthcade.com/mcp' }).toString(),
+    }, env, CTX);
+    assert.equal(stoppedEx.status, 400, 'stopped SSO user workbench must be refused 400');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

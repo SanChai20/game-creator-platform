@@ -260,9 +260,10 @@ admin.get('/settings', async (c) => {
   let defs: Record<string, unknown> = SETTING_DEFS;
   let outValues: Record<string, unknown> = values;
   if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
-    const aug = await (await import('../sandbox/ai')).augmentAdminSettingsView(c.env, defs, outValues);
-    defs = aug.defs;
-    outValues = aug.values;
+    const augAi = await (await import('../sandbox/ai')).augmentAdminSettingsView(c.env, defs, outValues);
+    const augNorulo = await (await import('../sandbox/norulo')).augmentAdminNoruloSettingsView(c.env, augAi.defs, augAi.values);
+    defs = augNorulo.defs;
+    outValues = augNorulo.values;
   }
   return c.json({
     defs, values: outValues,
@@ -274,13 +275,17 @@ admin.put('/settings', async (c) => {
   const rawPatch = await c.req.json<Record<string, unknown>>(), before = await getSettings(c.env, true);
   const patch = { ...rawPatch };
   let sbxPlan: { enabled?: boolean; dailyLimit?: number } | null = null;
+  let sbxNoruloPlan: { enabled?: boolean; benchKey?: string; apiBase?: string } | null = null;
   if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
     sbxPlan = (await import('../sandbox/ai')).prepareAdminSettingsPatch(patch);
+    sbxNoruloPlan = (await import('../sandbox/norulo')).prepareAdminNoruloSettingsPatch(patch);
   }
   const values = Object.keys(patch).length ? await putSettings(c.env, patch) : await getSettings(c.env, true);
   let sbxValues: Record<string, unknown> | null = null;
   if (typeof __HC_STAGE__ !== 'undefined' && __HC_STAGE__ === 'sandbox') {
-    sbxValues = await (await import('../sandbox/ai')).commitAdminSettingsPatch(c.env, sbxPlan);
+    const aiVals = await (await import('../sandbox/ai')).commitAdminSettingsPatch(c.env, sbxPlan);
+    const noruloVals = await (await import('../sandbox/norulo')).commitAdminNoruloSettingsPatch(c.env, sbxNoruloPlan);
+    sbxValues = { ...aiVals, ...noruloVals };
   }
   // a newly scheduled commission change is announced to creators by email (and shown in their console)
   if (values.commission_change_on && values.commission_change_on !== before.commission_change_on) {
