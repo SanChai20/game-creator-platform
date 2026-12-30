@@ -59,7 +59,10 @@
   // and gated OFF by default (`sandbox_real_ai_enabled = false`, `$0.00` sandbox-mock, daily cap 25, background crons OFF).
   // `browser` and `send_email` remain physically omitted (zero Browser Rendering or outbound Email charges).
   "ai": { "binding": "AI" },
-  "services": [{ "binding": "ASSISTANT", "service": "hearthcade-assistant-sandbox" }],
+  "services": [
+    { "binding": "ASSISTANT", "service": "hearthcade-assistant-sandbox" },
+    { "binding": "COMPUTE", "service": "hearthcade-compute-sandbox" }
+  ],
   "triggers": { "crons": ["* * * * *", "*/10 * * * *", "4,14,24,34,44,54 * * * *", "7,17,27,37,47,57 * * * *", "17 3 * * *"] },
   "rules": [{ "type": "Text", "globs": ["**/*.txt"], "fallthrough": true }],
   "observability": { "enabled": true },

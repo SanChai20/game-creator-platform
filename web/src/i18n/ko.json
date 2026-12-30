@@ -7411,5 +7411,7 @@
   "Dispute open in Stripe": "Stripe에서 분쟁 처리 중",
   "Platform purchase help cases from buyers. Card disputes (chargebacks) are handled by the creator in their Stripe account and show as Disputed under Sales.": "구매자가 플랫폼에 접수한 구매 문의 건입니다. 카드 분쟁(차지백)은 크리에이터가 자신의 Stripe 계정에서 직접 처리하며, '판매' 탭에 '분쟁 중'으로 표시됩니다.",
   "A buyer has a checkout in progress on this selling account. Wait for it to finish or expire before changing countries.": "이 판매 계정에서 결제를 진행 중인 구매자가 있습니다. 국가를 변경하기 전에 결제가 완료되거나 만료될 때까지 기다려 주세요.",
-  "Interactive toys": "인터랙티브 장난감"
+  "Interactive toys": "인터랙티브 장난감",
+  "Upload worker failed to initialize.": "업로드 워커를 초기화하지 못했습니다.",
+  "Upload worker received an unreadable response.": "업로드 워커가 읽을 수 없는 응답을 받았습니다."
 }

@@ -1,11 +1,11 @@
 // One reading of an HTML page for everything that has to know what the browser will see in it: the build of the files
 // players get (src/player-build.js: integrity hashes, the page's own scripts and styles, a CSP that pins them) and
-// the static check (src/projects.ts: the scripts to check, the files they load). A real HTML parser (parse5, the
-// WHATWG algorithm), so attribute names are whole names (data-src is not src), attributes come in any order, a ">"
-// inside a quoted value is text, and a <textarea>, a comment or a <template>'s text is never taken for a script.
+// the static check (src/projects.ts: the scripts to check, the files they load). A WHATWG HTML5 parser in Rust/Wasm,
+// so attribute names are whole names (data-src is not src), attributes come in any order, a ">" inside a quoted value
+// is text, and a <textarea>, a comment or a <template>'s text is never taken for a script.
 //
 // Plain JavaScript so the pipeline, the static checks and node tests share it.
-import { parse } from 'parse5';
+import { scanHtmlLocalSync } from './compute-client.js';
 
 const HTML_NS = 'http://www.w3.org/1999/xhtml';
 // what the browser runs as a classic script (the HTML standard's JavaScript MIME type essence matches, and no type)
@@ -22,38 +22,15 @@ export function scriptKind(attrs) {
   return CLASSIC.has(t) ? 'classic' : 'data';
 }
 
-const lineAt = (text, offset) => { let n = 1; for (let i = text.indexOf('\n'); i !== -1 && i < offset; i = text.indexOf('\n', i + 1)) n++; return n; };
-
 /**
  * The page as the browser reads it. Elements: { tag, attrs (lower-case names, first of a repeated name wins), html (in
  * the HTML namespace), line, body: { start, end, text } | null }. body is the raw text between the start and end tag of
  * a <script> or <style>, by source offsets, or null when it has no end tag (it then runs to the end of the page).
+ * @param {string} text
+ * @returns {{ tag: string, attrs: Record<string, string>, html: boolean, line: number, body: { start: number, end: number, text: string } | null, open: string | null, inTemplate: boolean }[]}
  */
 export function scanHtml(text) {
-  text = String(text);
-  const doc = parse(text, { sourceCodeLocationInfo: true });
-  const els = [];
-  const walk = (node, inTemplate) => {
-    for (const n of node.childNodes || []) {
-      if (n.tagName) {
-        const attrs = {};
-        for (const a of n.attrs || []) if (!Object.prototype.hasOwnProperty.call(attrs, a.name)) attrs[a.name] = a.value;
-        const loc = n.sourceCodeLocation;
-        let body = null;
-        if ((n.tagName === 'script' || n.tagName === 'style') && loc && loc.startTag && loc.endTag) {
-          const start = loc.startTag.endOffset, end = loc.endTag.startOffset;
-          body = { start, end, text: text.slice(start, end) };
-        }
-        // a script with no end tag (the page ends inside it): its text, read only, never changed
-        const open = (n.tagName === 'script' || n.tagName === 'style') && loc && loc.startTag && !loc.endTag ? text.slice(loc.startTag.endOffset) : null;
-        els.push({ tag: n.tagName, attrs, html: n.namespaceURI === HTML_NS, line: loc ? loc.startLine : lineAt(text, 0), body, open, inTemplate });
-        if (n.content) walk(n.content, true);   // a <template>'s content: not part of the page until cloned into it
-      }
-      walk(n, inTemplate);
-    }
-  };
-  walk(doc, false);
-  return els;
+  return scanHtmlLocalSync(String(text));
 }
 
 /** The first <base href> of the document, as the browser takes it, or null. One inside a <template> is not the

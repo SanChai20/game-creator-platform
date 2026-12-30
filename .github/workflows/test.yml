@@ -33,6 +33,8 @@ jobs:
           node node_modules/wrangler/bin/wrangler.js deploy --dry-run --config wrangler.sandbox.jsonc
           node node_modules/wrangler/bin/wrangler.js deploy --dry-run --config assistant/wrangler.jsonc
           node node_modules/wrangler/bin/wrangler.js deploy --dry-run --config assistant/wrangler.sandbox.jsonc
+          node node_modules/wrangler/bin/wrangler.js deploy --dry-run --config compute/wrangler.jsonc
+          node node_modules/wrangler/bin/wrangler.js deploy --dry-run --config compute/wrangler.sandbox.jsonc
   unit:
     strategy:
       fail-fast: false

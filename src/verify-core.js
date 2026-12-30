@@ -9,10 +9,31 @@
 //   5. keeps rendering after keyboard, mouse and touch input   (input)
 //   6. throws no uncaught errors during all of the above       (clean)
 import { craftReview, decodePng, imageMetrics, motionBetween } from './craft-review.js';
+import { computePngAnalyze, computePngMotion, computePngProbes, hasLocalComputeWasm, pngBytesOf, wasmFollowCells, wasmNoveltyCells, wasmPixelChange, wasmPngStats } from './compute-client.js';
 
 /** Decodes an 8-bit RGB/RGBA PNG and summarises it. `img` is the decoded picture, kept for the craft review. */
 export function pngStats(buf) {
-  const img = decodePng(buf);
+  if (!buf) return { w: 0, h: 0, ok: false, top: 1, other: 0, colors: 0, hash: '', img: null };
+  const u = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  if (hasLocalComputeWasm()) {
+    try {
+      const st = wasmPngStats(u, null, { strict_8bit_rgb_rgba: true });
+      if (!st || !st.ok) return { w: 0, h: 0, ok: false, top: 1, other: 0, colors: 0, hash: '', img: null };
+      const out = { w: st.w, h: st.h, ok: true, top: st.top, other: st.other, colors: st.colors, hash: st.hash };
+      let decodedImg;
+      Object.defineProperty(out, '_png', { value: u, enumerable: false });
+      Object.defineProperty(out, 'img', {
+        enumerable: true,
+        configurable: true,
+        get() {
+          if (decodedImg === undefined) decodedImg = decodePng(u);
+          return decodedImg;
+        },
+      });
+      return out;
+    } catch { /* fall back to JS */ }
+  }
+  const img = decodePng(u);
   if (!img) return { w: 0, h: 0, ok: false, top: 1, other: 0, colors: 0, hash: '', img: null };
   const { w, h, bpp, stride, px } = img;
   // Share of the most common colour, number of distinct coarse colours, and a coarse layout hash.
@@ -235,6 +256,9 @@ export function pageReaction(idle, before, after, own = []) {
  * fewest new cells of any round, inputs each round's count.
  */
 export function noveltyCells(rounds, { cell = 24, moved = 8 } = {}) {
+  if (Array.isArray(rounds) && rounds.length >= 2 && hasLocalComputeWasm() && rounds.every((r) => r && pngBytesOf(r.a) && pngBytesOf(r.b) && pngBytesOf(r.e))) {
+    try { return wasmNoveltyCells(rounds, { cell, moved }); } catch { /* fall back to pixel arrays */ }
+  }
   const ok = rounds.filter((r) => r && [r.a, r.b, r.e].every((p) => p && p.px && p.w === rounds[0].a.w && p.h === rounds[0].a.h));
   if (ok.length < 2) return { idle: 0, input: 0, inputs: [] };
   const { w, h } = ok[0].a, cw = Math.ceil(w / cell), ch = Math.ceil(h / cell);
@@ -265,6 +289,9 @@ export function noveltyCells(rounds, { cell = 24, moved = 8 } = {}) {
  */
 export function followCells(as, bs, { cell = 24, same = 6, differ = 18 } = {}) {
   const pics = [...as, ...bs];
+  if (as.length >= 2 && bs.length >= 2 && hasLocalComputeWasm() && pics.every((p) => pngBytesOf(p))) {
+    try { return wasmFollowCells(as, bs, { cell, same, differ }); } catch { /* fall back to pixel arrays */ }
+  }
   if (as.length < 2 || bs.length < 2 || pics.some((p) => !p || !p.px || p.w !== pics[0].w || p.h !== pics[0].h)) return 0;
   const { w, h } = pics[0], cw = Math.ceil(w / cell), ch = Math.ceil(h / cell);
   const means = pics.map((p) => {
@@ -300,7 +327,14 @@ export function respondsBy({ moved = 0, dom = 0, state = null, audio = null } = 
 }
 
 export function pixelChange(a, b) {
-  if (!a || !b || a.w !== b.w || a.h !== b.h) return 0;
+  if (!a || !b) return 0;
+  if (pngBytesOf(a) && pngBytesOf(b) && hasLocalComputeWasm()) {
+    try {
+      const c = wasmPixelChange(a, b);
+      if (c != null) return c;
+    } catch { /* fall back to decoded pixels */ }
+  }
+  if (a.w !== b.w || a.h !== b.h) return 0;
   let n = 0, all = 0;
   for (let y = 0; y < a.h; y += 2) for (let x = 0; x < a.w; x += 2) {
     const i = y * a.stride + x * a.bpp, j = y * b.stride + x * b.bpp; all++;
@@ -582,7 +616,12 @@ export function pageTargets(n) {
  * { skipped: why }. same: the runs matched exactly, with and without input. keys: more keys to hold (what a probe saw
  * react). openPage() -> a new page of the same browser.
  */
-export async function twinCheck(openPage, url, { readyTimeoutS = 30, seed = 20261221, keys = [] } = {}) {
+/**
+ * @param {any} openPage
+ * @param {string} url
+ * @param {{ readyTimeoutS?: number, seed?: number, keys?: string[], compute?: any }} [opts]
+ */
+export async function twinCheck(openPage, url, { readyTimeoutS = 30, seed = 20261221, keys = [], compute = undefined } = {}) {
   const pages = [];
   // a page that stops answering (a game that hangs on input) ends the twin run: it proves nothing
   const within = (pr, ms = 8000) => Promise.race([pr, sleep(ms).then(() => { throw new Error('the page stopped answering'); })]);
@@ -605,7 +644,16 @@ export async function twinCheck(openPage, url, { readyTimeoutS = 30, seed = 2026
     return p;
   };
   const step = (p, ms) => within(p.evaluate((m) => window.__gcpTwin(m), ms));
-  const pic = async (p) => { try { return pngStats(await within(p.screenshot({ type: 'png' }))); } catch { return null; } };
+  const pic = async (p) => {
+    try {
+      const raw = await within(p.screenshot({ type: 'png' }));
+      if (compute) {
+        const b = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+        return { _png: b, img: { _png: b } };
+      }
+      return pngStats(raw);
+    } catch { return null; }
+  };
   const now = (p) => within(p.evaluate(() => window.__gcpTwin(0)));
   // the same moments in every run: the run with input acts and notes the clock after each moment; the runs with nothing
   // pressed only let the same time pass
@@ -646,10 +694,25 @@ export async function twinCheck(openPage, url, { readyTimeoutS = 30, seed = 2026
       a2 = (await play(await boot(), run.marks)).pics;
     } catch (e) { return { skipped: String(e && e.message || e).slice(0, 200) }; }
     let noise = 0; const ds = [];
-    for (let i = 0; i < a1.length; i++) {
-      if (!a1[i] || !a2[i] || !b[i]) return { skipped: 'a picture could not be taken' };
-      noise = Math.max(noise, pixelChange(a1[i].img, a2[i].img));
-      ds.push(Math.min(pixelChange(a1[i].img, b[i].img), pixelChange(a2[i].img, b[i].img)));
+    if (compute) {
+      for (let i = 0; i < a1.length; i++) {
+        if (!a1[i]?._png || !a2[i]?._png || !b[i]?._png) return { skipped: 'a picture could not be taken' };
+      }
+      const pairs = await Promise.all(a1.map((_, i) => Promise.all([
+        computePngMotion(compute, a1[i]._png, a2[i]._png).then((r) => r.pixelChange ?? 0),
+        computePngMotion(compute, a1[i]._png, b[i]._png).then((r) => r.pixelChange ?? 0),
+        computePngMotion(compute, a2[i]._png, b[i]._png).then((r) => r.pixelChange ?? 0),
+      ])));
+      for (const [n12, d1, d2] of pairs) {
+        noise = Math.max(noise, n12);
+        ds.push(Math.min(d1, d2));
+      }
+    } else {
+      for (let i = 0; i < a1.length; i++) {
+        if (!a1[i] || !a2[i] || !b[i]) return { skipped: 'a picture could not be taken' };
+        noise = Math.max(noise, pixelChange(a1[i].img, a2[i].img));
+        ds.push(Math.min(pixelChange(a1[i].img, b[i].img), pixelChange(a2[i].img, b[i].img)));
+      }
     }
     const repeatable = noise <= 0.0002, bar = Math.max(0.0004, noise * 4);
     // when the two quiet runs match exactly, whatever differs came from the input, however small (one typed letter), once it
@@ -760,6 +823,7 @@ const BUSY_WORKER_MS = 20000;
 
 async function verifyPageRun(page, url, opts, seen) {
   const o = { readyTimeoutS: 30, minFrames: 6, observeS: 3, playthroughS: 30, usesWebGPU: false, ...opts };
+  const compute = o.compute || null;
   const checks = [], pageErrors = [], badResponses = [];
   const add = (id, ok, label, detail = '', hint = '', failure = null) => checks.push(failure ? { id, ok, label, detail, hint, failure } : { id, ok, label, detail, hint });
   page.on('pageerror', (e) => { if (pageErrors.length < 20) pageErrors.push(String(e && (e.message || e)).slice(0, 500)); });
@@ -957,7 +1021,16 @@ async function verifyPageRun(page, url, opts, seen) {
   // score and endings it reports through the SDK and a play-through that passed.
   const playability = async () => {
     const botS = Math.max(5, Math.min(180, +o.botPlayS || 45));
-    const grab = async () => { try { return pngStats(await page.screenshot({ type: 'png' })); } catch { return null; } };
+    const grab = async () => {
+      try {
+        const raw = await page.screenshot({ type: 'png' });
+        if (compute) {
+          const b = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+          return { _png: b, img: { _png: b } };
+        }
+        return pngStats(raw);
+      } catch { return null; }
+    };
     const read = () => page.evaluate(() => { const g = window.__GCP; return g ? { outcome: g.outcome || null, heard: g.inputHeard || {}, state: g.debugState ? (() => { try { return JSON.stringify(g.debugState()).slice(0, 16000); } catch { return null; } })() : null } : null; }).catch(() => null);
     const changes = () => page.evaluate(() => (window.__gcpChanges ? window.__gcpChanges() : 0)).catch(() => 0);
     const vp = (page.viewport ? page.viewport() : page.viewportSize && page.viewportSize()) || { width: 960, height: 540 };
@@ -997,7 +1070,9 @@ async function verifyPageRun(page, url, opts, seen) {
         const e = await grab(), c2 = await changes(), s2 = await read();
         keep(s0); keep(s1); keep(s2);
         if (!a || !b || !e) break;
-        idleMax = Math.max(idleMax, pixelChange(a.img, b.img)); inputMax = Math.max(inputMax, pixelChange(b.img, e.img));
+        if (!compute) {
+          idleMax = Math.max(idleMax, pixelChange(a.img, b.img)); inputMax = Math.max(inputMax, pixelChange(b.img, e.img));
+        }
         pictureRounds.push({ a: a.img, b: b.img, e: e.img });
         domIdle += Math.max(0, c1 - c0); domInput += Math.max(0, c2 - c1);
         if (s0 && s1 && s2 && s0.state != null) stateRounds.push({ idle: [s0.state, s1.state], input: [s1.state, s2.state] });
@@ -1006,7 +1081,33 @@ async function verifyPageRun(page, url, opts, seen) {
       }
     } catch (e) { report.warnings.push('Bot play input error: ' + String(e && e.message || e).slice(0, 200)); }
     // what the bursts alone show (the same tests as input_handled below)
-    const novel = noveltyCells(pictureRounds); pictureRounds.length = 0;
+    let novel = { idle: 0, idle2: 0, input: 0, inputs: [] };
+    if (compute && pictureRounds.length >= 2) {
+      const [motions, nv] = await Promise.all([
+        Promise.all(pictureRounds.map((r) => Promise.all([
+          computePngMotion(compute, r.a._png, r.b._png).then((m) => m.pixelChange ?? 0),
+          computePngMotion(compute, r.b._png, r.e._png).then((m) => m.pixelChange ?? 0),
+        ]))),
+        computePngProbes(compute, 'novelty', pictureRounds.flatMap((r) => [r.a._png, r.b._png, r.e._png])),
+      ]);
+      for (const [mIdle, mIn] of motions) {
+        idleMax = Math.max(idleMax, mIdle);
+        inputMax = Math.max(inputMax, mIn);
+      }
+      novel = nv;
+    } else {
+      if (compute && pictureRounds.length === 1) {
+        const r = pictureRounds[0];
+        const [mIdle, mIn] = await Promise.all([
+          computePngMotion(compute, r.a._png, r.b._png).then((m) => m.pixelChange ?? 0),
+          computePngMotion(compute, r.b._png, r.e._png).then((m) => m.pixelChange ?? 0),
+        ]);
+        idleMax = Math.max(idleMax, mIdle);
+        inputMax = Math.max(inputMax, mIn);
+      }
+      novel = noveltyCells(pictureRounds);
+    }
+    pictureRounds.length = 0;
     const byNovel = novel.input >= Math.max(6, novel.idle * 3 + 3);
     const quickReacts = () => {
       if (byNovel) return true;
@@ -1057,7 +1158,9 @@ async function verifyPageRun(page, url, opts, seen) {
             await page.mouse.move(...at(ax, ay), { steps: 4 }); await sleep(450); const a = await grab(); as.push(a && a.img);
             await page.mouse.move(...at(bx, by), { steps: 4 }); await sleep(450); const b = await grab(); bs.push(b && b.img);
           }
-          probes.follow = Math.max(probes.follow, followCells(as, bs));
+          probes.follow = Math.max(probes.follow, compute
+            ? (as.every((p) => p?._png) && bs.every((p) => p?._png) ? await computePngProbes(compute, 'follow', [...as, ...bs].map((p) => p._png), { asCount: as.length }) : 0)
+            : followCells(as, bs));
           if (probes.follow >= 2) break;
         }
       }
@@ -1083,7 +1186,9 @@ async function verifyPageRun(page, url, opts, seen) {
           const r = await round(k); if (r) held.push(r);
         }
         const need = (nv) => Math.max(6, (held.length >= 4 ? nv.idle2 : nv.idle) * 3 + 3);
-        const nv = noveltyCells(held, { cell: 12 });
+        const nv = compute && held.length >= 2 && held.every((r) => r.a?._png && r.b?._png && r.e?._png)
+          ? await computePngProbes(compute, 'novelty', held.flatMap((r) => [r.a._png, r.b._png, r.e._png]), { cell: 12 })
+          : noveltyCells(held, { cell: 12 });
         const ranked = held.map((r, i) => ({ k: r.k, v: nv.inputs[i] || 0 })).filter((x) => x.v >= need(nv)).sort((x, y) => y.v - x.v);
         probes.keys = { idle: nv.idle, idle2: nv.idle2, best: ranked[0] ? ranked[0].v : Math.max(0, ...nv.inputs), key: ranked[0] ? ranked[0].k : '', confirmed: 0 };
         // once more for the keys that stood out, after a new quiet moment: a reaction repeats, a coincidence (a level that
@@ -1094,7 +1199,10 @@ async function verifyPageRun(page, url, opts, seen) {
         for (const x of [...ranked, ...others].slice(0, 3)) {
           if (navigated || where() !== home) break;
           const r = await round(x.k); if (!r) continue;
-          const again = noveltyCells([...held, r], { cell: 12 });
+          const nextHeld = [...held, r];
+          const again = compute && nextHeld.length >= 2 && nextHeld.every((h) => h.a?._png && h.b?._png && h.e?._png)
+            ? await computePngProbes(compute, 'novelty', nextHeld.flatMap((h) => [h.a._png, h.b._png, h.e._png]), { cell: 12 })
+            : noveltyCells(nextHeld, { cell: 12 });
           if (again.inputs[again.inputs.length - 1] >= need(again)) { probes.key = x.k === 'press' ? 'a held press in the play area' : x.k; probes.keys = { ...probes.keys, key: x.k, confirmed: again.inputs[again.inputs.length - 1] }; break; }
           held.push(r);
         }
@@ -1151,14 +1259,14 @@ async function verifyPageRun(page, url, opts, seen) {
     const played = !!(report.playthrough && report.playthrough.ok);
     const byControl = !!probes.control, byPointer = probes.follow >= 2; const byKey = !!probes.key;
     // (a3) the twin run, last: only when nothing above showed a reaction, as it opens the game three more times
-    if (listens && !(byPicture || byPage || byState || byOutcome || byNovel || byControl || byPointer || byKey) && o.openPage && !twin) twin = await twinCheck(o.openPage, url, { readyTimeoutS: o.readyTimeoutS }).catch((e) => ({ skipped: String(e && e.message || e).slice(0, 200) }));
+    if (listens && !(byPicture || byPage || byState || byOutcome || byNovel || byControl || byPointer || byKey) && o.openPage && !twin) twin = await twinCheck(o.openPage, url, { readyTimeoutS: o.readyTimeoutS, compute }).catch((e) => ({ skipped: String(e && e.message || e).slice(0, 200) }));
     const byTwin = !!(twin && twin.ok);
     // (a4) what rests only on comparing pictures of a screen that moves by itself is checked once more on the verifier's
     // clock. If the game then looks exactly the same with and without input, the reaction may have been a coincidence (a
     // title that animates and never starts): the version is not refused, a person looks at it (release-gate gameKindReview).
     const clear = byPage || byState || byOutcome || byControl || (byPicture && (idleMax < 0.0004 || inputMax >= idleMax * 3));
     if (listens && !clear && !byTwin && (byPicture || byNovel || byPointer || byKey) && o.openPage) {
-      if (!twin) twin = await twinCheck(o.openPage, url, { readyTimeoutS: o.readyTimeoutS, keys: probes.key && /^(Key|Arrow)/.test(probes.key) ? [probes.key] : [] }).catch((e) => ({ skipped: String(e && e.message || e).slice(0, 200) }));
+      if (!twin) twin = await twinCheck(o.openPage, url, { readyTimeoutS: o.readyTimeoutS, keys: probes.key && /^(Key|Arrow)/.test(probes.key) ? [probes.key] : [], compute }).catch((e) => ({ skipped: String(e && e.message || e).slice(0, 200) }));
       if (twin.same) report.botPlay.doubt = true;
     }
     const reacts = listens && (byPicture || byPage || byState || byOutcome || byNovel || byControl || byPointer || byKey || byTwin);
@@ -1182,10 +1290,31 @@ async function verifyPageRun(page, url, opts, seen) {
   // takes input, so the review judges what a player actually sees, not only the first screen.
   const frames = [];
   const snap = async () => { if (frames.length >= 32) return; try { frames.push(await page.screenshot({ type: 'jpeg', quality: 60 })); } catch { /* page busy or gone */ } };
-  const shoot = async () => { try { const b = await page.screenshot({ type: 'png' }); shots.push(b); return pngStats(b); } catch { return null; } };
+  const shoot = async () => {
+    try {
+      const raw = await page.screenshot({ type: 'png' });
+      const b = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+      shots.push(b);
+      if (compute) {
+        const res = await computePngAnalyze(compute, b, { mode: 'all' });
+        if (!res || !res.ok || !res.stats) return { w: 0, h: 0, ok: false, top: 1, other: 0, colors: 0, hash: '', img: null };
+        return { ...res.stats, _metrics: res.metrics || null, _png: b, img: { w: res.stats.w, h: res.stats.h, _png: b } };
+      }
+      return pngStats(b);
+    } catch { return null; }
+  };
   // what the game itself says while the "responds" check watches: its onState string and the sounds it has started
   const peekGame = () => page.evaluate(() => { const g = window.__GCP; if (!g) return null; let st = null; try { st = g.debugState ? g.debugState() : null; } catch { st = null; } return { state: st, starts: g.probe && g.probe.audio ? g.probe.audio.starts || 0 : 0 }; }).catch(() => null);
-  const quickShot = async () => { try { return pngStats(await page.screenshot({ type: 'png' })); } catch { return null; } };
+  const quickShot = async () => {
+    try {
+      const raw = await page.screenshot({ type: 'png' });
+      if (compute) {
+        const b = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+        return { _png: b, img: { _png: b } };
+      }
+      return pngStats(raw);
+    } catch { return null; }
+  };
   let game1 = null, gameIdle = null, gameBeforeInput = null, gameAfterInput = null, twin = null;
   const midInput = [];
   let blankAtStart = false, pic1 = null, pic1Cover = '', pic2 = null, picIdle = null, f1 = 0, f2 = 0, observedS = o.observeS, inputS = 1.5, ui1 = null, ui2 = null, probeBeforeInput = null, restarted = false, domGame = false;
@@ -1323,8 +1452,17 @@ async function verifyPageRun(page, url, opts, seen) {
   // 5b. responds: something on screen changes, by itself or when played. A picture with a frame loop behind it never does.
   if (pic1 && pic1.img && checks.every((c) => c.ok)) {
     const before = [pic1, picIdle].filter((p) => p && p.img).map((p) => p.img), after = [...midInput, pic2].filter((p) => p && p.img).map((p) => p.img);
-    let moved = pixelChange(pic1.img, picIdle && picIdle.img);
-    for (const a of before) for (const b of after) moved = Math.max(moved, pixelChange(a, b));
+    let moved = 0;
+    if (compute) {
+      const pairs = [];
+      if (pic1._png && picIdle?._png) pairs.push([pic1._png, picIdle._png]);
+      for (const a of before) for (const b of after) if (a?._png && b?._png) pairs.push([a._png, b._png]);
+      const changesArr = await Promise.all(pairs.map(([pa, pb]) => computePngMotion(compute, pa, pb).then((r) => r.pixelChange ?? 0)));
+      for (const c of changesArr) moved = Math.max(moved, c);
+    } else {
+      moved = pixelChange(pic1.img, picIdle && picIdle.img);
+      for (const a of before) for (const b of after) moved = Math.max(moved, pixelChange(a, b));
+    }
     const changes = Math.max(ui1 ? ui1.changes : 0, ui2 ? ui2.changes : 0);
     const played = !!(report.playthrough && report.playthrough.ok);
     const state = game1 && gameIdle && gameBeforeInput && gameAfterInput && game1.state != null ? { idle: [game1.state, gameIdle.state], input: [gameBeforeInput.state, gameAfterInput.state] } : null;
@@ -1332,7 +1470,7 @@ async function verifyPageRun(page, url, opts, seen) {
     let r = respondsBy({ moved, dom: changes, state, audio });
     // a change too small for the pictures above (one cell of a maze, a selection in a corner): the twin run decides
     if (!r.ok && o.openPage) {
-      twin = await twinCheck(o.openPage, url, { readyTimeoutS: o.readyTimeoutS }).catch((e) => ({ skipped: String(e && e.message || e).slice(0, 200) }));
+      twin = await twinCheck(o.openPage, url, { readyTimeoutS: o.readyTimeoutS, compute }).catch((e) => ({ skipped: String(e && e.message || e).slice(0, 200) }));
       if (twin.ok) r = { ok: true, by: 'twin' };
     }
     const responds = r.ok;
@@ -1411,7 +1549,15 @@ async function verifyPageRun(page, url, opts, seen) {
         portraitGl = await page.evaluate(() => (window.__GCP && window.__GCP.probe && window.__GCP.probe.gl ? JSON.parse(JSON.stringify(window.__GCP.probe.gl)) : null)).catch(() => null);
         // a frame that takes a quarter of a second leaves the browser no room to take a picture: hold the loop on the frame it has drawn
         await page.evaluate(() => { if (window.__GCP && window.__GCP.hold) window.__GCP.hold(true); }).catch(() => {}); await sleep(900);
-        const b = await page.screenshot({ type: 'png' }), st = pngStats(b);
+        const rawB = await page.screenshot({ type: 'png' });
+        const b = rawB instanceof Uint8Array ? rawB : new Uint8Array(rawB);
+        let st = null;
+        if (compute) {
+          const res = await computePngAnalyze(compute, b, { mode: 'all' });
+          st = res && res.ok && res.stats ? { ...res.stats, _metrics: res.metrics || null, _png: b, img: { w: res.stats.w, h: res.stats.h, _png: b } } : null;
+        } else {
+          st = pngStats(b);
+        }
         if (st && st.ok && st.img && st.colors >= 2 && st.other >= 200) { portrait = st; portraitShot = b; report.portrait = { ms: Date.now() - tp, frames: fr }; await snap(); }
       }
     } catch (e) { report.notes.push('The full-quality picture could not be taken: ' + String(e && e.message || e).slice(0, 160)); }
@@ -1423,8 +1569,14 @@ async function verifyPageRun(page, url, opts, seen) {
       let probe = restarted || !after ? probeBeforeInput || after : after;   // after a self-restart the fresh page has seen almost nothing
       if (restarted && probe && after && after.audio && probe.audio) probe = { ...probe, audio: { contexts: Math.max(probe.audio.contexts || 0, after.audio.contexts || 0), starts: Math.max(probe.audio.starts || 0, after.audio.starts || 0) } };
       const ui = [ui1, ui2].filter(Boolean).sort((a, b) => b.texts - a.texts)[0] || { texts: 0, chars: 0 };
+      const stills = compute
+        ? (portrait ? [portrait] : [pic1, pic2]).filter((p) => p && (p._metrics || p.img)).map((p) => p._metrics || imageMetrics(p.img))
+        : (portrait ? [portrait] : [pic1, pic2]).filter((p) => p && p.img).map((p) => imageMetrics(p.img));
+      const idleMotion = compute
+        ? (pic1?._png && picIdle?._png ? await computePngMotion(compute, pic1._png, picIdle._png).then((r) => r.motionBetween ?? 0) : 0)
+        : (picIdle && picIdle.img ? motionBetween(pic1.img, picIdle.img) : 0);
       report.craft = craftReview({
-        stills: (portrait ? [portrait] : [pic1, pic2]).filter((p) => p && p.img).map((p) => imageMetrics(p.img)), portrait: !!portrait, look: portraitGl, idleMotion: picIdle && picIdle.img ? motionBetween(pic1.img, picIdle.img) : 0,
+        stills, portrait: !!portrait, look: portraitGl, idleMotion,
         inputChange: !!(pic1 && pic2 && pic1.hash !== pic2.hash), probe, ui, playthrough: report.playthrough, warnings: report.warnings.length,
       });
     } catch (e) { report.warnings.push('Craft review could not run: ' + String(e && e.message || e).slice(0, 200)); }
@@ -1596,8 +1748,17 @@ export function zoneNotes(z, label = 'iPhone') {
   return z.zones.map((x) => `On ${label} in fullscreen: the interface draws ${ZONE_WORDS[x.zone] || x.zone} (${Math.round(x.coverage * 100)}% of that zone, around ${x.box[0]},${x.box[1]} ${x.box[2]}×${x.box[3]} px). Keep the interface inside GCP.display.safe.`);
 }
 
-/** The device pass's picture of the screen (decoded PNG), or null when the browser cannot take one now. */
-const devicePicture = async (page) => { try { return pngStats(await page.screenshot({ type: 'png' })).img; } catch { return null; } };
+/** The device pass's picture of the screen (decoded PNG, or raw PNG wrapper when compute is bound), or null when the browser cannot take one now. */
+const devicePicture = async (page, compute = null) => {
+  try {
+    const raw = await page.screenshot({ type: 'png' });
+    if (compute) {
+      const b = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+      return { _png: b };
+    }
+    return pngStats(raw).img;
+  } catch { return null; }
+};
 const deviceChanges = (page) => page.evaluate(() => (window.__gcpDeviceChanges ? window.__gcpDeviceChanges() : 0)).catch(() => 0);
 /**
  * Did the game respond to a finger on a phone or tablet? Any one is enough: it drew frames, the picture changed, or the
@@ -1616,7 +1777,14 @@ export function touchResponse({ framesBefore = 0, framesAfter = 0, picBefore = n
  * Plays the game on each device profile. openDevicePage(profile, viewport) -> a fresh page emulating that device (touch,
  * mobile, density, user agent). Returns [{ id, label, kind, ok, problems: [..], notes: [..], loadMs, fps, runtime }].
  */
-export async function verifyDevices(openDevicePage, url, { profiles = ['iphone', 'ipad'], orientation = 'any', readyTimeoutS = 30, observeS = 2 } = {}) {
+/**
+ * Plays the game on each device profile. openDevicePage(profile, viewport) -> a fresh page emulating that device (touch,
+ * mobile, density, user agent). Returns [{ id, label, kind, ok, problems: [..], notes: [..], loadMs, fps, runtime }].
+ * @param {any} openDevicePage
+ * @param {string} url
+ * @param {{ profiles?: string[], orientation?: string, readyTimeoutS?: number, observeS?: number, compute?: any }} [opts]
+ */
+export async function verifyDevices(openDevicePage, url, { profiles = ['iphone', 'ipad'], orientation = 'any', readyTimeoutS = 30, observeS = 2, compute = undefined } = {}) {
   const out = [];
   // a game that plays both ways (orientation "any", the default) is played on each phone sideways and once more upright,
   // and in the upright pass the phone is turned sideways at the end to see the game follow (src/standards.js, "orientation")
@@ -1660,7 +1828,7 @@ export async function verifyDevices(openDevicePage, url, { profiles = ['iphone',
       // a finger: taps in the middle and a corner, then a drag across the screen, with a picture before and after
       await page.evaluate(() => { window.__gcpDeviceMark = 1; }).catch(() => {});
       const at = page.url();
-      const before = await state(page).catch(() => null), dom0 = await deviceChanges(page), pic0 = await devicePicture(page);
+      const before = await state(page).catch(() => null), dom0 = await deviceChanges(page), pic0 = await devicePicture(page, compute);
       await tap(page, vp.width / 2, vp.height / 2); await sleep(300);
       await tap(page, vp.width * 0.2, vp.height * 0.75); await sleep(300);
       await swipe(page, vp.width * 0.3, vp.height * 0.6, vp.width * 0.7, vp.height * 0.4); await sleep(1500);
@@ -1669,8 +1837,14 @@ export async function verifyDevices(openDevicePage, url, { profiles = ['iphone',
       if (!still) res.problems.push(`The page reloaded or navigated away when it was touched (${leftFor(at, page.url())}).`);
       else if (!after) res.problems.push('The page stopped answering when it was touched.');
       else {
-        const pic1 = await devicePicture(page), dom1 = await deviceChanges(page);
-        const touch = touchResponse({ framesBefore: before ? before.frames : 0, framesAfter: after.frames, picBefore: pic0, picAfter: pic1, domBefore: dom0, domAfter: dom1 });
+        const pic1 = await devicePicture(page, compute), dom1 = await deviceChanges(page);
+        let touch;
+        if (compute && after.frames <= (before ? before.frames : 0) && dom1 <= dom0 && pic0?._png && pic1?._png) {
+          const chg = await computePngMotion(compute, pic0._png, pic1._png).then((r) => r.pixelChange ?? 0);
+          touch = chg > 0.0001 ? { ok: true, by: 'picture' } : { ok: false, by: '' };
+        } else {
+          touch = touchResponse({ framesBefore: before ? before.frames : 0, framesAfter: after.frames, picBefore: pic0, picAfter: pic1, domBefore: dom0, domAfter: dom1 });
+        }
         res.touch = touch.by || 'none';
         if (!touch.ok) res.problems.push('Nothing changed when it was touched: two taps and a drag drew no frame and changed neither the picture nor the page.');
       }

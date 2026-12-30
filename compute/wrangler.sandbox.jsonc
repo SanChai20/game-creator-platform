@@ -1,0 +1,21 @@
+{
+  // HearthCade Compute Sandbox Worker (`hearthcade-compute-sandbox`).
+  // Isolated Wasm compute Worker reached solely via `game-creator-platform-sandbox` COMPUTE service binding.
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "hearthcade-compute-sandbox",
+  "account_id": "a659b71fbdcc5e9023f24bd247b76933",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "define": { "__HC_STAGE__": "\"sandbox\"" },
+  "rules": [
+    { "type": "CompiledWasm", "globs": ["**/*.wasm"], "fallthrough": true }
+  ],
+  "r2_buckets": [
+    { "binding": "FILES", "bucket_name": "gcp-sandbox-games" }
+  ],
+  "observability": { "enabled": true },
+  "limits": { "cpu_ms": 60000 }
+}

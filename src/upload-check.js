@@ -9,23 +9,13 @@
 // not import this file (it imports src/web-only.js, which stays free of node modules).
 import zlib from 'node:zlib';
 import { parseAssetPath } from './asset-path.js';
+import { computeInflate, computeNonWebUpload, hasLocalComputeWasm } from './compute-client.js';
 import { nonWebContent } from './web-only.js';
 
 /** How much of an upload's start the checks look at. */
 export const UPLOAD_HEAD = 65536;
 
-/**
- * Decompresses the start of a gzip or Brotli stream and stops after `want` bytes of output.
- *   bytes   what came out, at most `want` bytes (empty when nothing did)
- *   full    `want` bytes came out: there may be more
- *   ended   the stream ended cleanly inside `input`
- *   error   the data is not a valid stream of that kind (with `whole`, also when it stops short)
- * `whole`: `input` is the entire file, so the end of the input is the end of the stream.
- * @param {Uint8Array} input @param {'gzip' | 'br'} encoding
- * @param {{ want?: number, whole?: boolean, step?: number }} [o]
- * @returns {Promise<{ bytes: Uint8Array, full: boolean, ended: boolean, error: string | null }>}
- */
-export function inflateStart(input, encoding, { want = 512, whole = true, step = 256 } = {}) {
+function inflateStartNodeFallback(input, encoding, { want = 512, whole = true, step = 256 } = {}) {
   return new Promise((done) => {
     const out = []; let n = 0, settled = false, d;
     const fin = (ended, error) => {
@@ -57,12 +47,31 @@ export function inflateStart(input, encoding, { want = 512, whole = true, step =
 }
 
 /**
+ * Decompresses the start of a gzip or Brotli stream and stops after `want` bytes of output.
+ *   bytes   what came out, at most `want` bytes (empty when nothing did)
+ *   full    `want` bytes came out: there may be more
+ *   ended   the stream ended cleanly inside `input`
+ *   error   the data is not a valid stream of that kind (with `whole`, also when it stops short)
+ * `whole`: `input` is the entire file, so the end of the input is the end of the stream.
+ * @param {Uint8Array} input @param {'gzip' | 'br'} encoding
+ * @param {{ want?: number, whole?: boolean, step?: number, compute?: any }} [o]
+ * @returns {Promise<{ bytes: Uint8Array, full: boolean, ended: boolean, error: string | null }>}
+ */
+export async function inflateStart(input, encoding, { want = 512, whole = true, step = 256, compute = null } = {}) {
+  if ((compute && typeof compute.fetch === 'function') || hasLocalComputeWasm()) {
+    return computeInflate(compute, input, encoding, { want, whole, step });
+  }
+  return inflateStartNodeFallback(input, encoding, { want, whole, step });
+}
+
+/**
  * The text of a precompressed text file (game.js.br, index.html.gz), for the static checks. null when the data is not
  * valid, or when it decompresses to more than `cap` bytes.
- * @param {Uint8Array} bytes @param {'gzip' | 'br'} encoding @param {number} cap @returns {Promise<string | null>}
+ * @param {Uint8Array} bytes @param {'gzip' | 'br'} encoding @param {number} cap @param {{ compute?: any }} [o] @returns {Promise<string | null>}
  */
-export async function inflateText(bytes, encoding, cap) {
-  const r = await inflateStart(bytes, encoding, { want: cap + 1, whole: true, step: 16384 });
+export async function inflateText(bytes, encoding, cap, o = {}) {
+  const compute = o && typeof o === 'object' ? o.compute || null : null;
+  const r = await inflateStart(bytes, encoding, { want: cap + 1, whole: true, step: 16384, compute });
   if (r.error || r.bytes.length > cap) return null;
   return new TextDecoder().decode(r.bytes);
 }
@@ -77,9 +86,18 @@ export async function inflateText(bytes, encoding, cap) {
  *   .unityweb that is not gzip      Unity 2019 and older also wrote Brotli under this name: when it decodes as
  *                                   Brotli, what is inside is checked.
  * A stream whose start decompresses to nothing (padding in front of the data) cannot be checked and is refused.
- * @param {Uint8Array} head @param {string} path @param {boolean} [whole] @returns {Promise<string | null>}
+ * @param {Uint8Array} head @param {string} path @param {boolean | { whole?: boolean, compute?: any }} [wholeOrOpts] @param {{ compute?: any }} [maybeOpts] @returns {Promise<string | null>}
  */
-export async function nonWebUpload(head, path, whole = head.length < UPLOAD_HEAD) {
+export async function nonWebUpload(head, path, wholeOrOpts = head.length < UPLOAD_HEAD, maybeOpts = {}) {
+  let whole = head.length < UPLOAD_HEAD;
+  let compute = null;
+  if (typeof wholeOrOpts === 'boolean') {
+    whole = wholeOrOpts;
+    compute = maybeOpts && typeof maybeOpts === 'object' ? maybeOpts.compute || null : null;
+  } else if (wholeOrOpts && typeof wholeOrOpts === 'object') {
+    whole = wholeOrOpts.whole !== undefined ? Boolean(wholeOrOpts.whole) : head.length < UPLOAD_HEAD;
+    compute = wholeOrOpts.compute || null;
+  }
   const what = nonWebContent(head, path);
   if (what) return what;
   const asset = parseAssetPath(path);
@@ -87,8 +105,11 @@ export async function nonWebUpload(head, path, whole = head.length < UPLOAD_HEAD
   const gzip = head.length >= 2 && head[0] === 0x1f && head[1] === 0x8b;
   const guess = !gzip && !asset.encoding && asset.ext === 'unityweb';
   if (!gzip && asset.encoding !== 'br' && !guess) return null;
+  if ((compute && typeof compute.fetch === 'function') || hasLocalComputeWasm()) {
+    return computeNonWebUpload(compute, head, path, whole);
+  }
   const name = gzip ? 'gzip' : 'Brotli';
-  const r = await inflateStart(head, gzip ? 'gzip' : 'br', { want: 512, whole });
+  const r = await inflateStart(head, gzip ? 'gzip' : 'br', { want: 512, whole, compute });
   if (guess && (r.error || !r.bytes.length)) return null;   // not Brotli: the file as it is was checked above
   if (!r.bytes.length) {
     if (r.error) return gzip ? 'gzip data that cannot be decompressed' : 'not Brotli data, though its name ends in .br (it would be served as Brotli-compressed and fail to load)';

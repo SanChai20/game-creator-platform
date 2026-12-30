@@ -13,6 +13,7 @@ export const PROD_HOSTS = new Set([
 export const FORBIDDEN_WORKER_NAMES = new Set([
   'game-creator-platform',
   'hearthcade-assistant',
+  'hearthcade-compute',
   'gcp-staging',
   'gcp-games-dispatch',
   'gcp-games-outbound',
@@ -143,6 +144,15 @@ export function assertSandboxConfig(cfg, configLabel = 'wrangler.sandbox.jsonc',
   }
   if ((String(cfg.name || '').includes('assistant') || String(configLabel || '').includes('assistant')) && Array.isArray(cfg.triggers?.crons) && cfg.triggers.crons.length > 0) {
     issues.push(`assistant sandbox config must keep triggers.crons empty (got ${JSON.stringify(cfg.triggers.crons)})`);
+  }
+  if (String(cfg.name || '').includes('compute') || String(configLabel || '').includes('compute')) {
+    if (cfg.workers_dev !== false) issues.push('compute sandbox config must set workers_dev: false');
+    if (cfg.preview_urls !== false) issues.push('compute sandbox config must set preview_urls: false');
+    if (Array.isArray(cfg.routes) && cfg.routes.length > 0) issues.push('compute sandbox config must have zero routes');
+    if (hasAiBinding) issues.push('compute sandbox config must omit ai binding');
+    if (Array.isArray(cfg.triggers?.crons) && cfg.triggers.crons.length > 0) {
+      issues.push(`compute sandbox config must keep triggers.crons empty (got ${JSON.stringify(cfg.triggers.crons)})`);
+    }
   }
   if (cfg.browser && (typeof cfg.browser !== 'object' || Object.keys(cfg.browser).length > 0)) issues.push('browser binding must be omitted in sandbox (zero real billing)');
   if (Array.isArray(cfg.vectorize) && cfg.vectorize.length > 0) issues.push('vectorize binding must be omitted in sandbox (zero real billing)');
