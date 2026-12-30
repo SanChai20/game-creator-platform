@@ -3,10 +3,9 @@
 These are the owner's standing requirements. They apply to every agent working in this repo, alongside
 [CLAUDE.md](CLAUDE.md) (web-only codebase, no accent bars, shared surfaces and pills).
 
-> **This is the Connect + USD branch** (`feature/stripe-connect-usd`, owner's request of 2026-12-22). `main` stays on the
-> GBP + Wise plan: never merge this branch to `main`, deploy it, or run its migrations on a shared database unless the
-> owner asks for exactly that. The rules below are the ones of this plan ([docs/connect-usd.md](docs/connect-usd.md));
-> `main`'s own AGENTS.md has the other plan's.
+> **Payments architecture:** `main` (Live) and `sandbox` both run the **Stripe Connect Direct Charges + USD** plan
+> ([docs/connect-usd.md](docs/connect-usd.md)). The previous GBP + Wise plan is archived on
+> `backup/main-gbp-wise-2026-12-30` (and earlier snapshot `backup/wise-gbp-payouts-self-managed-tax`).
 
 ## Payments (Stripe Connect)
 
@@ -138,5 +137,7 @@ Covers refunds, commission returns, prize payments, webhooks and cron jobs.
 
 ## Shipping
 
-- The owner's standing approval to merge and deploy does **not** cover this branch (owner, 2026-12-22: `main` stays as it
-  is). Push to this branch only.
+- Develop, migrate (`npm run db:sandbox:remote`), deploy, and verify changes on `sandbox` first; promote to `main` (Live)
+  only after sandbox verification passes and any new D1 migrations are applied to `gcp-db` (`npm run db:remote`) right
+  before pushing `main` (see [docs/ci-workers-builds.md](docs/ci-workers-builds.md) and
+  [docs/sandbox-divergence.md](docs/sandbox-divergence.md)).

@@ -1,9 +1,8 @@
 # The Connect + USD plan
 
-> **This branch only.** `main` and production run the other plan: HearthCade is the seller, prices are in pounds, and
-> creators are paid by the platform through the Wise API with the platform's own tax forms. That plan is kept complete in
-> the branch `backup/wise-gbp-payouts-self-managed-tax` (its page is `docs/backup-wise-gbp-payouts.md`). Nothing here has
-> been merged, deployed, or run on the production database.
+> **Live plan on `main` and `sandbox`.** The previous GBP + Wise payouts + self-managed tax plan is preserved complete on
+> `backup/main-gbp-wise-2026-12-30` (and earlier 2026-12-22 snapshot `backup/wise-gbp-payouts-self-managed-tax`, whose page
+> is `docs/backup-wise-gbp-payouts.md`).
 
 Creators sell on their **own Stripe account**, in **US dollars**. HearthCade (Horylo LLC) runs the store and the checkout
 and takes one commission from each payment. It never holds creators' money, so it has no balances, withdrawals, bank

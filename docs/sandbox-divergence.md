@@ -121,11 +121,12 @@ Some capabilities — notably **real LLM response quality / tool-calling accurac
   - `browser` and `VERIFIER_URL` remain physically omitted in both Sandbox Wrangler configs (`browser_bound: false`), enforced by `scripts/sandbox-guard.mjs`, `scripts/sandbox-verify-dce.mjs`, and `src/sandbox/guards.ts`. `browserVerify()` (`src/verify.ts`) returns deterministic `$0.00` mocks.
   - For real browser / VM game verification, prefer zero-cloud-cost local Playwright (`npm run test:browser` in Chromium) first; if testing Cloudflare Browser Rendering specifically, temporarily opt in on an isolated evaluation session with strict per-run limits and zero cron invocations, then revert to the `$0.00` unbound default before finishing.
 
-### 3.4 Active Feature-Branch Delta Currently on `sandbox`
+### 3.4 Payment & Architecture Convergence Status
 
-`sandbox` carries the **Stripe Connect Accounts v2 Direct Charges + 100% USD** payment architecture (`migrations/0900_connect_usd.sql`, `docs/connect-usd.md`, `src/sellers.ts`, `src/platform-fees.ts`, `src/seller-countries.js`, Connect-adapted `paytest/`), converged with `main`'s Rust/Wasm compute worker (`compute/`, `crates/`, `cli/`) and SEO hardening (`e6510e38`). Pre-cutover GBP + Wise `main` (`e645d4cf`) is backed up on `backup/main-gbp-wise-2026-12-30` (earlier 2026-12-22 snapshot: `backup/wise-gbp-payouts-self-managed-tax`).
+As of 2026-12-30, `main` (Live) and `sandbox` have **converged** on the same codebase: **Stripe Connect Accounts v2 Direct Charges + 100% USD** (`migrations/0900_connect_usd.sql`, `docs/connect-usd.md`), **Rust/Wasm Compute Worker + `archive-guard` + CLI**, **SEO hardening**, **Norulo V2 embed**, and **GameJury API/webhook adapter**. The previous GBP + Wise Live implementation (`e645d4cf`) is archived on `backup/main-gbp-wise-2026-12-30` (earlier 2026-12-22 snapshot: `backup/wise-gbp-payouts-self-managed-tax`).
 
-- **Never merge `sandbox` directly into `main`** or apply `migrations/0900_connect_usd.sql` to production `gcp-db` until the owner explicitly triggers Phase B live cutover (and sets `STRIPE_CONNECT_WEBHOOK_SECRET` / `STRIPE_ACCOUNTS_WEBHOOK_SECRET` + Connect-enabled `STRIPE_SECRET_KEY` on `game-creator-platform`).
+- There is currently **zero active feature-branch payment delta** between `main` and `sandbox`.
+- All sandbox-only runtime behavior remains strictly compile-time DCE-stripped from production (`__HC_STAGE__ = "production"`, verified on every build by `npm run sandbox:verify-dce`).
 
 ---
 

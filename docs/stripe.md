@@ -123,16 +123,18 @@ Do all of it in a sandbox first, then again in live mode.
 Create it with custom permissions. Each permission has two columns: the platform's own account, and connected accounts. Set
 both as below; everything else is None.
 
-| Permission | Own account | Connected accounts | Why |
+| Permission (Stripe Dashboard UI) | Own account | Connected accounts | Why |
 | --- | --- | --- | --- |
 | Checkout Sessions | Write | Write | licenses; creators' sales; reading an open session back |
-| Refunds | Write | Write | refunds; reading a payment's refunds |
-| PaymentIntents, Charges | Read | Read | the card, Radar's rating, 3-D Secure and the application fee of a sale |
-| Disputes | Read | Read | reading a dispute back when one of its events arrives |
-| Events | Read | Read | retrying a stored event |
-| Application Fees | Write | None | giving the commission back |
-| Accounts v2, Account Links | Write | None | creating selling accounts, onboarding and dashboard links |
-| Webhook Endpoints | Read | None | the admin health check only |
+| Charges and Refunds | Write | Write | refunds; reading charges, Radar's rating, 3-D Secure and application fees |
+| Payment Intents | Read | Read | expanding `latest_charge` on sales |
+| Payment Disputes | Read | Read | reading a dispute back when one of its events arrives |
+| Events | Read | Read | retrying stored v1 events and reading v2 `/v2/core/events` |
+| Application Fees | Write | None | reading and refunding the platform commission |
+| Accounts v2 | Read | Read *(auto-mirrored)* | listing and reading v2 accounts (`GET /v2/core/accounts`) |
+| Merchant Configuration *(under Accounts v2)* | Write | Write *(auto-mirrored)* | creating selling accounts (`POST /v2/core/accounts`) and reading `configuration.merchant` (`v2_account_merchant_write`) |
+| Account Links | Write | None | creating onboarding and Express Dashboard links (`POST /v2/core/account_links`) |
+| Webhook Endpoints, Event Destinations | Read | None | the admin health check only (v1 webhooks + v2 event destinations) |
 
 Stripe marks creating accounts and acting on them as *elevated risk*. Use this key for this Worker only.
 
