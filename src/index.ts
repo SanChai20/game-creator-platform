@@ -1057,7 +1057,9 @@ async function pageMeta(env: Env, sites: SiteOrigins, siteKind: Site, path: stri
       env.DB.prepare("SELECT COUNT(*) AS n FROM projects WHERE status = 'live' AND hidden_at IS NULL AND tags LIKE ? ESCAPE '\\'").bind(like).first<{ n: number }>().catch(() => null),
       env.DB.prepare("SELECT slug, title, tagline FROM projects WHERE status = 'live' AND hidden_at IS NULL AND COALESCE(age, 0) < 18 AND tags LIKE ? ESCAPE '\\' ORDER BY plays DESC LIMIT 24").bind(like).all<{ slug: string; title: string; tagline: string | null }>().then((r) => r.results).catch(() => []),
     ]);
-    const meta = categoryPage(origin, brand, tag, cntRow?.n || 0, games);
+    const count = cntRow?.n ?? 0;
+    const meta = categoryPage(origin, brand, tag, count, games);
+    if (cntRow !== null && count === 0) return { ...meta, noindex: true };
     return { ...meta, jsonld: [...(meta.jsonld || []), ...site] };
   }
   const jm = path.match(/^\/jams\/([a-z0-9-]{3,60})$/);
@@ -1116,10 +1118,10 @@ async function pageMeta(env: Env, sites: SiteOrigins, siteKind: Site, path: stri
   return st ? { ...st, jsonld: site } : null;
 }
 
-/** The addresses the web app has a page for (web/src/main.tsx Routes); anything else is a not-found page. */
-const PLAY_PATHS = /^\/(?:|browse|categories|queue|redeem|collections|clips|tv|jams|login|signup|verify|forgot|reset|account|library|purchases|gifts|create|creator-store|docs|download|license|team|console|device|legal|support|offline|authorize|playtest|clip|bundles|u|c|g|creator)(?:\/.*)?$/;
-const CREATOR_PATHS = /^\/(?:|console|create|creator-store|docs|team|license|workbench|login|signup|verify|forgot|reset|account|device|offline)(?:\/.*)?$/;
-const ADMIN_PATHS = /^\/(?:|overview|settings|users|games|jams|money|risk|reports|helpdesk|admin|claim-admin|login|forgot|reset|account|offline)(?:\/.*)?$/;
+/** The addresses the web app has a page for (web/src/main.tsx Routes); anything else is a not-found page (404). */
+const PLAY_PATHS = /^\/(?:|browse|categories|queue|redeem|collections|clips|tv|jams|login|signup|verify|forgot|reset|account|library|purchases|gifts|download|device|support|offline|authorize|legal|legal\/(?:terms|purchases|refunds|content|creators|payouts|privacy|cookies|copyright)|c\/[^/]+|g\/[^/]+|creator\/[^/]+|u\/[^/]+|playtest\/[a-z0-9]{6,20}|clip\/clp_[a-z0-9]{6,20}|collections\/[a-z0-9-]{1,60}|bundles\/[a-z0-9-]{1,60}|jams\/[a-z0-9-]{3,60}(?:\/judge)?|create|creator-store(?:\/[^/]+)?|docs(?:\/guide\/[a-z0-9-]{1,60})?|license|team(?:\/[^/]+)?|projects|workbench|console(?:\/(?:earnings|messages|workbench|bench|oauth|jams(?:\/.*)?|projects\/[^/]+|p\/[^/]+(?:\/(?:selling|community|analytics|revenue|messages|dev|team))?))?)$/;
+const CREATOR_PATHS = /^\/(?:|create|creator-store(?:\/[^/]+)?|docs(?:\/guide\/[a-z0-9-]{1,60})?|license|team(?:\/[^/]+)?|projects|workbench|console(?:\/(?:earnings|messages|workbench|bench|oauth|jams(?:\/.*)?|projects\/[^/]+|p\/[^/]+(?:\/(?:selling|community|analytics|revenue|messages|dev|team))?))?|login|signup|verify|forgot|reset|account|device|offline)$/;
+const ADMIN_PATHS = /^\/(?:|overview|settings|users|games|jams|money|risk|reports|helpdesk|admin(?:\/(?:overview|settings|users|games|jams|money|risk|reports|helpdesk))?|claim-admin|login|signup|verify|forgot|reset|account|offline)$/;
 const knownAppPath = (path: string, site: Site = 'play') =>
   site === 'creator' ? CREATOR_PATHS.test(path) : site === 'admin' ? ADMIN_PATHS.test(path) : PLAY_PATHS.test(path);
 const DYNAMIC_ENTITY_PATH = /^\/(?:g|creator|c|jams|collections|bundles|creator-store|docs\/guide)\//;

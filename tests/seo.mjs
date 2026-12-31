@@ -419,17 +419,42 @@ test('Worker fetch(): dynamic SEO routes, noindex/404 handling, and Play/Creator
   assert.match(homeHtml, /<meta name="google-site-verification" content="metaToken_verifyRootOnly">/);
   assert.match(homeHtml, /<meta name="robots" content="index, follow">/);
 
-  // /c/puzzle vs /c/nonexistent-tag
+  // /c/puzzle (populated) vs /c/horror (empty 0-game category -> 200 noindex) vs /c/nonexistent-tag (404)
   const catOk = await worker.fetch(new Request('https://hearthcade.com/c/puzzle'), env, CTX);
   assert.equal(catOk.status, 200);
+  assert.equal(catOk.headers.get('x-robots-tag'), null);
   const catHtml = await catOk.text();
   assert.match(catHtml, /<meta name="robots" content="index, follow">/);
   assert.match(catHtml, /<link rel="canonical" href="https:\/\/hearthcade\.com\/c\/puzzle">/);
   assert.doesNotMatch(catHtml, /google-site-verification/);
 
+  const catEmpty = await worker.fetch(new Request('https://hearthcade.com/c/horror'), env, CTX);
+  assert.equal(catEmpty.status, 200);
+  assert.equal(catEmpty.headers.get('x-robots-tag'), 'noindex, nofollow');
+  const catEmptyHtml = await catEmpty.text();
+  assert.match(catEmptyHtml, /<meta name="robots" content="noindex, nofollow">/);
+  assert.doesNotMatch(catEmptyHtml, /<link rel="canonical"/);
+
   const catMiss = await worker.fetch(new Request('https://hearthcade.com/c/nonexistent-tag'), env, CTX);
   assert.equal(catMiss.status, 404);
   assert.equal(catMiss.headers.get('x-robots-tag'), 'noindex, nofollow');
+
+  // Nonexistent subpaths under static routes return real 404 + no-store + noindex (no soft-200)
+  for (const badUrl of [
+    'https://hearthcade.com/browse/nonexistent',
+    'https://hearthcade.com/legal/nonexistent',
+    'https://hearthcade.com/legal/terms/extra',
+    'https://hearthcade.com/categories/extra',
+    'https://hearthcade.com/jams/upcoming-jam/unknown',
+    'https://creator.hearthcade.com/docs/missing',
+    'https://creator.hearthcade.com/create/extra',
+    'https://admin.hearthcade.com/admin/nonexistent',
+  ]) {
+    const r = await worker.fetch(new Request(badUrl), env, CTX);
+    assert.equal(r.status, 404, `${badUrl} must return 404`);
+    assert.equal(r.headers.get('cache-control'), 'no-store', `${badUrl} cache-control`);
+    assert.equal(r.headers.get('x-robots-tag'), 'noindex, nofollow', `${badUrl} x-robots-tag`);
+  }
 
   // /jams/upcoming-jam redacts hidden theme
   const jamRes = await worker.fetch(new Request('https://hearthcade.com/jams/upcoming-jam'), env, CTX);

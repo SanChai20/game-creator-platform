@@ -534,6 +534,12 @@ describe('worker asset passthrough and SPA route completeness', () => {
     }
     assert.equal(PLAY_PATHS.test('/settings'), false);
     assert.equal(PLAY_PATHS.test('/admin'), false);
+    assert.equal(PLAY_PATHS.test('/browse/nonexistent'), false);
+    assert.equal(PLAY_PATHS.test('/legal/nonexistent'), false);
+    assert.equal(PLAY_PATHS.test('/categories/extra'), false);
+    assert.equal(PLAY_PATHS.test('/g/demo/extra'), false);
+    assert.equal(PLAY_PATHS.test('/jams/jam-1/judge'), true);
+    assert.equal(PLAY_PATHS.test('/jams/jam-1/other'), false);
 
     for (const r of [
       '/', '/create', '/console', '/console/workbench', '/workbench', '/console/earnings',
@@ -545,6 +551,9 @@ describe('worker asset passthrough and SPA route completeness', () => {
       assert.ok(CREATOR_PATHS.test(r), `Expected CREATOR_PATHS to match ${r}`);
     }
     assert.equal(CREATOR_PATHS.test('/admin'), false);
+    assert.equal(CREATOR_PATHS.test('/docs/missing'), false);
+    assert.equal(CREATOR_PATHS.test('/create/extra'), false);
+    assert.equal(CREATOR_PATHS.test('/console/nonexistent'), false);
     assert.match(mainTsx, /const toConsole = isCreatorHome && !!user;/);
     assert.match(mainTsx, /if \(isLanding\) return <Creators \/>;/);
 
@@ -556,6 +565,8 @@ describe('worker asset passthrough and SPA route completeness', () => {
       assert.ok(ADMIN_PATHS.test(r), `Expected ADMIN_PATHS to match ${r}`);
     }
     assert.equal(ADMIN_PATHS.test('/device'), false);
+    assert.equal(ADMIN_PATHS.test('/admin/nonexistent'), false);
+    assert.equal(ADMIN_PATHS.test('/users/extra'), false);
   });
 
   it('aligns creator root skeleton and PlayShell creator links with signed-in free-game routing', () => {
