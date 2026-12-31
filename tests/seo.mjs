@@ -533,11 +533,19 @@ test('SPA Link/Button automatically apply rel="nofollow" to private/auth routes'
 
 test('static config contracts for GSC & crawler isolation', () => {
   const wrangler = readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8');
+  const wranglerSbx = readFileSync(new URL('../wrangler.sandbox.jsonc', import.meta.url), 'utf8');
   const wranglerSkel = readFileSync(new URL('../wrangler.skel.jsonc', import.meta.url), 'utf8');
-  for (const cfg of [wrangler, wranglerSkel]) {
+  for (const cfg of [wrangler, wranglerSbx, wranglerSkel]) {
     assert.match(cfg, /"workers_dev"\s*:\s*false/);
     assert.match(cfg, /"preview_urls"\s*:\s*false/);
+    assert.match(cfg, /"not_found_handling"\s*:\s*"none"/);
+    assert.match(cfg, /"run_worker_first"\s*:\s*\[\s*"\/\*"\s*\]/);
+    assert.doesNotMatch(cfg, /!\/(?:assets|fonts|icons)\/\*/);
   }
+  // Inline font preload script must use concrete .woff2 paths instead of a bare '/fonts/' string literal
+  assert.doesNotMatch(REAL_INDEX, /['"]\/fonts\/['"]/);
+  assert.match(REAL_INDEX, /\/fonts\/mona-sans-latin\.woff2/);
+  assert.match(REAL_INDEX, /\/fonts\/hubot-sans-latin\.woff2/);
 
   const sw = readFileSync(new URL('../web/public/sw.js', import.meta.url), 'utf8');
   const NEVER = eval(sw.match(/const NEVER = (\/.*\/);/)[1]);
@@ -556,4 +564,114 @@ test('static config contracts for GSC & crawler isolation', () => {
   const redir = JSON.parse(readFileSync(new URL('../deploy/cloudflare-www-redirect.json', import.meta.url), 'utf8'));
   assert.equal(redir.phase, 'http_request_dynamic_redirect');
   assert.ok(Array.isArray(redir.rules) && redir.rules[0].action_parameters.from_value.status_code === 301);
+});
+
+test('Worker fetch(): not_found_handling="none" serves static assets with Cache-Control, returns clean 404 for /fonts/, /assets/, /icons/ (no noindex HTML), and preserves SPA fallback', async () => {
+  const DB = makeTestDb();
+  const staticFiles = {
+    '/': { body: REAL_INDEX, contentType: 'text/html; charset=utf-8' },
+    '/assets/index-abc123.js': { body: 'console.log(1);', contentType: 'text/javascript; charset=utf-8' },
+    '/fonts/mona-sans-latin.woff2': { body: 'wOF2', contentType: 'font/woff2' },
+    '/icons/og-creator.png': { body: 'PNG', contentType: 'image/png' },
+    '/sw.js': { body: 'self.addEventListener("fetch",()=>{});', contentType: 'text/javascript; charset=utf-8' },
+  };
+  const env = makeWorkerEnv(DB);
+  env.ASSETS = {
+    fetch: async (req) => {
+      const p = new URL(typeof req === 'string' ? req : req.url).pathname;
+      const hit = staticFiles[p];
+      if (!hit) return new Response(null, { status: 404 });
+      const res = new Response(hit.body, { status: 200, headers: { 'content-type': hit.contentType } });
+      // Simulate Cloudflare ASSETS.fetch immutable Headers
+      Object.defineProperty(res.headers, 'set', { value() { throw new TypeError("Can't modify immutable headers"); } });
+      return res;
+    },
+  };
+
+  // Missing static directory & asset paths return clean 404 text/plain with no-store and no noindex meta/header
+  for (const url of [
+    'https://creator.hearthcade.com/fonts/',
+    'https://creator.hearthcade.com/fonts',
+    'https://creator.hearthcade.com/fonts/nonexistent.woff2',
+    'https://creator.hearthcade.com/assets/',
+    'https://creator.hearthcade.com/assets/stale-oldhash.js',
+    'https://creator.hearthcade.com/icons/',
+    'https://creator.hearthcade.com/splash/',
+    'https://creator.hearthcade.com/cli/missing.mjs',
+    'https://hearthcade.com/fonts/',
+    'https://hearthcade.com/assets/stale-oldhash.js',
+    'https://hearthcade.com/icons/',
+  ]) {
+    const res = await worker.fetch(new Request(url), env, CTX);
+    assert.equal(res.status, 404, url);
+    assert.match(res.headers.get('content-type') || '', /^text\/plain/i, url);
+    assert.equal(res.headers.get('cache-control'), 'no-store', url);
+    assert.equal(res.headers.get('x-robots-tag'), null, `${url} omits X-Robots-Tag so GSC classifies clean 404`);
+    assert.equal(res.headers.get('strict-transport-security'), 'max-age=31536000; includeSubDomains', url);
+    const body = await res.text();
+    assert.doesNotMatch(body, /noindex|<html/i, url);
+
+    const headRes = await worker.fetch(new Request(url, { method: 'HEAD' }), env, CTX);
+    assert.equal(headRes.status, 404, `HEAD ${url}`);
+    assert.equal(await headRes.text(), '', `HEAD ${url}`);
+  }
+
+  // Valid static assets keep explicit long-lived Cache-Control and security headers with immutable ASSETS.fetch responses
+  const jsRes = await worker.fetch(new Request('https://hearthcade.com/assets/index-abc123.js'), env, CTX);
+  assert.equal(jsRes.status, 200);
+  assert.equal(jsRes.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+  assert.equal(jsRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(jsRes.headers.get('strict-transport-security'), 'max-age=31536000; includeSubDomains');
+  assert.equal(await jsRes.text(), 'console.log(1);');
+
+  const fontRes = await worker.fetch(new Request('https://creator.hearthcade.com/fonts/mona-sans-latin.woff2'), env, CTX);
+  assert.equal(fontRes.status, 200);
+  assert.equal(fontRes.headers.get('cache-control'), 'public, max-age=2592000, stale-while-revalidate=604800');
+  assert.equal(fontRes.headers.get('x-robots-tag'), null);
+
+  const iconRes = await worker.fetch(new Request('https://creator.hearthcade.com/icons/og-creator.png'), env, CTX);
+  assert.equal(iconRes.status, 200);
+  assert.equal(iconRes.headers.get('cache-control'), 'public, max-age=86400, stale-while-revalidate=604800');
+  assert.equal(iconRes.headers.get('x-robots-tag'), null);
+
+  // Admin static assets keep Cache-Control + strict Admin headers; Admin missing static path returns 404 + no-store + noindex
+  const adminJs = await worker.fetch(new Request('https://admin.hearthcade.com/assets/index-abc123.js'), env, CTX);
+  assert.equal(adminJs.status, 200);
+  assert.equal(adminJs.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+  assert.equal(adminJs.headers.get('x-frame-options'), 'DENY');
+  assert.equal(adminJs.headers.get('x-robots-tag'), 'noindex, nofollow');
+
+  const adminMissFont = await worker.fetch(new Request('https://admin.hearthcade.com/fonts/'), env, CTX);
+  assert.equal(adminMissFont.status, 404);
+  assert.equal(adminMissFont.headers.get('cache-control'), 'no-store');
+  assert.equal(adminMissFont.headers.get('x-robots-tag'), 'noindex, nofollow');
+
+  // Game hosts & plugin-ui stay isolated even on /fonts/ and /assets/*
+  for (const hostUrl of [
+    'https://plugin-ui.hearthcade.app/fonts/',
+    'https://nonexistent.hearthcade.app/fonts/',
+    'https://nonexistent.hearthcade.app/assets/index-abc123.js',
+  ]) {
+    const r = await worker.fetch(new Request(hostUrl), env, CTX);
+    assert.equal(r.status, 404, hostUrl);
+    assert.equal(r.headers.get('x-robots-tag'), 'noindex, nofollow', hostUrl);
+  }
+
+  // SPA routes still load root index.html shell and inject index, follow metadata under not_found_handling="none"
+  const browseRes = await worker.fetch(new Request('https://hearthcade.com/browse'), env, CTX);
+  assert.equal(browseRes.status, 200);
+  const browseHtml = await browseRes.text();
+  assert.match(browseHtml, /<meta name="robots" content="index, follow">/);
+  assert.match(browseHtml, /<link rel="canonical" href="https:\/\/hearthcade\.com\/browse">/);
+
+  const docsRes = await worker.fetch(new Request('https://creator.hearthcade.com/docs'), env, CTX);
+  assert.equal(docsRes.status, 200);
+  assert.match(await docsRes.text(), /<link rel="canonical" href="https:\/\/creator\.hearthcade\.com\/docs">/);
+
+  // Unknown SPA page still renders 404 with SPA HTML shell + no-store + noindex
+  const unknownPage = await worker.fetch(new Request('https://hearthcade.com/no-such-page'), env, CTX);
+  assert.equal(unknownPage.status, 404);
+  assert.equal(unknownPage.headers.get('cache-control'), 'no-store');
+  assert.equal(unknownPage.headers.get('x-robots-tag'), 'noindex, nofollow');
+  assert.match(await unknownPage.text(), /<div id="root"><\/div>/);
 });

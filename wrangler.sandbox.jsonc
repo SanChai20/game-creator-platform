@@ -23,7 +23,7 @@
   "assets": {
     "directory": "dist",
     "binding": "ASSETS",
-    "not_found_handling": "single-page-application",
+    "not_found_handling": "none",
     "run_worker_first": ["/*"]
   },
   // Disjoint Sandbox D1, R2, and KV (provisioned strictly for Sandbox; never shared with production)

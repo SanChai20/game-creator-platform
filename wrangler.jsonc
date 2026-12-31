@@ -24,10 +24,11 @@
   "assets": {
     "directory": "dist",
     "binding": "ASSETS",
-    "not_found_handling": "single-page-application",
-    // Pages go through the Worker too, so the other hosts of this Worker (workers.dev, www) redirect them to
-    // PUBLIC_ORIGIN; only fingerprinted build files, fonts and icons are served straight from the asset store.
-    "run_worker_first": ["/*", "!/assets/*", "!/fonts/*", "!/icons/*"]
+    "not_found_handling": "none",
+    // All requests go through the Worker first so Play/Creator/Admin/game hosts stay isolated, missing static paths
+    // (/fonts/, /assets/*, /icons/*) return real 404s instead of 200 SPA index.html (noindex), and valid assets keep
+    // explicit long-lived Cache-Control headers.
+    "run_worker_first": ["/*"]
   },
   "d1_databases": [
     { "binding": "DB", "database_name": "gcp-db", "database_id": "111e0b7d-ed5f-4e81-97bd-8ba0444e54bf", "migrations_dir": "migrations" }

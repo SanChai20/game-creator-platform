@@ -1124,18 +1124,93 @@ const knownAppPath = (path: string, site: Site = 'play') =>
   site === 'creator' ? CREATOR_PATHS.test(path) : site === 'admin' ? ADMIN_PATHS.test(path) : PLAY_PATHS.test(path);
 const DYNAMIC_ENTITY_PATH = /^\/(?:g|creator|c|jams|collections|bundles|creator-store|docs\/guide)\//;
 
-// Anything else is the web app (served from static assets; unknown paths fall back to index.html), with the page's own
-// meta in its HTML for crawlers and link previews.
+const STATIC_ONLY_PATH = /^\/(?:assets|fonts|icons|splash|art|wasm|cli)(?:\/|$)/;
+const STATIC_ASSET_CACHE: [RegExp, string][] = [
+  [/^\/assets\//, 'public, max-age=31536000, immutable'],
+  [/^\/fonts\//, 'public, max-age=2592000, stale-while-revalidate=604800'],
+  [/^\/icons\//, 'public, max-age=86400, stale-while-revalidate=604800'],
+];
+
+function applyAdminHeaders(h: Headers, https: boolean, pathname: string): void {
+  h.set('x-frame-options', 'DENY');
+  h.set('content-security-policy', "frame-ancestors 'none'");
+  h.set('x-content-type-options', 'nosniff');
+  h.set('referrer-policy', 'no-referrer');
+  h.set('x-robots-tag', 'noindex, nofollow');
+  h.set('permissions-policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+  if (https) h.set('strict-transport-security', 'max-age=31536000; includeSubDomains');
+  if (!/^\/(?:assets|fonts|icons)\//.test(pathname)) h.set('cache-control', 'no-store');
+}
+
+async function servePlatformStaticAsset(request: Request, env: Env, url: URL, reqSite: Site): Promise<Response | null> {
+  const hit = STATIC_ASSET_CACHE.find(([re]) => re.test(url.pathname));
+  if (!hit) return null;
+  const https = url.protocol === 'https:';
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    const h = new Headers({ 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+    if (https) h.set('strict-transport-security', 'max-age=31536000; includeSubDomains');
+    if (reqSite === 'admin') applyAdminHeaders(h, https, url.pathname);
+    h.set('cache-control', 'no-store');
+    return new Response('Method not allowed', { status: 405, headers: h });
+  }
+  const served = env.ASSETS ? await env.ASSETS.fetch(request) : new Response('Not found', { status: 404 });
+  const ct = (served.headers.get('content-type') || '').toLowerCase();
+  // Never fall back to SPA index.html (noindex) or long-cached 200 HTML for missing static paths like /fonts/,
+  // /assets/, /icons/, or stale hashed chunks after a deploy.
+  if ((served.status !== 200 && served.status !== 304) || ct.includes('text/html')) {
+    const h = new Headers({
+      'content-type': 'text/plain; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+    });
+    if (https) h.set('strict-transport-security', 'max-age=31536000; includeSubDomains');
+    if (reqSite === 'admin') {
+      applyAdminHeaders(h, https, url.pathname);
+      h.set('cache-control', 'no-store');
+    }
+    return new Response(request.method === 'HEAD' ? null : 'Not found', { status: 404, headers: h });
+  }
+  // Cloudflare omits _headers and returns immutable Headers on env.ASSETS.fetch() responses when run_worker_first runs.
+  const h = new Headers(served.headers);
+  h.set('cache-control', hit[1]);
+  h.set('origin-agent-cluster', '?1');
+  h.set('content-security-policy', "frame-ancestors 'self'");
+  h.set('x-frame-options', 'SAMEORIGIN');
+  h.set('x-content-type-options', 'nosniff');
+  h.set('referrer-policy', 'strict-origin-when-cross-origin');
+  if (https) h.set('strict-transport-security', 'max-age=31536000; includeSubDomains');
+  if (reqSite === 'admin') applyAdminHeaders(h, https, url.pathname);
+  return new Response(request.method === 'HEAD' || served.status === 304 ? null : served.body, {
+    status: served.status,
+    statusText: served.statusText,
+    headers: h,
+  });
+}
+
+// Anything else is the web app (served from static assets; with not_found_handling: "none", non-asset routes load the
+// root index.html shell explicitly so static-only directories return clean 404s instead of 200 noindex HTML).
 app.all('*', async (c) => {
-  const served = await c.env.ASSETS.fetch(c.req.raw);
   const method = c.req.method;
   const rawPath = new URL(c.req.url).pathname;
+  let served = await c.env.ASSETS.fetch(c.req.raw);
   if ((method === 'GET' || method === 'HEAD') && served.status === 200 && rawPath.startsWith('/cli/') && !(served.headers.get('content-type') || '').includes('text/html')) {
     const h = new Headers(served.headers);
     if (c.get('site') !== 'admin' && (typeof __HC_STAGE__ === 'undefined' || __HC_STAGE__ !== 'sandbox')) {
       h.set('link', `<${c.get('origin')}${rawPath}>; rel="canonical"`);
     }
     return new Response(method === 'HEAD' ? null : served.body, { status: served.status, headers: h });
+  }
+  if ((method === 'GET' || method === 'HEAD') && served.status === 404) {
+    if (STATIC_ONLY_PATH.test(rawPath)) {
+      const h = new Headers({
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      });
+      if (new URL(c.req.url).protocol === 'https:') h.set('strict-transport-security', 'max-age=31536000; includeSubDomains');
+      return new Response(method === 'HEAD' ? null : 'Not found', { status: 404, headers: h });
+    }
+    served = await c.env.ASSETS.fetch(new Request(new URL('/', c.req.url), { method: 'GET' }));
   }
   if ((method !== 'GET' && method !== 'HEAD') || served.status !== 200 || !(served.headers.get('content-type') || '').includes('text/html')) {
     return new Response(served.body, served);
@@ -1534,8 +1609,6 @@ function withSandboxNoindex(res: Response): Response {
 
 async function handlePlatformFetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   if (!env.SESSION_SECRET) return new Response('Server is missing the SESSION_SECRET secret.', { status: 500 });
-  let s;
-  try { s = await getSettings(env); } catch { return new Response('Database is not initialised. Run the D1 migrations.', { status: 500 }); }
   const origin = originOf(env, request), url = new URL(request.url);
   // The shared game host (src/game-host.ts): requests for <script>[suffix].<GAME_HOST> are games and nothing else, so a game's
   // address never reaches the platform's pages, API or cookies. Games still on a Worker of their own are not routed here
@@ -1576,9 +1649,14 @@ async function handlePlatformFetch(request: Request, env: Env, ctx: ExecutionCon
   if (reqSites.split && reqSite === 'admin' && /^\/(?:mcp|oauth|authorize|\.well-known)(?:\/|$)/.test(url.pathname)) {
     return new Response('Not found', { status: 404, headers: { 'x-robots-tag': 'noindex, nofollow', 'cache-control': 'no-store' } });
   }
-  const p = provider(origin, s.oauth_access_ttl_s, s.oauth_grant_ttl_s);
   const moved = canonicalRedirect(env, url, request.method);
   if (moved) return moved;
+  const staticRes = await servePlatformStaticAsset(request, env, url, reqSite === 'other' ? 'play' : reqSite);
+  if (staticRes) return staticRes;
+
+  let s;
+  try { s = await getSettings(env); } catch { return new Response('Database is not initialised. Run the D1 migrations.', { status: 500 }); }
+  const p = provider(origin, s.oauth_access_ttl_s, s.oauth_grant_ttl_s);
 
   // Reject OAuth DCR registering HearthCade's own platform origins as redirect URIs (prevents split-endpoint AS Mix-Up).
   if (request.method === 'POST' && url.pathname === '/oauth/register') {
