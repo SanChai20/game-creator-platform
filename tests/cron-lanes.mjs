@@ -273,44 +273,71 @@ test('Lane A (*/10 * * * *) executes financial and outbox steps strictly seriall
   }
 });
 
-test('runJob enforces timeoutMs, records job_runs error, coalesces 60m notifyAdmins alerts by (job, errorClass), and guards email outbox', async () => {
+test('runJob enforces timeoutMs, suppresses single minute-lane timeout blips, alerts on consecutive timeout or non-timeout errors, coalesces 60m alerts, and guards email outbox', async () => {
   const db = d1();
   db.sql.prepare("INSERT INTO users (id, email, name, pw_hash, role, status, created_at) VALUES ('adm1', 'ops@hearthcade.test', 'Ops', 'x', 'admin', 'active', 1)").run();
   const env = makeEnv(db);
   const origError = console.error;
+  const origWarn = console.warn;
   console.error = () => {};
+  console.warn = () => {};
   try {
-    // 1. Timeout enforcement
-    await runJob(env, 'playing', () => new Promise(() => {}), 25);
+    // 1. First isolated timeout on a minute-lane job records job_runs error but suppresses alert noise
+    let minuteEmailSendCalls = 0;
+    const minuteEnv = makeEnv(db, {
+      DEV_MAIL: '0',
+      EMAIL: { send: async () => { minuteEmailSendCalls++; return { messageId: 'm_' + minuteEmailSendCalls }; } },
+    });
+    await runJob(minuteEnv, 'playing', () => new Promise(() => {}), 25);
     const row1 = db.sql.prepare("SELECT * FROM job_runs WHERE job = 'playing'").get();
     assert.equal(row1.runs, 1);
     assert.match(row1.last_error, /timed out after 25ms/);
+    const alertsAfterSingleBlip = db.sql.prepare("SELECT * FROM email_outbox WHERE kind = 'cron_job_failure'").all();
+    assert.equal(alertsAfterSingleBlip.length, 0, 'single transient minute-lane timeout must not page admins');
+
+    // 2. Second consecutive timeout on the minute-lane job fires the alert (non-blocking: queued pending, no synchronous EMAIL.send)
+    await runJob(minuteEnv, 'playing', () => new Promise(() => {}), 25);
+    const row2 = db.sql.prepare("SELECT * FROM job_runs WHERE job = 'playing'").get();
+    assert.equal(row2.runs, 2);
 
     // notifyAdmins sends one row per unique admin/support recipient (seeded support_email + active admin adm1 = 2)
     const expectedRecipients = 2;
-    const alertsAfterTimeout = db.sql.prepare("SELECT kind, recipient, dedupe_key, subject FROM email_outbox WHERE kind = 'cron_job_failure' ORDER BY rowid").all();
-    assert.equal(alertsAfterTimeout.length, expectedRecipients);
-    assert.equal(new Set(alertsAfterTimeout.map((r) => r.recipient)).size, expectedRecipients);
-    for (const row of alertsAfterTimeout) {
+    const alertsAfterConsecutive = db.sql.prepare("SELECT kind, recipient, dedupe_key, subject, status FROM email_outbox WHERE kind = 'cron_job_failure' ORDER BY rowid").all();
+    assert.equal(alertsAfterConsecutive.length, expectedRecipients);
+    assert.equal(new Set(alertsAfterConsecutive.map((r) => r.recipient)).size, expectedRecipients);
+    assert.equal(minuteEmailSendCalls, 0, 'minute-lane alerts enqueue pending without blocking the sequential minute lane on SMTP I/O');
+    for (const row of alertsAfterConsecutive) {
       assert.match(row.dedupe_key, /^cron:playing:timeout:/);
+      assert.equal(row.status, 'pending');
     }
 
-    // 2. Repeated failure with same (job, errorClass) inside 60m window is coalesced (deduped)
-    await runJob(env, 'playing', () => new Promise(() => {}), 25);
-    const row2 = db.sql.prepare("SELECT * FROM job_runs WHERE job = 'playing'").get();
-    assert.equal(row2.runs, 2);
+    // 3. Repeated failure with same (job, errorClass) inside 60m window is coalesced (deduped)
+    await runJob(minuteEnv, 'playing', () => new Promise(() => {}), 25);
+    const row3 = db.sql.prepare("SELECT * FROM job_runs WHERE job = 'playing'").get();
+    assert.equal(row3.runs, 3);
     const alertsAfterRepeat = db.sql.prepare("SELECT kind, dedupe_key FROM email_outbox WHERE kind = 'cron_job_failure'").all();
     assert.equal(alertsAfterRepeat.length, expectedRecipients, 'repeated failure in 60m cooldown does not flood admin outbox');
 
-    // 3. Distinct errorClass for same job triggers a new alert set
-    await runJob(env, 'playing', async () => { throw new Error('D1_ERROR: database is locked'); });
+    // 4. A healthy run resets consecutive-error state so a future isolated minute-lane timeout is suppressed again
+    await runJob(minuteEnv, 'playing', async () => {});
+    db.sql.prepare("DELETE FROM email_outbox WHERE kind = 'cron_job_failure'").run();
+    await runJob(minuteEnv, 'playing', () => new Promise(() => {}), 25);
+    assert.equal(db.sql.prepare("SELECT COUNT(*) AS n FROM email_outbox WHERE kind = 'cron_job_failure'").get().n, 0, 'single timeout after recovery is suppressed');
+
+    // 5. Distinct non-timeout errorClass on minute-lane job alerts immediately on first failure
+    await runJob(minuteEnv, 'playing', async () => { throw new Error('D1_ERROR: database is locked'); });
     const alertsAfterDistinct = db.sql.prepare("SELECT dedupe_key, subject FROM email_outbox WHERE kind = 'cron_job_failure' ORDER BY rowid").all();
-    assert.equal(alertsAfterDistinct.length, expectedRecipients * 2);
-    for (const row of alertsAfterDistinct.slice(expectedRecipients)) {
+    assert.equal(alertsAfterDistinct.length, expectedRecipients);
+    for (const row of alertsAfterDistinct) {
       assert.match(row.dedupe_key, /^cron:playing:db_error:/);
     }
 
-    // 4. 'email outbox' failure is safely guarded (immediate: false, never throws or invokes EMAIL.send synchronously)
+    // 6. Non-minute lane timeout (e.g. analytics lane 'picks') still alerts on the very first timeout
+    await runJob(env, 'picks', () => new Promise(() => {}), 25);
+    const picksAlerts = db.sql.prepare("SELECT dedupe_key FROM email_outbox WHERE dedupe_key LIKE 'cron:picks:timeout:%'").all();
+    assert.equal(picksAlerts.length, expectedRecipients, 'non-minute lane timeout alerts on first occurrence');
+
+    // 7. 'email outbox' failure is safely guarded (immediate: false, never throws or invokes EMAIL.send synchronously)
     let emailSendCalls = 0;
     const envWithFailingMail = makeEnv(db, {
       DEV_MAIL: '0',
@@ -325,5 +352,6 @@ test('runJob enforces timeoutMs, records job_runs error, coalesces 60m notifyAdm
     assert.ok(outboxAlerts.every((r) => r.status === 'pending'));
   } finally {
     console.error = origError;
+    console.warn = origWarn;
   }
 });

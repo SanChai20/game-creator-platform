@@ -70,7 +70,7 @@
   "send_email": [{ "name": "EMAIL" }],
   "triggers": { "crons": ["* * * * *", "*/10 * * * *", "4,14,24,34,44,54 * * * *", "7,17,27,37,47,57 * * * *", "17 3 * * *"] },   // 5 staggered lanes: minute; Lane A money/outbox; Lane B AI triage/moderation; Lane C analytics/rankings; daily cleanup (src/rankings.ts lists them all)
   "rules": [{ "type": "Text", "globs": ["**/*.txt"], "fallthrough": true }],
-  "observability": { "enabled": true },
+  "observability": { "enabled": true, "redact_query_string": true, "traces": { "enabled": true } },
   // Workers for Platforms (docs/workers-for-platforms.md): with DEPLOY_DRIVER "dispatch", games are user Workers in this
   // namespace. The platform uses the binding for health checks; players reach games through the dispatch Worker
   // (dispatcher/wrangler.jsonc). Uncomment when the namespace exists.

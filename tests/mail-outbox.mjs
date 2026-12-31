@@ -895,3 +895,90 @@ test('overlapping drainOutbox & drainPushOutbox skip rows retried into the futur
   const afterSettled = aiDb.sql.prepare("SELECT calls FROM ai_usage WHERE purpose = 'task:translate'").get();
   assert.equal(afterSettled?.calls, 1, 'ai_usage remains 1 when a model settles normally');
 });
+
+test('drainOutbox: post-send D1 failure never resets an already-sent row to pending or resends it', async () => {
+  const { DB, sent, env } = makeEnv();
+  await MailMod.enqueueMail(env, {
+    kind: 'cron_job_failure',
+    to: 'ops@real.test',
+    priority: 1,
+    subject: 'Single send only',
+    text: 'body',
+    html: '<p>body</p>',
+  });
+
+  // Case 1: first mark-sent UPDATE throws transiently after EMAIL.send succeeded -> retry marks it 'sent', never 'pending'
+  let markSentCalls = 0;
+  const origPrepare = DB.prepare.bind(DB);
+  const flakyMarkDb = {
+    ...DB,
+    prepare(q) {
+      const s = origPrepare(q);
+      if (q.includes("SET status = 'sent'")) {
+        return {
+          bind: (...a) => {
+            const b = s.bind(...a);
+            return {
+              ...b,
+              run: async () => {
+                markSentCalls++;
+                if (markSentCalls === 1) throw new Error('D1_ERROR: transient timeout after send');
+                return b.run();
+              },
+            };
+          },
+        };
+      }
+      return s;
+    },
+  };
+  const origErr = console.error;
+  console.error = () => {};
+  try {
+    const r1 = await MailMod.drainOutbox({ ...env, DB: flakyMarkDb }, 10);
+    assert.deepEqual(r1, { sent: 1, retried: 0, dead: 0 });
+    assert.equal(sent.length, 1, 'email delivered exactly once');
+    assert.equal(markSentCalls, 2, 'mark-sent retried once after transient D1 error');
+    const row = DB.sql.prepare("SELECT status, attempts, sent_at FROM email_outbox WHERE recipient = 'ops@real.test'").get();
+    assert.equal(row.status, 'sent');
+    assert.equal(row.attempts, 0);
+    assert.ok(row.sent_at > 0);
+
+    // Subsequent drain must NOT resend
+    const r2 = await MailMod.drainOutbox(env, 10);
+    assert.deepEqual(r2, { sent: 0, retried: 0, dead: 0 });
+    assert.equal(sent.length, 1);
+
+    // Case 2: even if BOTH mark-sent UPDATEs fail, the row is NOT reset back to 'pending' with attempts=1
+    await MailMod.enqueueMail(env, {
+      kind: 'cron_job_failure',
+      to: 'ops2@real.test',
+      priority: 1,
+      subject: 'Hard mark-sent failure',
+      text: 'body',
+      html: '<p>body</p>',
+    });
+    const alwaysFailMarkDb = {
+      ...DB,
+      prepare(q) {
+        const s = origPrepare(q);
+        if (q.includes("SET status = 'sent'")) {
+          return {
+            bind: () => ({
+              run: async () => { throw new Error('D1_ERROR: persistent mark-sent failure'); },
+            }),
+          };
+        }
+        return s;
+      },
+    };
+    const r3 = await MailMod.drainOutbox({ ...env, DB: alwaysFailMarkDb }, 10);
+    assert.deepEqual(r3, { sent: 1, retried: 0, dead: 0 });
+    assert.equal(sent.length, 2);
+    const row2 = DB.sql.prepare("SELECT status, attempts FROM email_outbox WHERE recipient = 'ops2@real.test'").get();
+    assert.equal(row2.status, 'sending', 'never downgraded back to pending for immediate 60s resend');
+    assert.equal(row2.attempts, 0);
+  } finally {
+    console.error = origErr;
+  }
+});

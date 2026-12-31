@@ -319,12 +319,24 @@ export async function runJob(env: Env, job: string, fn: () => Promise<unknown>, 
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
+  const recordedAt = Math.max(t, now());
+  let prevWasError = false;
   if (env.DB) {
+    if (error !== null && meta?.lane === 'minute' && errorClass === 'timeout') {
+      const prev = await env.DB.prepare('SELECT last_ok_at, last_error_at FROM job_runs WHERE job = ?')
+        .bind(job).first<{ last_ok_at: number | null; last_error_at: number | null }>().catch(() => null);
+      prevWasError = !!prev?.last_error_at && (prev.last_ok_at == null || prev.last_error_at > prev.last_ok_at);
+    }
     await env.DB.prepare(`INSERT INTO job_runs (job, last_run_at, last_ok_at, last_error, last_error_at, runs) VALUES (?1, ?2, ?3, ?4, ?5, 1)
       ON CONFLICT(job) DO UPDATE SET last_run_at = MAX(last_run_at, ?2), last_ok_at = COALESCE(?3, last_ok_at), last_error = COALESCE(?4, last_error), last_error_at = COALESCE(?5, last_error_at), runs = runs + 1`)
-      .bind(job, t, error ? null : t, error, error ? t : null).run().catch((e) => console.error('job bookkeeping failed', e));
+      .bind(job, recordedAt, error ? null : recordedAt, error, error ? recordedAt : null).run().catch((e) => console.error('job bookkeeping failed', e));
   }
   if (error !== null) {
+    // Minute-lane jobs run every 60s: suppress a single transient timeout blip and alert if the next tick also fails.
+    if (meta?.lane === 'minute' && errorClass === 'timeout' && !prevWasError) {
+      console.warn(`transient minute-lane timeout suppressed for "${job}" (will alert on consecutive failure)`);
+      return 'timeout';
+    }
     const adminBase = (env.ADMIN_ORIGIN || 'https://admin.hearthcade.com').replace(/\/+$/, '');
     const category: AdminAlertCategory = meta ? LANE_ALERT_CATEGORY[meta.lane] : 'safety';
     const dedupeKey = `cron:${job}:${errorClass}`;
@@ -343,7 +355,8 @@ export async function runJob(env: Env, job: string, fn: () => Promise<unknown>, 
       link: { href: `${adminBase}/overview`, label: 'Open Admin Overview' },
       dedupeKey,
       cooldownMs: JOB_ALERT_COOLDOWN_MS,
-      immediate: job !== 'email outbox',
+      // Keep minute-lane alerts non-blocking (queued to email_outbox) so an isolate experiencing I/O stalls does not delay subsequent minute jobs.
+      immediate: job !== 'email outbox' && meta?.lane !== 'minute',
     }).catch((alertErr) => console.error('cron failure alert failed', job, alertErr));
   }
   return error === null ? 'ok' : timedOut ? 'timeout' : 'error';

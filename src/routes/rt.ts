@@ -120,7 +120,15 @@ const inBackground = (c: { executionCtx: { waitUntil(p: Promise<unknown>): void 
 rt.use('*', async (c, next) => {
   if (c.req.method === 'OPTIONS') return new Response(null, { status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, x-gcp-game, x-gcp-env, x-gcp-key', 'access-control-allow-methods': 'POST, GET, OPTIONS', 'access-control-max-age': '86400' } });
   await next();
-  if (c.res.status !== 101) c.res.headers.set('access-control-allow-origin', '*');   // a WebSocket upgrade response is immutable
+  if (c.res.status !== 101) {
+    try {
+      c.res.headers.set('access-control-allow-origin', '*');
+    } catch {
+      const h = new Headers(c.res.headers);
+      h.set('access-control-allow-origin', '*');
+      c.res = new Response(c.res.body, { status: c.res.status, statusText: c.res.statusText, headers: h });
+    }
+  }
 });
 
 const MAX_ERROR_KINDS = 200;
@@ -148,7 +156,9 @@ rt.post('/beat', async (c) => {
       if (isGuestId(tok.u) && s.require_login_to_play) throw new AppError(401, 'Sign in to play.', 'unauthenticated');
       await throttle(env.PLAY_RL, 'play:' + tok.s);
       const errors: string[] = Array.isArray(b.errors) ? b.errors.map((e: unknown) => String(e)) : [];
-      const r = await playClock(env, tok.u).beat({ sid: tok.s, player: tok.u, frames: b.frames, errors, fatal: !!b.fatal, t, human_min_seconds: s.verify_human_min_seconds, tok });
+      // verifyPlayToken returns a null-prototype object (I.own); Workers RPC rejects null-prototype objects with DataCloneError.
+      const plainTok = { g: tok.g, e: tok.e, u: tok.u, k: tok.k, s: tok.s };
+      const r = await playClock(env, tok.u).beat({ sid: tok.s, player: tok.u, frames: Number(b.frames) || 0, errors, fatal: !!b.fatal, t, human_min_seconds: s.verify_human_min_seconds, tok: plainTok });
       if (r.ok) return c.json({ ok: true, seconds: r.seconds });
       if (r.reason === 'ended') throw new AppError(401, r.message || 'This play session ended.', r.code || 'session_ended');
       if (r.reason === 'unknown') throw new AppError(401, 'Unknown play session.', 'bad_token');

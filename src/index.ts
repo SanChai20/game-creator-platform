@@ -160,15 +160,25 @@ app.use('*', async (c, next) => {
   c.set('site', site);
   c.set('sites', sites);
   await next();
-  if (site === 'admin') {
-    c.res.headers.set('x-frame-options', 'DENY');
-    c.res.headers.set('content-security-policy', "frame-ancestors 'none'");
-    c.res.headers.set('x-content-type-options', 'nosniff');
-    c.res.headers.set('referrer-policy', 'no-referrer');
-    c.res.headers.set('x-robots-tag', 'noindex, nofollow');
-    c.res.headers.set('permissions-policy', 'camera=(), microphone=(), geolocation=(), payment=()');
-    if (url.protocol === 'https:') c.res.headers.set('strict-transport-security', 'max-age=31536000; includeSubDomains');
-    if (!/^\/(?:assets|fonts|icons)\//.test(url.pathname)) c.res.headers.set('cache-control', 'no-store');
+  if (site === 'admin' && c.res.status !== 101) {
+    const setAdminHeaders = (h: Headers) => {
+      h.set('x-frame-options', 'DENY');
+      h.set('content-security-policy', "frame-ancestors 'none'");
+      h.set('x-content-type-options', 'nosniff');
+      h.set('referrer-policy', 'no-referrer');
+      h.set('x-robots-tag', 'noindex, nofollow');
+      h.set('permissions-policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+      if (url.protocol === 'https:') h.set('strict-transport-security', 'max-age=31536000; includeSubDomains');
+      if (!/^\/(?:assets|fonts|icons)\//.test(url.pathname)) h.set('cache-control', 'no-store');
+    };
+    try {
+      setAdminHeaders(c.res.headers);
+    } catch {
+      // env.ASSETS.fetch() / Response.redirect() carry immutable Headers in workerd: clone before mutating.
+      const h = new Headers(c.res.headers);
+      setAdminHeaders(h);
+      c.res = new Response(c.res.body, { status: c.res.status, statusText: c.res.statusText, headers: h });
+    }
   }
 });
 

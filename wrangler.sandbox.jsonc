@@ -65,7 +65,7 @@
   ],
   "triggers": { "crons": ["* * * * *", "*/10 * * * *", "4,14,24,34,44,54 * * * *", "7,17,27,37,47,57 * * * *", "17 3 * * *"] },
   "rules": [{ "type": "Text", "globs": ["**/*.txt"], "fallthrough": true }],
-  "observability": { "enabled": true },
+  "observability": { "enabled": true, "redact_query_string": true, "traces": { "enabled": true } },
   "vars": {
     "DEPLOY_DRIVER": "shared",
     "PUBLIC_ORIGIN": "https://sandbox.hearthcade.com",

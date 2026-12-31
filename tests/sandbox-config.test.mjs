@@ -51,6 +51,9 @@ test('platform configs maintain 1:1 runtime parity while isolating all stateful 
   assert.deepEqual(sbxPlatform.triggers, prodPlatform.triggers);
   assert.deepEqual(sbxPlatform.rules, prodPlatform.rules);
   assert.deepEqual(sbxPlatform.observability, prodPlatform.observability);
+  assert.equal(prodPlatform.observability?.enabled, true);
+  assert.equal(prodPlatform.observability?.traces?.enabled, true, 'platform Workers must enable Workers Traces');
+  assert.equal(prodPlatform.observability?.redact_query_string, true, 'platform Workers must redact query strings in logs/traces');
 
   // All 8 active DO classes initialized in sandbox migrations
   const activeDoClasses = prodPlatform.durable_objects.bindings.map((b) => b.class_name).sort();

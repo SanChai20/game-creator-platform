@@ -387,18 +387,9 @@ async function processOutboxRows(env: Env, rows: OutboxRow[], t: number): Promis
 
     try {
       await sendDirect(env, m, brand);
-      await env.DB.prepare("UPDATE email_outbox SET status = 'sent', sent_at = ?, error = NULL WHERE id = ? AND status = 'sending'").bind(sendAt, row.id).run();
-      if (reserved) {
-        await bumpDailyCount(env, q.reservedKey, dayEnd, sendAt);
-        curReserved++;
-      } else {
-        await bumpDailyCount(env, dailyKey, dayEnd, sendAt);
-        curDaily++;
-        await quotaAlert(env, curDaily, q);
-      }
-      out.sent++;
     } catch (e) {
       const msg = String((e as Error)?.message || e || 'send failed').slice(0, 500);
+      console.error('outbox send failed:', row.id, row.kind, msg);
       const nextAttempts = rowAttempts + 1;
       if (/E_RECIPIENT_SUPPRESSED|permanent_bounce|suppressed/i.test(msg)) {
         await recordSuppressed(env, row.canon_email, sendAt);
@@ -431,6 +422,25 @@ async function processOutboxRows(env: Env, rows: OutboxRow[], t: number): Promis
           .bind(nextAttempts, sendAt + delay, msg, row.id).run();
         out.retried++;
       }
+      continue;
+    }
+
+    // Email is already handed off to the transport: never reset to 'pending' on a post-send D1 blip (prevents duplicate sends).
+    out.sent++;
+    try {
+      await env.DB.prepare("UPDATE email_outbox SET status = 'sent', sent_at = ?, error = NULL WHERE id = ? AND status = 'sending'").bind(sendAt, row.id).run();
+    } catch (e) {
+      console.error('outbox mark-sent failed (email already sent):', row.id, String((e as Error)?.message || e));
+      await env.DB.prepare("UPDATE email_outbox SET status = 'sent', sent_at = ?, error = NULL WHERE id = ? AND status = 'sending'").bind(sendAt, row.id).run()
+        .catch((e2) => console.error('outbox mark-sent retry failed:', row.id, String((e2 as Error)?.message || e2)));
+    }
+    if (reserved) {
+      await bumpDailyCount(env, q.reservedKey, dayEnd, sendAt);
+      curReserved++;
+    } else {
+      await bumpDailyCount(env, dailyKey, dayEnd, sendAt);
+      curDaily++;
+      await quotaAlert(env, curDaily, q).catch((e) => console.error('quota alert failed:', String((e as Error)?.message || e)));
     }
   }
   return out;
