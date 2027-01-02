@@ -567,10 +567,13 @@ test('static config contracts for GSC & crawler isolation', () => {
     assert.match(cfg, /"run_worker_first"\s*:\s*\[\s*"\/\*"\s*\]/);
     assert.doesNotMatch(cfg, /!\/(?:assets|fonts|icons)\/\*/);
   }
-  // Inline font preload script must use concrete .woff2 paths instead of a bare '/fonts/' string literal
+  // Font preload script (externalized to /boot.js for strict CSP) must use concrete .woff2 paths instead of a bare '/fonts/' string literal
+  const bootJs = readFileSync(new URL('../web/public/boot.js', import.meta.url), 'utf8');
   assert.doesNotMatch(REAL_INDEX, /['"]\/fonts\/['"]/);
-  assert.match(REAL_INDEX, /\/fonts\/mona-sans-latin\.woff2/);
-  assert.match(REAL_INDEX, /\/fonts\/hubot-sans-latin\.woff2/);
+  assert.doesNotMatch(bootJs, /['"]\/fonts\/['"]/);
+  assert.match(REAL_INDEX, /<script\s+src="\/boot\.js"><\/script>/);
+  assert.match(bootJs, /\/fonts\/mona-sans-latin\.woff2/);
+  assert.match(bootJs, /\/fonts\/hubot-sans-latin\.woff2/);
 
   const sw = readFileSync(new URL('../web/public/sw.js', import.meta.url), 'utf8');
   const NEVER = eval(sw.match(/const NEVER = (\/.*\/);/)[1]);

@@ -4,6 +4,9 @@
 import type { Env, User } from '../env';
 import { ADMIN_COOKIE, ADMIN_HOST_COOKIE, USER_COLS, isHttps, readCookie, sessionToken } from '../auth';
 import { hostKind, matchGameRequest, pluginUiHost } from '../hosting';
+import { playKey } from '../deploy';
+// @ts-ignore plain JS module
+import { STALE_GRACE_S, verifyPlayToken, verifyTicket } from '../runtime/game-worker.js';
 import { withLicense } from '../license';
 import { PLUGIN_UI_LABEL, PLUGIN_UI_PATH } from '../plugin-ui';
 // @ts-ignore plain JS module
@@ -211,16 +214,33 @@ export async function enforceSandboxEntryGate(req: Request, env: Partial<Env>): 
     }
     const gameMatch = matchGameRequest(env as Pick<Env, 'DEPLOY_DRIVER' | 'GAME_HOST' | 'GAME_HOST_SUFFIX' | 'PUBLIC_ORIGIN'>, url);
     if (gameMatch && gameMatch.script !== null && gameMatch.via === 'host') {
-      const hasPlayCred =
-        Boolean(url.searchParams.get('gcp_t'))
-        || /^\/~t\/[A-Za-z0-9_.-]{16,4096}(\/|$)/.test(path)
-        || Boolean(readCookie(req, isHttps(req) ? '__Host-gcp_t' : 'gcp_t'))
-        || Boolean((req.headers.get('x-gcp-token') || '').trim())
-        || /^\/(?:sdk\/|kits\/|vendor\/|api\/(?:v1\/)?rt\/)/.test(path)
-        || (path === '/__gcp/match' && Boolean(url.searchParams.get('t')))
-        || path === '/__gcp/health'
-        || path === '/__gcp/match/health';
-      if (hasPlayCred) return null;
+      if (/^\/(?:sdk\/|kits\/|vendor\/|api\/(?:v1\/)?rt\/)/.test(path)) {
+        return null;
+      }
+      if (env.SESSION_SECRET) {
+        const pKey = await playKey(env as Env, gameMatch.pid, gameMatch.env);
+        const subPath = path.replace(/^\/~t\/[A-Za-z0-9_.-]{16,4096}(?=\/|$)/, '') || '/';
+        if (subPath === '/__gcp/match') {
+          const ticket = url.searchParams.get('t');
+          if (ticket && (await verifyTicket(ticket, { PLAY_KEY: pKey, GAME_ID: gameMatch.pid, ENV: gameMatch.env }))) {
+            return null;
+          }
+        } else {
+          const fromUrl = url.searchParams.get('gcp_t')?.trim() || '';
+          const pathMatch = path.match(/^\/~t\/([A-Za-z0-9_.-]{16,4096})(?:\/|$)/);
+          const pathTok = pathMatch ? pathMatch[1] : '';
+          const fromCookie = readCookie(req, isHttps(req) ? '__Host-gcp_t' : 'gcp_t') || '';
+          const fromHeader = (req.headers.get('x-gcp-token') || '').trim();
+          const candidates = subPath.startsWith('/api/')
+            ? [fromHeader, fromUrl, pathTok].filter(Boolean)
+            : [...new Set([fromUrl, pathTok, fromCookie, fromHeader].filter(Boolean))];
+          for (const tok of candidates) {
+            if (await verifyPlayToken(tok, pKey, gameMatch.pid, gameMatch.env, STALE_GRACE_S)) {
+              return null;
+            }
+          }
+        }
+      }
     }
   }
 

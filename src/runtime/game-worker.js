@@ -85,14 +85,42 @@ function gameCsp(env) {
     ...(Array.isArray(manifest.externalOrigins) ? manifest.externalOrigins : []),
     ...(Array.isArray(manifest.connectOrigins) ? manifest.connectOrigins : []),
   ].map((o) => validExternalOrigin(o, env)).filter(Boolean))].slice(0, MAX_DECLARED_ORIGINS);
-  const platform = String(env.PLATFORM || '').trim();
-  const wsPlatform = /^https?:\/\//i.test(platform) ? platform.replace(/^http/i, 'ws') : '';
-  const connectSrc = [...new Set(["'self'", platform, wsPlatform, 'blob:', 'data:', ...declared].filter(Boolean))];
+  const rawPlatform = String(env.PLATFORM || '').trim();
+  let plat = '';
+  try {
+    if (rawPlatform) {
+      const pu = new URL(rawPlatform);
+      if ((pu.protocol === 'http:' || pu.protocol === 'https:') && pu.origin !== 'null') plat = pu.origin;
+    }
+  } catch {}
+  const wsPlatform = plat ? plat.replace(/^http/i, 'ws') : '';
   const httpsDeclared = declared.filter((o) => o.startsWith('https://'));
-  const mediaDirectives = httpsDeclared.length
-    ? `; img-src ${[...new Set(["'self'", platform, 'blob:', 'data:', ...httpsDeclared].filter(Boolean))].join(' ')}; media-src ${[...new Set(["'self'", platform, 'blob:', 'data:', ...httpsDeclared].filter(Boolean))].join(' ')}`
-    : '';
-  return `frame-ancestors 'self' ${framers(env).join(' ')}; form-action 'self'; connect-src ${connectSrc.join(' ')}${mediaDirectives}`;
+  const uniq = (list) => [...new Set(list.filter(Boolean))].join(' ');
+  const frameAncestors = [
+    "'self'",
+    plat,
+    ...framers(env).map((o) => {
+      try {
+        const u = new URL(String(o || '').trim());
+        return (u.protocol === 'http:' || u.protocol === 'https:') && u.origin !== 'null' ? u.origin : '';
+      } catch { return ''; }
+    }),
+  ];
+  return [
+    `default-src ${uniq(["'self'", plat, 'blob:', 'data:'])}`,
+    `script-src ${uniq(["'self'", plat, 'blob:', 'data:', "'unsafe-inline'", "'unsafe-eval'", "'wasm-unsafe-eval'"])}`,
+    `worker-src ${uniq(["'self'", plat, 'blob:', 'data:'])}`,
+    `style-src ${uniq(["'self'", plat, "'unsafe-inline'", 'blob:', 'data:'])}`,
+    `font-src ${uniq(["'self'", plat, 'blob:', 'data:'])}`,
+    `img-src ${uniq(["'self'", plat, 'blob:', 'data:', ...httpsDeclared])}`,
+    `media-src ${uniq(["'self'", plat, 'blob:', 'data:', ...httpsDeclared])}`,
+    `connect-src ${uniq(["'self'", plat, wsPlatform, 'blob:', 'data:', ...declared])}`,
+    "frame-src 'self' blob: data:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    `frame-ancestors ${uniq(frameAncestors)}`,
+    "form-action 'self'",
+  ].join('; ');
 }
 
 const TYPES = {

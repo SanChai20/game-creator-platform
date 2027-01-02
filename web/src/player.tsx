@@ -71,6 +71,18 @@ const isInstalled = () => mq('(display-mode: fullscreen)') || mq('(display-mode:
 /** iPhone, iPad (which reports itself as a Mac with a touch screen) and iPod. */
 const isIOS = () => isIOSDevice(thisDevice());
 
+/** Resolves the expected targetOrigin for a game iframe `src` (only http/https origins; null otherwise). */
+export function frameTargetOrigin(src: string | null | undefined): string | null {
+  if (!src) return null;
+  try {
+    const base = typeof location !== 'undefined' ? location.href : undefined;
+    const u = base ? new URL(src, base) : new URL(src);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.origin : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The play URL with the platform language on it (GCP.lang from the first frame), the same on the store page and in the preview. */
 export function withPlayLang(u: string): string {
   try { const x = new URL(u, location.href); x.searchParams.set('gcp_lang', getLang()); return x.toString(); } catch { return u; }
@@ -430,16 +442,16 @@ export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, 
   }, [active]);
   // A capture asks the game page and waits for its answer (only that frame's answers count).
   const capture = useCallback((picture = true) => new Promise<GameCapture>((resolve, reject) => {
-    const win = frame.current?.contentWindow, src = urlRef.current;
-    if (!win || !src) { reject(new Error(t('The game is not running.', '游戏未在运行。'))); return; }
+    const win = frame.current?.contentWindow, expected = frameTargetOrigin(urlRef.current);
+    if (!win || !expected) { reject(new Error(t('The game is not running.', '游戏未在运行。'))); return; }
     const id = Math.random().toString(36).slice(2, 12);
     const done = (e: MessageEvent) => {
-      if (e.source !== frame.current?.contentWindow || e.data?.gcp !== 'capture_result' || e.data.id !== id) return;
+      if (e.source !== frame.current?.contentWindow || e.origin !== expected || e.data?.gcp !== 'capture_result' || e.data.id !== id) return;
       clearTimeout(timer); removeEventListener('message', done); resolve(e.data as GameCapture);
     };
     const timer = setTimeout(() => { removeEventListener('message', done); reject(new Error(t('The game did not answer. It may be busy; try again.', '游戏没有响应，可能正忙，请重试。'))); }, 12000);
     addEventListener('message', done);
-    win.postMessage({ gcp: 'capture', id, picture }, new URL(src, location.href).origin);
+    win.postMessage({ gcp: 'capture', id, picture }, expected);
   }), []);
   useImperativeHandle(ctl, () => ({ enter, exit, toggle, quit, enterOnPhone: () => { if (isHandheld()) enter(); }, capture, isActive: () => activeRef.current, clipStart: () => { if (onClipRef.current) clipFns.current.clipStart(); }, clipStop: () => clipFns.current.clipStop() }), [enter, exit, toggle, quit, capture]);
   // Alt+Enter toggles fullscreen, the shortcut PC games use. Pressed in the game, the SDK passes it on (the key press
@@ -453,9 +465,10 @@ export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, 
   // Ask the game to pause itself; with no answer within half a second (an older page, a busy one), the platform holds it.
   const askTimer = useRef(0);
   const askPause = useCallback(() => {
-    const win = frame.current?.contentWindow; if (!win) { setHeld(true); return; }
+    const win = frame.current?.contentWindow, expected = frameTargetOrigin(urlRef.current);
+    if (!win || !expected) { setHeld(true); return; }
     clearTimeout(askTimer.current); askTimer.current = window.setTimeout(() => setHeld(true), 500);
-    win.postMessage({ gcp: 'pause_request' }, '*');
+    win.postMessage({ gcp: 'pause_request' }, expected);
   }, []);
   // Real fullscreen ends by itself too (holding Esc, the back or swipe gesture): follow it. Esc stays locked while it lasts.
   useEffect(() => {
@@ -512,7 +525,9 @@ export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, 
   const fillsBox = active || (wide && !viewport);   // the frame takes the stage's own size
   const frameScale = viewport ? viewport.scale : playWin.scale;
   const post = useCallback(() => {
-    frame.current?.contentWindow?.postMessage({ gcp: 'display', fullscreen: active, mode: fs ? 'fullscreen' : immersive ? 'immersive' : 'inline', orientation: want, touch: simTouch, edgeToEdge: edge, safe: edge ? insets : NO_INSETS, paused: menu || hung || held || asking || sideways || !!signIn, menu: menu || held, controls: padCfg, controlsOn: padPref, uiSize, scale: fillsBox ? 1 : frameScale }, '*');
+    const win = frame.current?.contentWindow, expected = frameTargetOrigin(urlRef.current);
+    if (!win || !expected) return;
+    win.postMessage({ gcp: 'display', fullscreen: active, mode: fs ? 'fullscreen' : immersive ? 'immersive' : 'inline', orientation: want, touch: simTouch, edgeToEdge: edge, safe: edge ? insets : NO_INSETS, paused: menu || hung || held || asking || sideways || !!signIn, menu: menu || held, controls: padCfg, controlsOn: padPref, uiSize, scale: fillsBox ? 1 : frameScale }, expected);
   }, [active, fillsBox, fs, immersive, want, simTouch, edge, insets, menu, hung, held, asking, sideways, !!signIn, JSON.stringify(padCfg), padPref, uiSize, frameW, frameH, frameScale]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setPadPref(readControlsPref(seed)); }, [seed]);
   useEffect(() => { if (!url) { setPadState({ available: false, shown: false }); setHeld(false); } }, [url]);
@@ -542,18 +557,19 @@ export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, 
   const onClipRef = useRef(onClip); onClipRef.current = onClip;
   useEffect(() => { setRec(null); }, [url]);
   useEffect(() => { if (!rec?.on) return; const i = setInterval(() => recTick((x) => x + 1), 500); return () => clearInterval(i); }, [rec?.on]);
-  const toGame = (m: Record<string, unknown>) => { const win = frame.current?.contentWindow, src = urlRef.current; if (win && src) win.postMessage(m, new URL(src, location.href).origin); };
+  const toGame = (m: Record<string, unknown>) => { const win = frame.current?.contentWindow, expected = frameTargetOrigin(urlRef.current); if (win && expected) win.postMessage(m, expected); };
   const clipStart = () => { if (recRef.current) return; const id = Math.random().toString(36).slice(2, 12); setRec({ id, at: Date.now(), on: false }); setMenu(false); toGame({ gcp: 'clip_start', id, max: 30000 }); frame.current?.focus(); };
   const clipStop = () => { const r = recRef.current; if (r) toGame({ gcp: 'clip_stop', id: r.id }); };
   const clipFns = useRef({ clipStart, clipStop }); clipFns.current = { clipStart, clipStop };
   useEffect(() => { onRecording?.(!!rec); }, [!!rec]); // eslint-disable-line react-hooks/exhaustive-deps
   // a new game page starts with no join listener; the friends panel talks to this frame while it runs
   useEffect(() => { if (!social) return; attachFrame(url ? frame.current?.contentWindow || null : null, url); return () => attachFrame(null); }, [url, social]);
-  const postLang = useCallback(() => { frame.current?.contentWindow?.postMessage({ gcp: 'lang', lang: getLang() }, '*'); }, []);
+  const postLang = useCallback(() => { const win = frame.current?.contentWindow, expected = frameTargetOrigin(urlRef.current); if (win && expected) win.postMessage({ gcp: 'lang', lang: getLang() }, expected); }, []);
   useEffect(() => { postLang(); }, [lang, postLang]);
   useEffect(() => {
     const f = (e: MessageEvent) => {
-      if (e.source !== frame.current?.contentWindow || !e.data) return;
+      const expected = frameTargetOrigin(urlRef.current);
+      if (e.source !== frame.current?.contentWindow || !expected || e.origin !== expected || !e.data) return;
       const d = e.data;
       // Leaving fullscreen from the game pauses it behind the card; the player can come straight back or quit there.
       if (d.gcp === 'fullscreen') { if (d.on === true) enter(); else if (d.on === false) exit(); else toggle(); }
@@ -574,7 +590,7 @@ export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, 
       if (d.gcp === 'session_ended') onSessionEnded?.(String(d.reason || 'unknown'));
       if (d.gcp === 'sign_in_needed') {
         const kind = SIGN_IN_KINDS.includes(d.kind) ? d.kind as SignInKind : null, id = String(d.id || '').slice(0, 20);
-        const answer = (shown: boolean) => frame.current?.contentWindow?.postMessage({ gcp: 'sign_in_answer', id, shown }, '*');
+        const answer = (shown: boolean) => { const win = frame.current?.contentWindow, expected = frameTargetOrigin(urlRef.current); if (win && expected) win.postMessage({ gcp: 'sign_in_answer', id, shown }, expected); };
         const now = Date.now(), again = kind === 'game' ? now - signInAt.current < 60_000 : signInAsked.current.has(kind || '');
         if (!kind || !guestRef.current || again || menuOpen.current || hungRef.current || heldRef.current) answer(false);
         else { signInAsked.current.add(kind); if (kind === 'game') signInAt.current = now; setSignIn((cur) => { if (cur) { answer(false); return cur; } return { kind, id }; }); }
@@ -603,7 +619,7 @@ export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, 
       const inPlayer = fsElement() === box.current || !!unlock.current; if (!inPlayer) return;
       e.preventDefault();
       if (menuOpen.current) { setMenu(false); return; }
-      if (gameEsc.current) { frame.current?.contentWindow?.postMessage({ gcp: 'escape_key' }, '*'); frame.current?.focus(); }
+      if (gameEsc.current) { const win = frame.current?.contentWindow, expected = frameTargetOrigin(urlRef.current); if (win && expected) win.postMessage({ gcp: 'escape_key' }, expected); frame.current?.focus(); }
       else setMenu(true);
     };
     addEventListener('keydown', k); return () => removeEventListener('keydown', k);
@@ -612,14 +628,16 @@ export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, 
     if (!url) { setHung(false); return; }
     let n = 0, lastPong = 0, loadedAt = 0, quietUntil = 0, dead = false, up = false;
     const onMsg = (e: MessageEvent) => {
-      if (e.source !== frame.current?.contentWindow) return;
+      const expected = frameTargetOrigin(urlRef.current);
+      if (e.source !== frame.current?.contentWindow || !expected || e.origin !== expected) return;
       if (e.data?.gcp === 'ready') { up = true; lastPong = performance.now(); return; }
       if (e.data?.gcp === 'pong') { lastPong = performance.now(); if (e.data.ready) up = true; if (dead) { dead = false; setHung(false); } }
     };
     const onLoad = () => { loadedAt = performance.now(); up = false; };
     const el = frame.current; el?.addEventListener('load', onLoad); addEventListener('message', onMsg);
     const tick = () => {
-      frame.current?.contentWindow?.postMessage({ gcp: 'ping', n: ++n }, '*');
+      const win = frame.current?.contentWindow, expected = frameTargetOrigin(urlRef.current);
+      if (win && expected) win.postMessage({ gcp: 'ping', n: ++n }, expected);
       const now = performance.now();
       if (document.visibilityState !== 'visible') { lastPong = Math.max(lastPong, now - 1000); return; }   // hidden tabs are throttled
       // Until it is ready a game may still be loading: give it longer.
@@ -756,7 +774,7 @@ export function Stage({ poster, posterMotion, seed, url, children, onTrialOver, 
               <b>{signInTitle(signIn.kind)}</b>
               <span className="stage-sub">{t('You are playing as a guest. After you sign in, the progress you made here can move to your account.', '你正在以访客身份游玩。登录后，你在这里的进度可以转入你的账号。')}</span>
               <button type="button" className="stage-btn primary" onClick={() => { setSignIn(null); if (fsElement() === box.current || unlock.current) exit(); onSignIn?.(); }}>{t('Sign in', '登录')}</button>
-              <button type="button" className="stage-btn" onClick={() => { frame.current?.contentWindow?.postMessage({ gcp: 'sign_in_answer', id: signIn.id, shown: true }, '*'); setSignIn(null); frame.current?.focus(); }}>{t('Not now', '暂不')}</button>
+              <button type="button" className="stage-btn" onClick={() => { const win = frame.current?.contentWindow, expected = frameTargetOrigin(urlRef.current); if (win && expected) win.postMessage({ gcp: 'sign_in_answer', id: signIn.id, shown: true }, expected); setSignIn(null); frame.current?.focus(); }}>{t('Not now', '暂不')}</button>
             </div>
           </div>
         )}

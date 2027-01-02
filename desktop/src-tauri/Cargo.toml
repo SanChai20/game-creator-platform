@@ -5,6 +5,8 @@ description = "HearthCade for Windows, macOS and Linux: a window onto https://he
 edition = "2021"
 publish = false
 
+[workspace]
+
 [build-dependencies]
 tauri-build = { version = "2.7", features = [] }
 

@@ -10,10 +10,10 @@
 const VERSION = 'v3';   // v3: drops build files that v2 may have kept as the app page (see kept)
 const PAGES = 'hc-pages-' + VERSION, FILES = 'hc-files-' + VERSION;
 const NEVER = /^\/(api|mcp|oauth|authorize|device|verify|sdk|kits|vendor|guides|templates|lab|plugin-ui|cdn-cgi)(\/|$)|^\/(sw\.js|robots\.txt|sitemap\.xml|llms\.txt|llms-full\.txt|google[0-9a-f]{16}\.html)$/;
-const KEPT = /^\/assets\//, REFRESHED = /^\/(icons|splash)\/|^\/(favicon\.(?:svg|ico)|manifest\.webmanifest|offline)$/;
+const KEPT = /^\/assets\//, REFRESHED = /^\/(icons|splash)\/|^\/(favicon\.(?:svg|ico)|manifest\.webmanifest|offline(?:\.js)?)$/;
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(FILES).then((c) => c.addAll(['/offline', '/icons/icon-192.png'])).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(FILES).then((c) => c.addAll(['/offline', '/offline.js', '/icons/icon-192.png'])).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k.startsWith('hc-') && k !== PAGES && k !== FILES).map((k) => caches.delete(k))))

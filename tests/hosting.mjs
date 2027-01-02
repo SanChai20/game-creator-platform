@@ -285,3 +285,151 @@ test('server/match.js under shared mode narrows route to /__gcp/match* and stubs
     assert.equal(JSON.parse(routeReq.body).pattern, 'gcp-abc123-live.hearthcade.app/__gcp/match*');
   } finally { globalThis.fetch = real; }
 });
+
+test('hc-d2-outbound-unbounded-body-oom: outbound Worker and GameOutbound enforce 4 MiB body cap (413 outbound_too_large)', async () => {
+  const MAX = 4 * 1024 * 1024;
+  const gcp = dispatchOptions(
+    { GAME_OUTBOUND: '1', PUBLIC_ORIGIN: 'https://hearthcade.com', CREATOR_ORIGIN: 'https://creator.hearthcade.com', ADMIN_ORIGIN: 'https://admin.hearthcade.com', GAME_HOST: 'hearthcade.app' },
+    { ...S, game_cpu_ms: 0 },
+    route,
+    'https://hearthcade.com',
+  ).outbound.gcp;
+  const gw = new GameOutbound({ props: gcp, waitUntil() {}, passThroughOnException() {} }, {});
+
+  const prevStage = globalThis.__HC_STAGE__;
+  delete globalThis.__HC_STAGE__;
+  const real = globalThis.fetch;
+  let fetchCalls = 0;
+  globalThis.fetch = async (input, init) => {
+    fetchCalls++;
+    const req = input instanceof Request ? input : new Request(input, init);
+    const buf = req.body ? await req.arrayBuffer() : new ArrayBuffer(0);
+    return new Response(String(buf.byteLength), { status: 200 });
+  };
+  try {
+    // 1. Declared Content-Length > 4 MiB fast-fails 413 without hitting fetch()
+    for (const run of [
+      () => outbound.fetch(new Request('https://api.example.com/upload', { method: 'POST', headers: { 'content-length': String(MAX + 1) }, body: 'small' }), { gcp }),
+      () => gw.fetch(new Request('https://api.example.com/upload', { method: 'POST', headers: { 'content-length': String(MAX + 1) }, body: 'small' })),
+    ]) {
+      const res = await run();
+      assert.equal(res.status, 413);
+      assert.equal((await res.json()).code, 'outbound_too_large');
+    }
+    assert.equal(fetchCalls, 0, 'declared Content-Length > 4 MiB must never call upstream fetch');
+
+    // 2. Chunked stream without Content-Length exceeding 4 MiB fails 413 while reading stream
+    const makeStream = (chunks, size) => new ReadableStream({
+      start(ctl) {
+        for (let i = 0; i < chunks; i++) ctl.enqueue(new Uint8Array(size));
+        ctl.close();
+      },
+    });
+    for (const run of [
+      () => outbound.fetch(new Request('https://api.example.com/stream', { method: 'POST', duplex: 'half', body: makeStream(5, 1024 * 1024) }), { gcp }),
+      () => gw.fetch(new Request('https://api.example.com/stream', { method: 'POST', duplex: 'half', body: makeStream(5, 1024 * 1024) })),
+    ]) {
+      const res = await run();
+      assert.equal(res.status, 413);
+      assert.equal((await res.json()).code, 'outbound_too_large');
+    }
+    assert.equal(fetchCalls, 0, 'oversized streamed body must never call upstream fetch');
+
+    // 3. Exactly 4 MiB succeeds (200)
+    const exactPayload = new Uint8Array(MAX);
+    const okOut = await outbound.fetch(new Request('https://api.example.com/exact', { method: 'POST', body: exactPayload }), { gcp });
+    assert.equal(okOut.status, 200);
+    assert.equal(await okOut.text(), String(MAX));
+
+    const okGw = await gw.fetch(new Request('https://api.example.com/exact', { method: 'POST', body: exactPayload }));
+    assert.equal(okGw.status, 200);
+    assert.equal(await okGw.text(), String(MAX));
+    assert.equal(fetchCalls, 2);
+  } finally {
+    globalThis.fetch = real;
+    if (prevStage !== undefined) globalThis.__HC_STAGE__ = prevStage;
+  }
+});
+
+test('hc-d2-outbound-missing-private-ip-guard: outboundDecision, outbound.fetch, and GameOutbound block private/loopback/link-local/CGNAT/IPv6-mapped IPs', async () => {
+  const gcp = dispatchOptions(
+    { GAME_OUTBOUND: '1', PUBLIC_ORIGIN: 'https://hearthcade.com', CREATOR_ORIGIN: 'https://creator.hearthcade.com', ADMIN_ORIGIN: 'https://admin.hearthcade.com', GAME_HOST: 'hearthcade.app' },
+    { ...S, game_cpu_ms: 0 },
+    route,
+    'https://hearthcade.com',
+  ).outbound.gcp;
+  const gw = new GameOutbound({ props: gcp, waitUntil() {}, passThroughOnException() {} }, {});
+
+  const privateTargets = [
+    'http://127.0.0.1/',
+    'http://127.0.0.2:8080/health',
+    'http://localhost/admin',
+    'http://sub.localhost/',
+    'http://10.0.0.1/',
+    'http://172.16.0.1/',
+    'http://172.31.255.254/',
+    'http://192.168.1.1/',
+    'http://169.254.169.254/latest/meta-data/',
+    'http://100.64.0.1/',
+    'http://0.0.0.0/',
+    'http://224.0.0.1/',
+    'http://[::1]/',
+    'http://[::ffff:127.0.0.1]/',
+    'http://[::ffff:169.254.169.254]/latest/meta-data/',
+    'http://[::ffff:10.0.0.1]/',
+    'http://[fc00::1]/',
+    'http://[fd12:3456::1]/',
+    'http://[fe80::1]/',
+    'http://metadata.google.internal/computeMetadata/v1/',
+    'http://redis.local/',
+    'http://db.internal/',
+    'http://intranet/',
+  ];
+  for (const target of privateTargets) {
+    assert.equal(outboundDecision(target, gcp).allow, false, `outboundDecision must block ${target}`);
+  }
+
+  for (const publicTarget of [
+    'https://api.example.com/v1',
+    'https://1.1.1.1/',
+    'https://172.32.0.1/',
+    'https://100.128.0.1/',
+  ]) {
+    assert.equal(outboundDecision(publicTarget, gcp).allow, true, `outboundDecision must allow ${publicTarget}`);
+  }
+
+  const prevStage = globalThis.__HC_STAGE__;
+  delete globalThis.__HC_STAGE__;
+  const real = globalThis.fetch;
+  let fetchCalls = 0;
+  try {
+    globalThis.fetch = async () => { fetchCalls++; return new Response('nope', { status: 200 }); };
+    for (const target of ['http://169.254.169.254/latest/meta-data/', 'http://127.0.0.1:8787/', 'http://[::ffff:169.254.169.254]/', 'http://metadata.google.internal/']) {
+      for (const res of [await outbound.fetch(new Request(target), { gcp }), await gw.fetch(new Request(target))]) {
+        assert.equal(res.status, 403, target);
+        assert.equal((await res.json()).code, 'outbound_blocked', target);
+      }
+    }
+    assert.equal(fetchCalls, 0, 'blocked private targets must never invoke upstream fetch');
+
+    // 302 redirect from public URL to private/metadata IP is blocked
+    for (const redirectTarget of ['http://169.254.169.254/latest/meta-data/', 'http://127.0.0.1/', 'http://[::ffff:10.0.0.1]/']) {
+      const hops = [];
+      globalThis.fetch = async (input) => {
+        hops.push(typeof input === 'string' ? input : input.url);
+        return new Response(null, { status: 302, headers: { location: redirectTarget } });
+      };
+      for (const res of [
+        await outbound.fetch(new Request('https://api.example.com/hop'), { gcp }),
+        await gw.fetch(new Request('https://api.example.com/hop')),
+      ]) {
+        assert.equal(res.status, 403, redirectTarget);
+        assert.equal((await res.json()).code, 'outbound_blocked', redirectTarget);
+      }
+      assert.deepEqual(hops, ['https://api.example.com/hop', 'https://api.example.com/hop'], `never followed redirect to ${redirectTarget}`);
+    }
+  } finally {
+    globalThis.fetch = real;
+    if (prevStage !== undefined) globalThis.__HC_STAGE__ = prevStage;
+  }
+});

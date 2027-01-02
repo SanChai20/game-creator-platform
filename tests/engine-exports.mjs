@@ -1050,13 +1050,36 @@ test('Item 2: over-quota plan distinguishes sufficient temporary headroom from r
 });
 
 test('a game page may be framed by the platform\'s Creator site too (the console and the Workbench preview), and no other', async () => {
+  const parseCsp = (hdr) => {
+    const out = new Map();
+    for (const part of String(hdr || '').split(';')) {
+      const tokens = part.trim().split(/\s+/).filter(Boolean);
+      if (tokens.length) out.set(tokens[0].toLowerCase(), tokens.slice(1));
+    }
+    return out;
+  };
   const page = '<!doctype html><html><head></head><body></body></html>';
   const split = await served({ 'index.html': page }, { FRAMERS: 'https://creator.hearthcade.com javascript:alert(1) https://creator.hearthcade.com' });
   const r = await split.get('index.html');
-  assert.equal(r.headers.get('content-security-policy'), "frame-ancestors 'self' https://hearthcade.com https://creator.hearthcade.com; form-action 'self'; connect-src 'self' https://hearthcade.com wss://hearthcade.com blob: data:");
+  const splitCsp = parseCsp(r.headers.get('content-security-policy'));
+  assert.deepEqual(splitCsp.get('frame-ancestors'), ["'self'", 'https://hearthcade.com', 'https://creator.hearthcade.com']);
+  assert.deepEqual(splitCsp.get('form-action'), ["'self'"]);
+  assert.deepEqual(splitCsp.get('object-src'), ["'none'"]);
+  assert.deepEqual(splitCsp.get('base-uri'), ["'self'"]);
+  assert.deepEqual(splitCsp.get('connect-src'), ["'self'", 'https://hearthcade.com', 'wss://hearthcade.com', 'blob:', 'data:']);
+  for (const dir of ['default-src', 'script-src', 'worker-src', 'style-src', 'font-src', 'img-src', 'media-src']) {
+    const vals = splitCsp.get(dir) || [];
+    assert.ok(vals.includes("'self'") && vals.includes('https://hearthcade.com') && vals.includes('blob:') && vals.includes('data:'), `${dir}: ${vals.join(' ')}`);
+  }
+  assert.ok((splitCsp.get('script-src') || []).includes("'wasm-unsafe-eval'"));
   assert.match(await r.text(), /"sites":\["https:\/\/hearthcade\.com","https:\/\/creator\.hearthcade\.com"\]/, 'the SDK takes the console\'s requests from there too');
   const one = await (await served({ 'index.html': page })).get('index.html');
-  assert.equal(one.headers.get('content-security-policy'), "frame-ancestors 'self' https://hearthcade.com; form-action 'self'; connect-src 'self' https://hearthcade.com wss://hearthcade.com blob: data:");
+  const oneCsp = parseCsp(one.headers.get('content-security-policy'));
+  assert.deepEqual(oneCsp.get('frame-ancestors'), ["'self'", 'https://hearthcade.com']);
+  assert.deepEqual(oneCsp.get('form-action'), ["'self'"]);
+  assert.deepEqual(oneCsp.get('object-src'), ["'none'"]);
+  assert.deepEqual(oneCsp.get('base-uri'), ["'self'"]);
+  assert.deepEqual(oneCsp.get('connect-src'), ["'self'", 'https://hearthcade.com', 'wss://hearthcade.com', 'blob:', 'data:']);
   // the bindings name the Creator site when the sites are split, nothing when they are not
   const { framerOrigins } = await import('../src/deploy.ts');
   assert.equal(framerOrigins({ PUBLIC_ORIGIN: 'https://hearthcade.com' }, 'https://hearthcade.com'), 'https://creator.hearthcade.com');

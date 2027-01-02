@@ -8,6 +8,63 @@
 const PLATFORM_PATHS = ['/api/rt/', '/sdk/', '/kits/', '/vendor/', '/guides/', '/templates/'];
 const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
 const MAX_REDIRECTS = 5;
+const MAX_GAME_OUTBOUND_BODY_BYTES = 4 * 1024 * 1024;
+
+/** Self-contained private/internal host guard (zero platform imports; mirrors game-worker.js). */
+function isPrivateHost(rawHost) {
+  const h = String(rawHost || '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (!h) return true;
+  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal') || h.endsWith('.home.arpa')) return true;
+  if (h.includes(':')) {
+    const v4m = h.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i) || h.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+    if (v4m) {
+      if (v4m[2] !== undefined) {
+        const hi = parseInt(v4m[1], 16), lo = parseInt(v4m[2], 16);
+        return isPrivateHost(`${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`);
+      }
+      return isPrivateHost(v4m[1]);
+    }
+    return true;
+  }
+  const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const a = Number(ipv4[1]), b = Number(ipv4[2]), c = Number(ipv4[3]), d = Number(ipv4[4]);
+    if (a > 255 || b > 255 || c > 255 || d > 255) return true;
+    if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+  return !h.includes('.');
+}
+
+async function readCappedBody(request, max) {
+  const declared = Number(request.headers.get('content-length') || 0);
+  if (Number.isFinite(declared) && declared > max) {
+    try { await request.body?.cancel?.(); } catch { /* ignore */ }
+    return null;
+  }
+  if (!request.body) return new Uint8Array(0);
+  const reader = request.body.getReader();
+  const parts = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      try { await reader.cancel(); } catch { /* ignore */ }
+      return null;
+    }
+    parts.push(value);
+  }
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const part of parts) { out.set(part, at); at += part.byteLength; }
+  return out;
+}
 
 /** A host name as DNS reads it: lower case, without the root's trailing dot ("Evil.test." and "evil.test" are one host). */
 const normHost = (h) => String(h || '').toLowerCase().replace(/\.+$/, '');
@@ -53,6 +110,9 @@ export function outboundDecision(url, p = {}) {
     return { allow: true, platform: true };
   }
   if (plat && (host === normHost(plat.hostname) || host === platRoot)) {
+    return { allow: false, reason: `Requests to ${host} are blocked for games on this platform.` };
+  }
+  if (isPrivateHost(host)) {
     return { allow: false, reason: `Requests to ${host} are blocked for games on this platform.` };
   }
   const subHosts = new Set();
@@ -102,7 +162,13 @@ export default {
     let curUrl = request.url;
     let method = request.method;
     const headers = new Headers(request.headers);
-    let body = method !== 'GET' && method !== 'HEAD' && request.body != null ? await request.arrayBuffer() : undefined;
+    let body;
+    if (method !== 'GET' && method !== 'HEAD' && request.body != null) {
+      body = await readCappedBody(request, MAX_GAME_OUTBOUND_BODY_BYTES);
+      if (body === null) {
+        return Response.json({ error: 'Outbound request body too large.', code: 'outbound_too_large' }, { status: 413 });
+      }
+    }
     for (let hop = 0; ; hop++) {
       const init = { method, headers, redirect: 'manual' };
       if (body !== undefined && method !== 'GET' && method !== 'HEAD') init.body = body;

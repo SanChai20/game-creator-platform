@@ -30,9 +30,21 @@ const phaseName = (p: string) => ({
   ended: t('Match over', '对局结束'), out: t('Out', '已退出'), left: t('Left', '已离开'), stopped: t('Stopped', '已停止'),
 } as Record<string, string>)[p] || p;
 const ms = (v: number | null | undefined) => (v == null ? '–' : `${v} ms`);
-// the preview's game frames (the SDK takes a message only from its own parent page, so the others ignore it)
-const frames = () => Array.from(document.querySelectorAll('iframe')).map((f) => f.contentWindow).filter((w): w is Window => !!w);
-const toFrames = (m: unknown) => { for (const w of frames()) { try { w.postMessage(m, '*'); } catch { /* gone */ } } };
+// the preview's game frames (narrowed to the game stage iframe; messages always target and verify that frame's origin)
+function gameFrameOrigin(src: string | null | undefined): string | null {
+  if (!src) return null;
+  try {
+    const base = typeof location !== 'undefined' ? location.href : undefined;
+    const u = base ? new URL(src, base) : new URL(src);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.origin : null;
+  } catch {
+    return null;
+  }
+}
+const frames = () => Array.from(document.querySelectorAll<HTMLIFrameElement>('iframe[title="Game"]'))
+  .map((f) => ({ win: f.contentWindow, origin: gameFrameOrigin(f.getAttribute('src')) }))
+  .filter((x): x is { win: Window; origin: string } => !!x.win && !!x.origin);
+const toFrames = (m: unknown) => { for (const { win, origin } of frames()) { try { win.postMessage(m, origin); } catch { /* gone */ } } };
 type Picker = { lobby: string | null; label: string; data?: unknown };
 
 /** embed: the panel lives in a host that opens and closes it (the Workbench's preview, from a toolbar button). It stays
@@ -55,7 +67,7 @@ export function TestPlayers({ projectId, players, embed }: { projectId: string; 
   useEffect(() => {
     const f = (e: MessageEvent) => {
       const d = e.data;
-      if (!d || d.gcp !== 'friends_open' || !frames().includes(e.source as Window)) return;
+      if (!d || d.gcp !== 'friends_open' || !frames().some((x) => x.win === e.source && e.origin === x.origin)) return;
       setPicker({ lobby: typeof d.lobby === 'string' ? d.lobby : null, label: String(d.label || ''), data: d.data });
       void load().catch(() => {});
     };

@@ -60,10 +60,28 @@ test('paid game and build skill pages show the creator as seller, never OPERATOR
 });
 
 // ---- 2. Security headers (_headers + Worker HTML responses) ----------------------------------------------------------
+function parseCsp(hdr) {
+  const out = new Map();
+  for (const part of String(hdr || '').split(';')) {
+    const tokens = part.trim().split(/\s+/).filter(Boolean);
+    if (tokens.length) out.set(tokens[0].toLowerCase(), tokens.slice(1));
+  }
+  return out;
+}
+
 test('web/public/_headers and Worker HTML responses set nosniff, Referrer-Policy, and HTTPS HSTS without breaking Admin, /embed/*, or COOP/COEP', async () => {
   const headersFile = read('web/public/_headers');
   assert.match(headersFile, /\/\*\r?\n(?:[ \t]+.+\r?\n)*[ \t]+Origin-Agent-Cluster: \?1/);
-  assert.match(headersFile, /\/\*\r?\n(?:[ \t]+.+\r?\n)*[ \t]+Content-Security-Policy: frame-ancestors 'self'/);
+  const cspHeaderMatch = headersFile.match(/\/\*\r?\n(?:[ \t]+.+\r?\n)*[ \t]+Content-Security-Policy:\s*([^\r\n]+)/);
+  assert.ok(cspHeaderMatch, 'web/public/_headers /* must define Content-Security-Policy');
+  const fileCsp = parseCsp(cspHeaderMatch[1]);
+  assert.deepEqual(fileCsp.get('default-src'), ["'self'"]);
+  assert.ok((fileCsp.get('script-src') || []).includes("'self'") && (fileCsp.get('script-src') || []).includes('https://challenges.cloudflare.com'));
+  assert.ok((fileCsp.get('script-src') || []).includes("'wasm-unsafe-eval'"), '_headers keeps wasm-unsafe-eval for Creator upload worker');
+  assert.ok(!(fileCsp.get('script-src') || []).includes("'unsafe-inline'"), '_headers script-src omits unsafe-inline');
+  assert.deepEqual(fileCsp.get('object-src'), ["'none'"]);
+  assert.deepEqual(fileCsp.get('base-uri'), ["'self'"]);
+  assert.deepEqual(fileCsp.get('frame-ancestors'), ["'self'"]);
   assert.match(headersFile, /\/\*\r?\n(?:[ \t]+.+\r?\n)*[ \t]+X-Frame-Options: SAMEORIGIN/);
   assert.match(headersFile, /\/\*\r?\n(?:[ \t]+.+\r?\n)*[ \t]+X-Content-Type-Options: nosniff/);
   assert.match(headersFile, /\/\*\r?\n(?:[ \t]+.+\r?\n)*[ \t]+Referrer-Policy: strict-origin-when-cross-origin/);
@@ -82,7 +100,23 @@ test('web/public/_headers and Worker HTML responses set nosniff, Referrer-Policy
     const res = await worker.fetch(new Request(url), env, CTX);
     assert.equal(res.status, 200, url);
     assert.equal(res.headers.get('origin-agent-cluster'), '?1', url);
-    assert.equal(res.headers.get('content-security-policy'), "frame-ancestors 'self'", url);
+    const csp = parseCsp(res.headers.get('content-security-policy'));
+    assert.deepEqual(csp.get('default-src'), ["'self'"], url);
+    assert.ok((csp.get('script-src') || []).includes("'self'") && (csp.get('script-src') || []).includes('https://challenges.cloudflare.com'), url);
+    assert.ok(!(csp.get('script-src') || []).includes("'unsafe-inline'"), `${url} script-src omits unsafe-inline`);
+    assert.deepEqual(csp.get('object-src'), ["'none'"], url);
+    assert.deepEqual(csp.get('base-uri'), ["'self'"], url);
+    assert.deepEqual(csp.get('form-action'), ["'self'"], url);
+    assert.deepEqual(csp.get('frame-ancestors'), ["'self'"], url);
+    if (url.includes('creator.')) {
+      assert.ok((csp.get('script-src') || []).includes("'wasm-unsafe-eval'"), 'creator keeps wasm-unsafe-eval');
+      assert.ok((csp.get('script-src') || []).includes('https://norulo.com'), 'creator allows Norulo SDK script');
+      assert.ok((csp.get('frame-src') || []).includes('https://*.norulo.com'), 'creator allows Norulo frame');
+      assert.ok((csp.get('connect-src') || []).includes('https://norulo.com'), 'creator allows Norulo connect');
+    } else {
+      assert.ok(!(csp.get('script-src') || []).includes("'wasm-unsafe-eval'"), 'play omits wasm-unsafe-eval');
+      assert.ok(!(res.headers.get('content-security-policy') || '').includes('norulo.com'), 'play omits norulo.com');
+    }
     assert.equal(res.headers.get('x-frame-options'), 'SAMEORIGIN', url);
     assert.equal(res.headers.get('x-content-type-options'), 'nosniff', url);
     assert.equal(res.headers.get('referrer-policy'), 'strict-origin-when-cross-origin', url);
@@ -101,7 +135,15 @@ test('web/public/_headers and Worker HTML responses set nosniff, Referrer-Policy
   const adminRes = await worker.fetch(new Request('https://admin.hearthcade.com/'), env, CTX);
   assert.equal(adminRes.status, 200);
   assert.equal(adminRes.headers.get('x-frame-options'), 'DENY');
-  assert.equal(adminRes.headers.get('content-security-policy'), "frame-ancestors 'none'");
+  const adminCsp = parseCsp(adminRes.headers.get('content-security-policy'));
+  assert.deepEqual(adminCsp.get('frame-ancestors'), ["'none'"]);
+  assert.deepEqual(adminCsp.get('default-src'), ["'self'"]);
+  assert.deepEqual(adminCsp.get('object-src'), ["'none'"]);
+  assert.deepEqual(adminCsp.get('base-uri'), ["'self'"]);
+  assert.deepEqual(adminCsp.get('form-action'), ["'self'"]);
+  assert.ok(!(adminCsp.get('script-src') || []).includes("'unsafe-inline'"), 'admin script-src omits unsafe-inline');
+  assert.ok(!(adminRes.headers.get('content-security-policy') || '').includes('norulo.com'), 'admin omits norulo.com');
+  assert.ok(!(adminRes.headers.get('content-security-policy') || '').includes('hearthcade.app'), 'admin omits wildcard game frames');
   assert.equal(adminRes.headers.get('referrer-policy'), 'no-referrer');
   assert.equal(adminRes.headers.get('x-content-type-options'), 'nosniff');
   assert.equal(adminRes.headers.get('strict-transport-security'), 'max-age=31536000; includeSubDomains');
@@ -240,4 +282,97 @@ test('Turnstile enforces siteverify on /api/auth/signup and /api/auth/login when
   assert.equal((await sbxCall('/api/auth/login', { email: 'sbx@studio.test', turnstile_token: 'ok_tok' }, 'fail')).status, 403);
   assert.equal((await sbxCall('/api/auth/signup', { email: 'sbx@studio.test', name: 'SbxUser', age_confirmed: true, turnstile_token: 'ok_tok' })).status, 200);
   assert.equal((await sbxCall('/api/auth/login', { email: 'sbx@studio.test', turnstile_token: 'ok_tok' })).status, 200);
+});
+
+test('hc-d3-turnstile-fail-open-and-hostname: rejects cross-host Turnstile replay (403) and fails closed in prod when secret is set without site key', async () => {
+  const DB = d1();
+  const fullEnv = mkEnv(DB, {
+    TURNSTILE_SITE_KEY: '0x4AAAAAA_sitekey',
+    TURNSTILE_SECRET_KEY: '0x4AAAAAA_secretkey',
+  });
+
+  const postPlay = (path, body, ip, targetEnv = fullEnv) =>
+    worker.fetch(new Request(`https://hearthcade.com${path}`, {
+      method: 'POST',
+      headers: { origin: 'https://hearthcade.com', 'content-type': 'application/json', 'cf-connecting-ip': ip },
+      body: JSON.stringify(body),
+    }), targetEnv, CTX);
+
+  let siteverifyPayload = { success: true, hostname: 'evil.example' };
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url) === 'https://challenges.cloudflare.com/turnstile/v0/siteverify') {
+      return Response.json(siteverifyPayload);
+    }
+    return new Response('unexpected', { status: 500 });
+  };
+  try {
+    // 1. Cross-host replay (hostname: 'evil.example') rejected 403 turnstile_failed on signup, login, and copyright notices
+    const evilSu = await postPlay('/api/auth/signup', { email: 'replay@studio.test', name: 'Replay', age_confirmed: true, turnstile_token: 'tok' }, '198.51.100.30');
+    assert.equal(evilSu.status, 403);
+    assert.equal((await evilSu.json()).code, 'turnstile_failed');
+
+    const evilLi = await postPlay('/api/auth/login', { email: 'replay@studio.test', turnstile_token: 'tok' }, '198.51.100.31');
+    assert.equal(evilLi.status, 403);
+    assert.equal((await evilLi.json()).code, 'turnstile_failed');
+
+    const evilDmca = await postPlay('/api/copyright/notices', {
+      name: 'Holder', email: 'holder@x.test', address: '1 Main', game_url: 'https://hearthcade.com/g/x',
+      work: 'My Game', reason: 'copy', good_faith: true, accurate: true, signature: 'Holder', turnstile_token: 'tok',
+    }, '198.51.100.32');
+    assert.equal(evilDmca.status, 403);
+    assert.equal((await evilDmca.json()).code, 'turnstile_failed');
+    assert.equal(fullEnv._sent.length, 0, 'cross-host replay must send zero emails');
+
+    // 2. Matching hostname ('hearthcade.com') passes
+    siteverifyPayload = { success: true, hostname: 'hearthcade.com' };
+    const goodSu = await postPlay('/api/auth/signup', { email: 'okhost@studio.test', name: 'OkHost', age_confirmed: true, turnstile_token: 'tok' }, '198.51.100.33');
+    assert.equal(goodSu.status, 200);
+
+    // 3. Matching split site hostname ('creator.hearthcade.com') passes when request targets creator origin
+    siteverifyPayload = { success: true, hostname: 'creator.hearthcade.com' };
+    const goodCreator = await worker.fetch(new Request('https://creator.hearthcade.com/api/auth/login', {
+      method: 'POST',
+      headers: { origin: 'https://creator.hearthcade.com', 'content-type': 'application/json', 'cf-connecting-ip': '198.51.100.34' },
+      body: JSON.stringify({ email: 'okhost@studio.test', turnstile_token: 'tok' }),
+    }), fullEnv, CTX);
+    assert.equal(goodCreator.status, 200);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // 4. Prod fail-closed (503 turnstile_misconfigured) when TURNSTILE_SECRET_KEY is set WITHOUT TURNSTILE_SITE_KEY
+  const secretOnlyEnv = mkEnv(DB, { TURNSTILE_SECRET_KEY: '0x4AAAAAA_secretkey' });
+  for (const stage of [undefined, 'production']) {
+    if (stage === undefined) delete globalThis.__HC_STAGE__;
+    else globalThis.__HC_STAGE__ = stage;
+    const suMisconf = await postPlay('/api/auth/signup', { email: 'misconf@studio.test', name: 'Misconf', age_confirmed: true }, '198.51.100.40', secretOnlyEnv);
+    assert.equal(suMisconf.status, 503, `prod requireSiteKey without site key must fail closed 503 on signup (stage=${stage}, got ${suMisconf.status})`);
+    assert.equal((await suMisconf.json()).code, 'turnstile_misconfigured');
+    const liMisconf = await postPlay('/api/auth/login', { email: 'misconf@studio.test' }, '198.51.100.41', secretOnlyEnv);
+    assert.equal(liMisconf.status, 503, `prod requireSiteKey without site key must fail closed 503 on login (stage=${stage}, got ${liMisconf.status})`);
+    assert.equal((await liMisconf.json()).code, 'turnstile_misconfigured');
+  }
+  assert.equal(secretOnlyEnv._sent.length, 0);
+
+  // 5. Sandbox preserves requireSiteKey bypass when only TURNSTILE_SECRET_KEY is set (so DMCA fault probes don't break browser auth)
+  globalThis.__HC_STAGE__ = 'sandbox';
+  const sbxSecretOnly = mkEnv(DB, {
+    PUBLIC_ORIGIN: 'https://sandbox.hearthcade.com',
+    CREATOR_ORIGIN: 'https://creator-sandbox.hearthcade.com',
+    ADMIN_ORIGIN: 'https://admin-sandbox.hearthcade.com',
+    SANDBOX_CONTROL_TOKEN: 'sbx-ctrl-token-0123456789abcdef',
+    TURNSTILE_SECRET_KEY: '1x0000000000000000000000000000000AA',
+  });
+  const sbxAuth = await worker.fetch(new Request('https://sandbox.hearthcade.com/api/auth/login', {
+    method: 'POST',
+    headers: {
+      origin: 'https://sandbox.hearthcade.com',
+      'content-type': 'application/json',
+      'cf-connecting-ip': '198.51.100.42',
+      'x-sandbox-control-token': sbxSecretOnly.SANDBOX_CONTROL_TOKEN,
+    },
+    body: JSON.stringify({ email: 'sbxprobe@studio.test' }),
+  }), sbxSecretOnly, CTX);
+  assert.equal(sbxAuth.status, 200);
 });

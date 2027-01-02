@@ -361,6 +361,107 @@ test('HOST-1: checkProject preserves valid external origins, rejects private/pla
   }
 });
 
+test('hc-d5-game-csp-missing-script-default-src: gameCsp emits full script/default/object/img/media directives, normalizes PLATFORM, and isolates network.connect', async () => {
+  const GW = await import('../src/runtime/game-worker.js');
+  const { playKey } = await load('src/deploy.ts');
+  const parseCsp = (hdr) => {
+    const out = new Map();
+    for (const part of String(hdr || '').split(';')) {
+      const tokens = part.trim().split(/\s+/).filter(Boolean);
+      if (tokens.length) out.set(tokens[0].toLowerCase(), tokens.slice(1));
+    }
+    return out;
+  };
+  const DB = d1(), env = mkEnv(DB);
+  const pk = await playKey(env, 'p1', 'live');
+  const tok = await GW.signPlayToken({ g: 'p1', e: 'live', u: 'u1', s: 's1', k: 'player', x: Math.floor(Date.now() / 1000) + 600 }, pk);
+  const mkFiles = () => ({
+    async get(k) {
+      if (!k.endsWith('index.html')) return null;
+      return { size: 40, httpEtag: '"1"', httpMetadata: { contentType: 'text/html' }, text: async () => '<!doctype html><body>ok</body>', body: '<!doctype html><body>ok</body>' };
+    },
+  });
+
+  // 1. Empty httpsDeclared + PLATFORM with trailing path/slash -> normalized origin, img-src/media-src still emitted, object-src 'none', 'wasm-unsafe-eval'
+  const emptyRes = await GW.default.fetch(
+    new Request(`https://g1.play.hearthcade.test/~t/${tok}/`),
+    {
+      PREFIX: 'v/p1/1/',
+      PLATFORM: 'https://hearthcade.test/sub/path/?q=1',
+      GAME_ID: 'p1', SLUG: 'g1', TITLE: 'G1', VERSION: '1', ENV: 'live',
+      MANIFEST: '{}',
+      PLAY_KEY: pk,
+      STORE_KEY: 's'.repeat(64),
+      FILES: mkFiles(),
+    },
+    CTX,
+  );
+  assert.equal(emptyRes.status, 200);
+  const emptyCsp = parseCsp(emptyRes.headers.get('content-security-policy'));
+  for (const dir of ['default-src', 'script-src', 'worker-src', 'style-src', 'font-src', 'img-src', 'media-src', 'connect-src', 'frame-src', 'object-src', 'base-uri', 'frame-ancestors', 'form-action']) {
+    assert.ok(emptyCsp.has(dir), `gameCsp must always emit ${dir}`);
+  }
+  assert.deepEqual(emptyCsp.get('object-src'), ["'none'"]);
+  assert.deepEqual(emptyCsp.get('base-uri'), ["'self'"]);
+  assert.deepEqual(emptyCsp.get('form-action'), ["'self'"]);
+  assert.deepEqual(emptyCsp.get('frame-src'), ["'self'", 'blob:', 'data:']);
+  for (const dir of ['default-src', 'script-src', 'worker-src', 'style-src', 'font-src', 'img-src', 'media-src', 'connect-src']) {
+    const vals = emptyCsp.get(dir);
+    assert.ok(vals.includes("'self'") && vals.includes('https://hearthcade.test'), `${dir} uses normalized PLATFORM origin: ${vals.join(' ')}`);
+    assert.ok(!vals.some((v) => v.includes('/sub/path')), `${dir} must not include unnormalized PLATFORM path`);
+  }
+  assert.ok(emptyCsp.get('connect-src').includes('wss://hearthcade.test'));
+  assert.ok(emptyCsp.get('script-src').includes("'wasm-unsafe-eval'"));
+  assert.ok(emptyCsp.get('script-src').includes("'unsafe-inline'") && emptyCsp.get('script-src').includes("'unsafe-eval'"));
+  assert.ok(!emptyCsp.get('script-src').includes('https:') && !emptyCsp.get('script-src').includes('*'));
+  assert.ok(!emptyCsp.get('default-src').includes('https:') && !emptyCsp.get('default-src').includes('*'));
+
+  // 2. Non-script network.connect entries appear ONLY in connect-src/img-src/media-src, NEVER in script-src/worker-src/default-src/frame-src
+  const extRes = await GW.default.fetch(
+    new Request(`https://g1.play.hearthcade.test/~t/${tok}/`),
+    {
+      PREFIX: 'v/p1/1/',
+      PLATFORM: 'https://hearthcade.test',
+      GAME_ID: 'p1', SLUG: 'g1', TITLE: 'G1', VERSION: '1', ENV: 'live',
+      MANIFEST: JSON.stringify({ network: { connect: ['https://cdn.example.com', 'wss://rt.example.com'] } }),
+      PLAY_KEY: pk,
+      STORE_KEY: 's'.repeat(64),
+      FILES: mkFiles(),
+    },
+    CTX,
+  );
+  assert.equal(extRes.status, 200);
+  const extCsp = parseCsp(extRes.headers.get('content-security-policy'));
+  assert.ok(extCsp.get('connect-src').includes('https://cdn.example.com'));
+  assert.ok(extCsp.get('connect-src').includes('wss://rt.example.com'));
+  assert.ok(extCsp.get('img-src').includes('https://cdn.example.com'));
+  assert.ok(extCsp.get('media-src').includes('https://cdn.example.com'));
+  for (const dir of ['default-src', 'script-src', 'worker-src', 'style-src', 'font-src', 'frame-src']) {
+    const vals = extCsp.get(dir);
+    assert.ok(!vals.includes('https://cdn.example.com'), `${dir} must NOT allow network.connect origin`);
+    assert.ok(!vals.includes('wss://rt.example.com'), `${dir} must NOT allow wss network.connect origin`);
+  }
+
+  // 3. Unset/invalid PLATFORM falls back cleanly without malformed tokens
+  const noPlatRes = await GW.default.fetch(
+    new Request(`https://g1.play.hearthcade.test/~t/${tok}/`),
+    {
+      PREFIX: 'v/p1/1/',
+      PLATFORM: 'not-a-valid-url',
+      GAME_ID: 'p1', SLUG: 'g1', TITLE: 'G1', VERSION: '1', ENV: 'live',
+      MANIFEST: '{}',
+      PLAY_KEY: pk,
+      STORE_KEY: 's'.repeat(64),
+      FILES: mkFiles(),
+    },
+    CTX,
+  );
+  assert.equal(noPlatRes.status, 200);
+  const noPlatCsp = parseCsp(noPlatRes.headers.get('content-security-policy'));
+  assert.ok(!noPlatCsp.get('script-src').includes('not-a-valid-url'));
+  assert.ok(noPlatCsp.get('script-src').includes("'self'"));
+});
+
 // ============================================================================
 // 5. MOD-2: 5 reports do NOT auto-trigger risk; dismiss/unhide revokes signal
 // ============================================================================

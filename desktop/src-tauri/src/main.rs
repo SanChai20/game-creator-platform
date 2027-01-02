@@ -32,6 +32,12 @@ fn stays_inside(url: &Url) -> bool {
     under("hearthcade.com") || under("hearthcade.app") || under("stripe.com") || under("stripe.network")
 }
 
+/// Only allow http/https URLs with a non-empty host to be forwarded to the OS URL opener.
+fn is_safe_external_url(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && url.host_str().map(|h| !h.is_empty()).unwrap_or(false)
+}
+
 /// What the page can see of the shell. The web feature-detects `window.hearthcadeShell` and works without it.
 fn shell_script() -> String {
     let os = if cfg!(target_os = "windows") { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" };
@@ -103,12 +109,16 @@ fn main() {
                     if stays_inside(url) {
                         return true;
                     }
-                    let _ = nav.opener().open_url(url.as_str(), None::<&str>);
+                    if is_safe_external_url(url) {
+                        let _ = nav.opener().open_url(url.as_str(), None::<&str>);
+                    }
                     false
                 })
                 // links that open a new tab (target=_blank, window.open) go to the player's browser
                 .on_new_window(move |url, _features| {
-                    let _ = popup.opener().open_url(url.as_str(), None::<&str>);
+                    if is_safe_external_url(&url) {
+                        let _ = popup.opener().open_url(url.as_str(), None::<&str>);
+                    }
                     tauri::webview::NewWindowResponse::Deny
                 })
                 .build()?;
@@ -127,4 +137,75 @@ fn main() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allows_http_and_https_with_host() {
+        for raw in [
+            "http://example.com",
+            "http://example.com:8080/path?q=1",
+            "https://hearthcade.com/games/123",
+            "https://store.steampowered.com/app/1",
+            "HTTP://EXAMPLE.ORG/upper",
+            "HTTPS://127.0.0.1:8787/",
+        ] {
+            let url = Url::parse(raw).expect("valid http/https url");
+            assert!(is_safe_external_url(&url), "expected safe external url: {raw}");
+        }
+    }
+
+    #[test]
+    fn rejects_unsafe_and_non_external_schemes() {
+        for raw in [
+            "file:///C:/Windows/System32/calc.exe",
+            "file://attacker-server/share/payload.exe",
+            "smb://attacker-server/share/payload.exe",
+            "ms-msdt:/id PCWDiagnostic /skip force",
+            "search-ms:displayname=Downloads&crumb=location:%5C%5Cattacker%5Cshare",
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "blob:https://hearthcade.com/550e8400-e29b-41d4-a716-446655440000",
+            "about:blank",
+            "tauri://localhost/index.html",
+            "mailto:user@example.com",
+        ] {
+            let url = Url::parse(raw).expect("valid url syntax");
+            assert!(!is_safe_external_url(&url), "expected rejected external url: {raw}");
+        }
+    }
+
+    #[test]
+    fn rejects_empty_host_urls() {
+        // Special schemes http/https reject empty hosts at parse time in WHATWG URL.
+        for raw in ["http://", "https://", "http://:80/", "https://:443/path", "http:", "https:"] {
+            assert!(Url::parse(raw).is_err(), "expected empty-host http/https parse error: {raw}");
+        }
+        // Non-special / file schemes can parse with empty (`Some("")`) or missing (`None`) host; all must be rejected.
+        for raw in ["custom:///path", "custom://", "file:///etc/passwd", "ssh://", "mailto:user@example.com"] {
+            let url = Url::parse(raw).expect("valid non-http url");
+            assert!(
+                url.host_str().map(|h| h.is_empty()).unwrap_or(true),
+                "expected empty or missing host for {raw}"
+            );
+            assert!(!is_safe_external_url(&url), "expected rejected empty-host url: {raw}");
+        }
+    }
+
+    #[test]
+    fn stays_inside_matches_platform_and_checkout_only() {
+        assert!(stays_inside(&Url::parse("https://hearthcade.com/").unwrap()));
+        assert!(stays_inside(&Url::parse("https://creator.hearthcade.com/").unwrap()));
+        assert!(stays_inside(&Url::parse("https://game.hearthcade.app/").unwrap()));
+        assert!(stays_inside(&Url::parse("https://checkout.stripe.com/pay").unwrap()));
+        assert!(stays_inside(&Url::parse("about:blank").unwrap()));
+        assert!(stays_inside(&Url::parse("tauri://localhost").unwrap()));
+        assert!(!stays_inside(&Url::parse("https://evil.example/").unwrap()));
+        assert!(!stays_inside(&Url::parse("http://hearthcade.com/").unwrap()));
+        assert!(!stays_inside(&Url::parse("file:///etc/passwd").unwrap()));
+        assert!(!stays_inside(&Url::parse("ms-msdt:/id").unwrap()));
+    }
 }

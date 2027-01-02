@@ -119,11 +119,27 @@ test('admin.hearthcade.com middleware clones immutable asset/redirect responses 
     OAUTH_KV: { get: async () => null, put: async () => {}, delete: async () => {}, list: async () => ({ keys: [], list_complete: true }) },
   };
 
+  const parseCsp = (hdr) => {
+    const out = new Map();
+    for (const part of String(hdr || '').split(';')) {
+      const tokens = part.trim().split(/\s+/).filter(Boolean);
+      if (tokens.length) out.set(tokens[0].toLowerCase(), tokens.slice(1));
+    }
+    return out;
+  };
   for (const path of ['/sw.js', '/cli/github-action.yml', '/signup']) {
     const res = await worker.fetch(new Request(`https://admin.hearthcade.com${path}`), env, CTX);
     assert.ok(res.status === 200 || res.status === 302, `${path} returned ${res.status}`);
     assert.equal(res.headers.get('x-frame-options'), 'DENY', `${path} x-frame-options`);
-    assert.equal(res.headers.get('content-security-policy'), "frame-ancestors 'none'", `${path} csp`);
+    const cspHdr = res.headers.get('content-security-policy') || '';
+    const csp = parseCsp(cspHdr);
+    assert.deepEqual(csp.get('frame-ancestors'), ["'none'"], `${path} csp frame-ancestors`);
+    assert.deepEqual(csp.get('default-src'), ["'self'"], `${path} csp default-src`);
+    assert.deepEqual(csp.get('object-src'), ["'none'"], `${path} csp object-src`);
+    assert.deepEqual(csp.get('base-uri'), ["'self'"], `${path} csp base-uri`);
+    assert.deepEqual(csp.get('form-action'), ["'self'"], `${path} csp form-action`);
+    assert.ok(!(csp.get('script-src') || []).includes("'unsafe-inline'"), `${path} csp omits unsafe-inline`);
+    assert.ok(!cspHdr.includes('norulo.com'), `${path} csp omits norulo.com`);
     assert.equal(res.headers.get('x-robots-tag'), 'noindex, nofollow', `${path} x-robots-tag`);
     assert.equal(res.headers.get('cache-control'), 'no-store', `${path} cache-control`);
     assert.equal(res.headers.get('strict-transport-security'), 'max-age=31536000; includeSubDomains', `${path} hsts`);

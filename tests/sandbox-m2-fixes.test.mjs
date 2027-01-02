@@ -25,7 +25,8 @@ const { sha256 } = await import('../src/util.ts');
 const { activeLoginId, loginIdOf, userFromRequest } = await import('../src/auth.ts');
 const { SocialHub } = await import('../src/social.ts');
 const { PROFILE_TEXT, textLength, validDisplayName } = await import('../src/public-text.js');
-const { handle: handleGame, signPlayToken } = await import('../src/runtime/game-worker.js');
+const { playKey } = await import('../src/deploy.ts');
+const { handle: handleGame, matchKey, signPlayToken } = await import('../src/runtime/game-worker.js');
 
 const SBX_CONTROL_TOKEN = 'sbx-m2-ctrl-token-0123456789abcdef';
 const SBX_PAYTEST_KEY = 'sbx-m2-paytest-key-0123456789abcdef';
@@ -114,21 +115,33 @@ function makeSandboxEnv(over = {}) {
   };
 }
 
-// ---- A-01: enforceSandboxEntryGate allows play credentials and iframe plugin-ui, blocks bare anonymous game/plugin-ui ----
-test('A-01: enforceSandboxEntryGate allows game play credentials & plugin-ui iframe, blocks bare anonymous requests', async () => {
+// ---- A-01 / hc-d1-sandbox-game-host-gate-bypass: enforceSandboxEntryGate verifies HMAC play tokens & match tickets ----
+test('A-01: enforceSandboxEntryGate requires cryptographic play credentials/tickets & plugin-ui iframe, blocks forged/anonymous game/health/API requests', async () => {
   globalThis.__HC_STAGE__ = 'sandbox';
   const env = makeSandboxEnv();
-  const tok = 'play_tok_0123456789abcdef';
+  const pk = await playKey(env, 'abc123', 'live');
+  const mk = await matchKey(pk);
+  const nowS = Math.floor(Date.now() / 1000);
+  const validTok = await signPlayToken({ g: 'abc123', e: 'live', u: 'u_p1', n: 'Player1', k: 'player', s: 's_a01', x: nowS + 600 }, pk);
+  const staleExpiredTok = await signPlayToken({ g: 'abc123', e: 'live', u: 'u_p1', n: 'Player1', k: 'player', s: 's_old', x: nowS - 100_000 }, pk);
+  const wrongGameTok = await signPlayToken({ g: 'other1', e: 'live', u: 'u_p1', n: 'Player1', k: 'player', s: 's_wg', x: nowS + 600 }, await playKey(env, 'other1', 'live'));
+  const wrongEnvTok = await signPlayToken({ g: 'abc123', e: 'preview', u: 'u_p1', n: 'Player1', k: 'player', s: 's_we', x: nowS + 600 }, await playKey(env, 'abc123', 'preview'));
+  const wrongKeyTok = await signPlayToken({ g: 'abc123', e: 'live', u: 'u_p1', n: 'Player1', k: 'player', s: 's_wk', x: nowS + 600 }, 'wrong-key'.repeat(8));
+  const validTicket = await signPlayToken(
+    { typ: 'match', g: 'abc123', e: 'live', m: 'aaaaaaaaaaaaaaaa', u: 'u_p1', r: [{ id: 'u_p1', name: 'P1' }], seed: 1, q: 'default', o: {}, min: 1, s: 's_m1', k: 'player', x: nowS + 300 },
+    mk,
+  );
+  const forgedTok = 'play_tok_0123456789abcdef';
 
-  // Allowed *--sandbox.hearthcade.app play credentials
+  // Allowed *--sandbox.hearthcade.app cryptographically signed play credentials & match tickets
   for (const [label, req] of [
-    ['?gcp_t= query', new Request(`https://gcp-abc123-live--sandbox.hearthcade.app/?gcp_t=${tok}`)],
-    ['/~t/<token>/ path', new Request(`https://gcp-abc123-live--sandbox.hearthcade.app/~t/${tok}/index.html`)],
-    ['__Host-gcp_t cookie', new Request('https://gcp-abc123-live--sandbox.hearthcade.app/index.html', { headers: { cookie: `__Host-gcp_t=${tok}` } })],
-    ['x-gcp-token header', new Request('https://gcp-abc123-live--sandbox.hearthcade.app/api/ping', { headers: { 'x-gcp-token': tok } })],
-    ['/__gcp/health', new Request('https://gcp-abc123-live--sandbox.hearthcade.app/__gcp/health')],
-    ['/__gcp/match/health', new Request('https://gcp-abc123-live--sandbox.hearthcade.app/__gcp/match/health')],
-    ['/__gcp/match?t=', new Request(`https://gcp-abc123-live--sandbox.hearthcade.app/__gcp/match?t=${tok}`)],
+    ['?gcp_t= valid query', new Request(`https://gcp-abc123-live--sandbox.hearthcade.app/?gcp_t=${encodeURIComponent(validTok)}`)],
+    ['/~t/<token>/ valid path', new Request(`https://gcp-abc123-live--sandbox.hearthcade.app/~t/${validTok}/index.html`)],
+    ['__Host-gcp_t valid cookie', new Request('https://gcp-abc123-live--sandbox.hearthcade.app/index.html', { headers: { cookie: `__Host-gcp_t=${validTok}` } })],
+    ['x-gcp-token valid header', new Request('https://gcp-abc123-live--sandbox.hearthcade.app/api/ping', { headers: { 'x-gcp-token': validTok } })],
+    ['/__gcp/health with valid token', new Request('https://gcp-abc123-live--sandbox.hearthcade.app/__gcp/health', { headers: { 'x-gcp-token': validTok } })],
+    ['/__gcp/match/health with valid cookie', new Request('https://gcp-abc123-live--sandbox.hearthcade.app/__gcp/match/health', { headers: { cookie: `__Host-gcp_t=${validTok}` } })],
+    ['/__gcp/match?t= valid ticket', new Request(`https://gcp-abc123-live--sandbox.hearthcade.app/__gcp/match?t=${encodeURIComponent(validTicket)}`)],
   ]) {
     assert.equal(await enforceSandboxEntryGate(req, env), null, `${label} must pass entry gate`);
   }
@@ -147,11 +160,25 @@ test('A-01: enforceSandboxEntryGate allows game play credentials & plugin-ui ifr
   assert.equal(puiRes.status, 200);
   assert.equal(puiRes.headers.get('x-robots-tag'), 'noindex, nofollow');
 
-  // Blocked bare anonymous GET / on *--sandbox.hearthcade.app -> 403 sandbox_admin_only
+  // Blocked unsigned, forged, wrong-game/env/key, expired, and anonymous requests -> 403 sandbox_admin_only
   for (const badReq of [
     new Request('https://gcp-abc123-live--sandbox.hearthcade.app/'),
     new Request('https://gcp-abc123-live--sandbox.hearthcade.app/~t/short/'),
     new Request('https://gcp-abc123-live--sandbox.hearthcade.app/?gcp_t='),
+    new Request(`https://gcp-abc123-live--sandbox.hearthcade.app/?gcp_t=${forgedTok}`),
+    new Request(`https://gcp-abc123-live--sandbox.hearthcade.app/~t/${forgedTok}/index.html`),
+    new Request('https://gcp-abc123-live--sandbox.hearthcade.app/index.html', { headers: { cookie: `__Host-gcp_t=${forgedTok}` } }),
+    new Request('https://gcp-abc123-live--sandbox.hearthcade.app/api/ping', { headers: { 'x-gcp-token': forgedTok } }),
+    new Request(`https://gcp-abc123-live--sandbox.hearthcade.app/__gcp/match?t=${forgedTok}`),
+    new Request(`https://gcp-abc123-live--sandbox.hearthcade.app/__gcp/match?t=${encodeURIComponent(validTok)}`),
+    new Request(`https://gcp-abc123-live--sandbox.hearthcade.app/?gcp_t=${encodeURIComponent(validTicket)}`),
+    new Request(`https://gcp-abc123-live--sandbox.hearthcade.app/?gcp_t=${encodeURIComponent(staleExpiredTok)}`),
+    new Request(`https://gcp-abc123-live--sandbox.hearthcade.app/?gcp_t=${encodeURIComponent(wrongGameTok)}`),
+    new Request(`https://gcp-abc123-live--sandbox.hearthcade.app/?gcp_t=${encodeURIComponent(wrongEnvTok)}`),
+    new Request(`https://gcp-abc123-live--sandbox.hearthcade.app/?gcp_t=${encodeURIComponent(wrongKeyTok)}`),
+    new Request('https://gcp-abc123-live--sandbox.hearthcade.app/__gcp/health'),
+    new Request('https://gcp-abc123-live--sandbox.hearthcade.app/__gcp/match/health'),
+    new Request('https://gcp-abc123-live--sandbox.hearthcade.app/api/ping'),
     // Direct non-iframe GET /plugin-ui/frame -> 403
     new Request('https://plugin-ui--sandbox.hearthcade.app/plugin-ui/frame'),
     new Request('https://plugin-ui--sandbox.hearthcade.app/plugin-ui/frame', { headers: { 'sec-fetch-dest': 'document' } }),

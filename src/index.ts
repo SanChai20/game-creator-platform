@@ -62,7 +62,7 @@ import { push } from './routes/push';
 import { collab } from './routes/collab';
 import { download, upload } from './routes/upload';
 import { getSettings, applyCommissionChange } from './settings';
-import { dayOf, esc, now, parseJson } from './util';
+import { dayOf, esc, now, parseJson, readCapped, token } from './util';
 import { GUIDES, SANDBOX_ROBOTS_TXT, adminRobotsTxt, bundlePage, categoryPage, collectionPage, creatorHomePage, creatorPage, creatorRobotsTxt, gamePage, guidePage, homePage, injectMeta, isNoindexPath, isPrivatePath, jamPage, llmsTxt, parseSiteVerification, robotsTxt, siteJsonLd, skillPage, staticPage, type PageMeta, type SitemapEntry } from './seo';
 import { assistantApi } from './assistant';
 import { supportApi } from './support';
@@ -150,6 +150,55 @@ app.onError((e, c) => {
   return c.json({ error: 'Something went wrong on our side.', code: 'internal', key: 'platform.internal', params: {} }, 500);
 });
 
+const MAX_GAME_OUTBOUND_BODY_BYTES = 4 * 1024 * 1024;
+
+function platformCsp(opts: {
+  site: Site;
+  env?: Partial<Pick<Env, 'GAME_HOST'>>;
+  https?: boolean;
+  nonce?: string;
+  omitFormAction?: boolean;
+  wasmUnsafeEval?: boolean;
+}): string {
+  const { site, env, https = false, nonce = '', omitFormAction = false, wasmUnsafeEval = false } = opts;
+  const rawGameHost = String(env?.GAME_HOST || 'hearthcade.app').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '') || 'hearthcade.app';
+  const gameHostNoPort = rawGameHost.replace(/:\d+$/, '');
+  const wsScheme = https ? 'wss:' : 'wss: ws:';
+  const devHttp = https ? '' : ` http://*.${gameHostNoPort}:* http://localhost:* http://127.0.0.1:*`;
+  const gameFrameSrc = `https://*.${rawGameHost}${devHttp}`;
+  const isCreator = site === 'creator';
+  const isAdmin = site === 'admin';
+  const norulo = isCreator ? ' https://norulo.com https://*.norulo.com' : '';
+  const scriptSrc = [
+    "'self'",
+    'https://challenges.cloudflare.com',
+    ...(nonce ? [`'nonce-${nonce}'`] : []),
+    ...(isCreator || wasmUnsafeEval ? ["'wasm-unsafe-eval'"] : []),
+    ...(isCreator ? ['https://norulo.com', 'https://*.norulo.com'] : []),
+  ].join(' ');
+  const connectSrc = isAdmin
+    ? `'self' ${wsScheme} https://challenges.cloudflare.com${https ? '' : ' http://localhost:* http://127.0.0.1:*'}`
+    : `'self' ${wsScheme} https://challenges.cloudflare.com${norulo}${devHttp}`;
+  const frameSrc = isAdmin
+    ? 'https://challenges.cloudflare.com'
+    : `'self' https://challenges.cloudflare.com ${gameFrameSrc}${norulo}`;
+  return [
+    "default-src 'self'",
+    `script-src ${scriptSrc}`,
+    "worker-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' blob: data: https:",
+    "media-src 'self' blob: data: https:",
+    "font-src 'self' data:",
+    `connect-src ${connectSrc}`,
+    `frame-src ${frameSrc}`,
+    "object-src 'none'",
+    "base-uri 'self'",
+    ...(omitFormAction ? [] : ["form-action 'self'"]),
+    `frame-ancestors ${isAdmin ? "'none'" : "'self'"}`,
+  ].join('; ');
+}
+
 app.use('*', async (c, next) => {
   const url = new URL(c.req.url);
   const sites = resolveSiteOrigins(c.env, url);
@@ -163,7 +212,15 @@ app.use('*', async (c, next) => {
   if (site === 'admin' && c.res.status !== 101) {
     const setAdminHeaders = (h: Headers) => {
       h.set('x-frame-options', 'DENY');
-      h.set('content-security-policy', "frame-ancestors 'none'");
+      const existingCsp = h.get('content-security-policy') || '';
+      if (!existingCsp.includes("'nonce-") || !existingCsp.includes("frame-ancestors 'none'")) {
+        h.set('content-security-policy', platformCsp({
+          site: 'admin',
+          env: c.env,
+          https: url.protocol === 'https:',
+          wasmUnsafeEval: url.pathname.startsWith('/assets/'),
+        }));
+      }
       h.set('x-content-type-options', 'nosniff');
       h.set('referrer-policy', 'no-referrer');
       h.set('x-robots-tag', 'noindex, nofollow');
@@ -390,8 +447,8 @@ const themeJs = () => {
   const ck = themeCookieName();
   return `try{var ls=localStorage.getItem('gcp.theme'),ms=document.cookie.match(/(?:^|;\\s*)${ck}=(day|night)(?:;|$)/g),c=ms&&ms.length?ms[ms.length-1].match(/=(day|night)/):null,t=ls==='day'||ls==='night'?ls:c?c[1]:null;document.documentElement.dataset.theme=t==='day'||t==='night'?t:matchMedia('(prefers-color-scheme: dark)').matches?'night':'day'}catch(e){document.documentElement.dataset.theme='day'}`;
 };
-function page(title: string, body: string, lang: Lang = 'en'): string {
-  return `<!doctype html><html lang="${langTag(lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)}</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><script>${themeJs()}</script>
+function page(title: string, body: string, lang: Lang = 'en', nonce = ''): string {
+  return `<!doctype html><html lang="${langTag(lang)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(title)}</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"><script${nonce ? ` nonce="${esc(nonce)}"` : ''}>${themeJs()}</script>
 <style>${TOKENS_CSS}${PAGE_CSS}</style></head><body><main>${body}</main></body></html>`;
 }
 
@@ -466,7 +523,7 @@ const consentThemeJs = () => {
 })();`;
 };
 
-function consentPage(brand: string, site: Site, d: ConsentDescription, handle: string, user: User, days: number, lang: Lang, projects: SelectableProject[]): string {
+function consentPage(brand: string, site: Site, d: ConsentDescription, handle: string, user: User, days: number, lang: Lang, projects: SelectableProject[], nonce = ''): string {
   const T = TEXT[lang], app = esc(d.clientName);
   const who = d.clientDomain ? T.publishedBy(esc(d.clientDomain)) : T.unverified;
   const countTpl = esc(T.scopeSelectedCount(0).replace('0', '{n}'));
@@ -507,7 +564,7 @@ ${d.redirectIsLoopback ? `<div class="warn"><strong>${T.loopback[0]}</strong> ${
 <form method="post" id="consent-form"><input type="hidden" name="handle" value="${esc(handle)}">
 ${scopeSection}
 <div class="row"><button name="decision" value="deny">${T.deny}</button><button class="go" id="btn-allow" name="decision" value="approve">${T.allow}</button></div></form>
-<small class="consent-foot">${T.expires(days)}</small><script>${consentThemeJs()}${CONSENT_SCOPE_JS}</script>`, lang);
+<small class="consent-foot">${T.expires(days)}</small><script${nonce ? ` nonce="${esc(nonce)}"` : ''}>${consentThemeJs()}${CONSENT_SCOPE_JS}</script>`, lang, nonce);
 }
 
 const SEND_CONFIRM_TEXT: Record<Lang, { prompt: (e: string) => string; sendBtn: string; resendBtn: string; badCode: string }> = {
@@ -551,6 +608,16 @@ const SEND_CONFIRM_TEXT: Record<Lang, { prompt: (e: string) => string; sendBtn: 
 
 app.all('/authorize', async (c) => {
   const env = c.env, req = c.req.raw, oauth = env.OAUTH_PROVIDER, s = await getSettings(env), lang = pageLang(req), T = TEXT[lang], CT = SEND_CONFIRM_TEXT[lang];
+  const nonce = token(16);
+  const authCsp = platformCsp({
+    site: c.get('site'),
+    env,
+    https: new URL(req.url).protocol === 'https:',
+    nonce,
+    omitFormAction: true,
+  });
+  const authHtml = (title: string, body: string, status = 200) =>
+    c.html(page(title, body, lang, nonce), status as any, { 'content-security-policy': authCsp });
   try {
     const user = await userFromRequest(env, req);
     // Approving an agent gives it the whole account, so the sign-in proves it is the owner first, as for any sensitive
@@ -566,25 +633,25 @@ app.all('/authorize', async (c) => {
       && (await (await import('./sandbox/access')).isSandboxAccessSso(env, req, user, c.get('site'))));
     const mfaRow = !sbxSso && byFactor && loginId ? await env.DB.prepare('SELECT mfa_at FROM sessions WHERE id = ?').bind(loginId).first<{ mfa_at: number | null }>() : null;
     const confirmed = !user ? false : sbxSso ? true : byFactor ? !!mfaRow?.mfa_at && mfaRow.mfa_at + CONFIRM_WINDOW_MS > now() : (await confirmedUntil(env, loginId)) > 0;
-    const askFactor = (back: string, bad: boolean) => c.html(page(T.confirmTitle, `<h1>${T.confirmTitle}</h1>${bad ? `<p class="err">${T.factorBad}</p>` : ''}<p>${T.factorBody}</p>
+    const askFactor = (back: string, bad: boolean) => authHtml(T.confirmTitle, `<h1>${T.confirmTitle}</h1>${bad ? `<p class="err">${T.factorBad}</p>` : ''}<p>${T.factorBody}</p>
 ${user!.totp_enabled_at ? `<form method="post"><input type="hidden" name="decision" value="totp"><input type="hidden" name="back" value="${esc(back)}">
 <label>${T.factorCode} <input name="code" autocomplete="one-time-code" maxlength="20" required autofocus></label>
 <div class="row"><button class="go">${T.confirmGo}</button></div></form>` : ''}
 ${hasPasskey ? `<div class="row"><button type="button" id="pk-go"${user!.totp_enabled_at ? '' : ' class="go"'}>${T.factorPasskey}</button></div><p class="err" id="pk-err" hidden>${T.factorNoPasskey}</p>
-<script>${CONSENT_PASSKEY_JS(back)}</script>` : ''}`, lang), bad ? 401 : 200);
+<script nonce="${esc(nonce)}">${CONSENT_PASSKEY_JS(back)}</script>` : ''}`, bad ? 401 : 200);
     const showSendConfirm = (back: string, errMsg = '', status = 200) => {
       if (byFactor) return askFactor(back, !!errMsg);
-      return c.html(page(T.confirmTitle, `<h1>${T.confirmTitle}</h1>${errMsg ? `<p class="err">${errMsg}</p>` : ''}<p>${CT.prompt(esc(user!.email))}</p>
+      return authHtml(T.confirmTitle, `<h1>${T.confirmTitle}</h1>${errMsg ? `<p class="err">${errMsg}</p>` : ''}<p>${CT.prompt(esc(user!.email))}</p>
 <form method="post"><input type="hidden" name="decision" value="send_confirm"><input type="hidden" name="back" value="${esc(back)}">
-<div class="row"><button class="go">${CT.sendBtn}</button></div></form><p class="consent-foot">${T.setupTip('/account#acct-security')}</p>`, lang), status as any);
+<div class="row"><button class="go">${CT.sendBtn}</button></div></form><p class="consent-foot">${T.setupTip('/account#acct-security')}</p>`, status);
     };
-    const showCodeForm = (back: string, challenge: string, bad: boolean) => c.html(page(T.confirmTitle, `<h1>${T.confirmTitle}</h1>${bad ? `<p class="err">${CT.badCode}</p>` : ''}<p>${T.confirmBody(esc(user!.email))}</p>
+    const showCodeForm = (back: string, challenge: string, bad: boolean) => authHtml(T.confirmTitle, `<h1>${T.confirmTitle}</h1>${bad ? `<p class="err">${CT.badCode}</p>` : ''}<p>${T.confirmBody(esc(user!.email))}</p>
 <form method="post"><input type="hidden" name="decision" value="confirm"><input type="hidden" name="challenge" value="${esc(challenge)}"><input type="hidden" name="back" value="${esc(back)}">
 <label>${T.confirmCode} <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required autofocus></label>
 <div class="row"><button class="go">${T.confirmGo}</button></div></form>
 <form method="post"><input type="hidden" name="decision" value="send_confirm"><input type="hidden" name="back" value="${esc(back)}">
 <div class="row"><button>${CT.resendBtn}</button></div></form>
-<p class="consent-foot">${T.setupTip('/account#acct-security')}</p>`, lang), bad ? 401 : 200);
+<p class="consent-foot">${T.setupTip('/account#acct-security')}</p>`, bad ? 401 : 200);
     const sendAndAskCode = async (back: string) => {
       if (byFactor) return askFactor(back, false);
       let challenge = '';
@@ -593,24 +660,24 @@ ${hasPasskey ? `<div class="row"><button type="button" id="pk-go"${user!.totp_en
         const r = await startCode(env, 'confirm', user!.email, user!.id);
         if (await sendAuthMail(env, user!.email, lang, { kind: 'confirm_code', name: user!.name, code: r.code! })) challenge = r.handle;
       } catch { /* too many codes: the form says to start again */ }
-      if (!challenge) return c.html(page(T.confirmTitle, `<h1>${T.confirmTitle}</h1><p>${T.startAgain}</p>`, lang), 429);
+      if (!challenge) return authHtml(T.confirmTitle, `<h1>${T.confirmTitle}</h1><p>${T.startAgain}</p>`, 429);
       return showCodeForm(back, challenge, false);
     };
     if (req.method === 'POST') {
-      if (!user) return c.html(page(T.signInAgain, `<h1>${T.sessionEnded}</h1><p>${T.sessionEndedBody}</p>`, lang), 401);
+      if (!user) return authHtml(T.signInAgain, `<h1>${T.sessionEnded}</h1><p>${T.sessionEndedBody}</p>`, 401);
       const form = await req.formData(), handle = String(form.get('handle') || '');
       if (form.get('decision') === 'totp') {
         const back = String(form.get('back') || '');
         const safe = back.startsWith('/authorize?') && back.length <= 4000 ? back : null;
         if (!(await checkFactorCode(env, user.id, String(form.get('code') || '')))) return askFactor(safe || '/authorize', true);
         if (loginId) await markConfirmed(env, loginId, now(), true);
-        if (!safe) return c.html(page(T.cannotConnect, `<h1>${T.cannotContinue}</h1><p>${T.startAgain}</p>`, lang), 400);
+        if (!safe) return authHtml(T.cannotConnect, `<h1>${T.cannotContinue}</h1><p>${T.startAgain}</p>`, 400);
         return c.redirect(safe, 303);
       }
       if (form.get('decision') === 'send_confirm') {
         const back = String(form.get('back') || '');
         const safe = back.startsWith('/authorize?') && back.length <= 4000 ? back : null;
-        if (!safe) return c.html(page(T.cannotConnect, `<h1>${T.cannotContinue}</h1><p>${T.startAgain}</p>`, lang), 400);
+        if (!safe) return authHtml(T.cannotConnect, `<h1>${T.cannotContinue}</h1><p>${T.startAgain}</p>`, 400);
         return sendAndAskCode(safe);
       }
       if (form.get('decision') === 'confirm') {
@@ -625,11 +692,11 @@ ${hasPasskey ? `<div class="row"><button type="button" id="pk-go"${user!.totp_en
           return showCodeForm(safe || '/authorize', challenge, true);
         }
         if (loginId) await markConfirmed(env, loginId);
-        if (!safe) return c.html(page(T.cannotConnect, `<h1>${T.cannotContinue}</h1><p>${T.startAgain}</p>`, lang), 400);
+        if (!safe) return authHtml(T.cannotConnect, `<h1>${T.cannotContinue}</h1><p>${T.startAgain}</p>`, 400);
         return c.redirect(safe, 303);
       }
       if (form.get('decision') !== 'approve') { const denied = await oauth.denyConsent(req, handle); return new Response(null, { status: 302, headers: denied.headers }); }
-      if (!confirmed) return c.html(page(T.cannotConnect, `<h1>${T.confirmTitle}</h1><p>${T.startAgain}</p>`, lang), 403);
+      if (!confirmed) return authHtml(T.cannotConnect, `<h1>${T.confirmTitle}</h1><p>${T.startAgain}</p>`, 403);
       const projectScope = String(form.get('project_scope') || 'all');
       const projectIds = projectScope === 'selected'
         ? await resolveAllowedProjects(env, user.id, form.getAll('project_ids').map(String))
@@ -655,12 +722,13 @@ ${hasPasskey ? `<div class="row"><button type="button" id="pk-go"${user!.totp_en
       listSelectableProjects(env, user.id),
     ]);
     consent.headers.set('Content-Type', 'text/html; charset=utf-8');
-    return new Response(consentPage(s.brand_name, c.get('site'), details, consent.handle, user, Math.max(1, Math.round(s.oauth_grant_ttl_s / 86400)), lang, projects), { headers: consent.headers });
+    consent.headers.set('Content-Security-Policy', authCsp);
+    return new Response(consentPage(s.brand_name, c.get('site'), details, consent.handle, user, Math.max(1, Math.round(s.oauth_grant_ttl_s / 86400)), lang, projects, nonce), { headers: consent.headers });
   } catch (error) {
     if (error instanceof AuthorizationError && error.redirectTo) return Response.redirect(error.redirectTo, 302);
     if (error instanceof AuthorizationError || error instanceof CimdFetchError || error instanceof AppError) {
       const msg = error instanceof AuthorizationError ? error.description : error instanceof AppError ? error.message : T.notVerified;
-      return c.html(page(T.cannotConnect, `<h1>${T.cannotContinue}</h1><p>${esc(msg)}</p><p>${T.startAgain}</p>`, lang), error instanceof AppError ? (error.status as any) : 400);
+      return authHtml(T.cannotConnect, `<h1>${T.cannotContinue}</h1><p>${esc(msg)}</p><p>${T.startAgain}</p>`, error instanceof AppError ? error.status : 400);
     }
     throw error;
   }
@@ -1131,11 +1199,17 @@ const STATIC_ASSET_CACHE: [RegExp, string][] = [
   [/^\/assets\//, 'public, max-age=31536000, immutable'],
   [/^\/fonts\//, 'public, max-age=2592000, stale-while-revalidate=604800'],
   [/^\/icons\//, 'public, max-age=86400, stale-while-revalidate=604800'],
+  [/^\/(?:boot|offline|lab\/boot)\.js$/, 'public, max-age=300'],
 ];
 
-function applyAdminHeaders(h: Headers, https: boolean, pathname: string): void {
+function applyAdminHeaders(h: Headers, https: boolean, pathname: string, env?: Partial<Pick<Env, 'GAME_HOST'>>): void {
   h.set('x-frame-options', 'DENY');
-  h.set('content-security-policy', "frame-ancestors 'none'");
+  h.set('content-security-policy', platformCsp({
+    site: 'admin',
+    env,
+    https,
+    wasmUnsafeEval: pathname.startsWith('/assets/'),
+  }));
   h.set('x-content-type-options', 'nosniff');
   h.set('referrer-policy', 'no-referrer');
   h.set('x-robots-tag', 'noindex, nofollow');
@@ -1151,7 +1225,7 @@ async function servePlatformStaticAsset(request: Request, env: Env, url: URL, re
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     const h = new Headers({ 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
     if (https) h.set('strict-transport-security', 'max-age=31536000; includeSubDomains');
-    if (reqSite === 'admin') applyAdminHeaders(h, https, url.pathname);
+    if (reqSite === 'admin') applyAdminHeaders(h, https, url.pathname, env);
     h.set('cache-control', 'no-store');
     return new Response('Method not allowed', { status: 405, headers: h });
   }
@@ -1167,7 +1241,7 @@ async function servePlatformStaticAsset(request: Request, env: Env, url: URL, re
     });
     if (https) h.set('strict-transport-security', 'max-age=31536000; includeSubDomains');
     if (reqSite === 'admin') {
-      applyAdminHeaders(h, https, url.pathname);
+      applyAdminHeaders(h, https, url.pathname, env);
       h.set('cache-control', 'no-store');
     }
     return new Response(request.method === 'HEAD' ? null : 'Not found', { status: 404, headers: h });
@@ -1176,12 +1250,17 @@ async function servePlatformStaticAsset(request: Request, env: Env, url: URL, re
   const h = new Headers(served.headers);
   h.set('cache-control', hit[1]);
   h.set('origin-agent-cluster', '?1');
-  h.set('content-security-policy', "frame-ancestors 'self'");
+  h.set('content-security-policy', platformCsp({
+    site: reqSite,
+    env,
+    https,
+    wasmUnsafeEval: url.pathname.startsWith('/assets/'),
+  }));
   h.set('x-frame-options', 'SAMEORIGIN');
   h.set('x-content-type-options', 'nosniff');
   h.set('referrer-policy', 'strict-origin-when-cross-origin');
   if (https) h.set('strict-transport-security', 'max-age=31536000; includeSubDomains');
-  if (reqSite === 'admin') applyAdminHeaders(h, https, url.pathname);
+  if (reqSite === 'admin') applyAdminHeaders(h, https, url.pathname, env);
   return new Response(request.method === 'HEAD' || served.status === 304 ? null : served.body, {
     status: served.status,
     statusText: served.statusText,
@@ -1219,6 +1298,24 @@ app.all('*', async (c) => {
   }
   const path = rawPath.replace(/\/+$/, '') || '/';
   const siteKind = c.get('site'), sites = c.get('sites'), metaOrigin = siteKind === 'creator' ? sites.creator : siteKind === 'admin' ? sites.admin : sites.play;
+  if (path === '/lab' || path === '/lab/index.html') {
+    const reqUrl = new URL(c.req.url);
+    const nonce = token(16);
+    const h = new Headers(served.headers);
+    h.set('content-security-policy', platformCsp({ site: siteKind, env: c.env, https: reqUrl.protocol === 'https:', nonce }));
+    h.set('cache-control', 'no-store');
+    h.delete('content-length');
+    h.delete('etag');
+    if (method === 'HEAD') {
+      await served.body?.cancel?.().catch(() => {});
+      return new Response(null, { status: 200, headers: h });
+    }
+    const rawHtml = await served.text();
+    const injected = rawHtml.replace(/<script\b([^>]*\bsrc=["']\/lab\/boot\.js["'][^>]*)>/i, (m, attrs) =>
+      /\bnonce\s*=/i.test(attrs) ? m : `<script${attrs} nonce="${nonce}">`,
+    );
+    return new Response(injected, { status: 200, headers: h });
+  }
   if (siteKind === 'admin' && (method === 'GET' || method === 'HEAD') && (path === '/login' || path === '/signup')) {
     if (typeof __HC_STAGE__ === 'undefined' || __HC_STAGE__ !== 'sandbox') {
       const reqUrl = new URL(c.req.url);
@@ -1339,7 +1436,7 @@ function accessHelp(origin: string, hadToken: boolean, accessTtl: number) {
 // They also refuse to be framed by any other site (clickjacking of sign-in, purchase and consent buttons) and send
 // baseline security headers (nosniff, Referrer-Policy, and HSTS on https:) without overwriting stricter Admin headers
 // or permissive /embed/* CSP headers already set on the response.
-function isolated(res: Response, https = false): Response {
+function isolated(res: Response, https = false, site: Site = 'play', env?: Partial<Pick<Env, 'GAME_HOST'>>): Response {
   if (res.status === 101 || !(res.headers.get('content-type') || '').includes('text/html')) return res;
   const needOac = !res.headers.has('origin-agent-cluster');
   const needCsp = !res.headers.has('content-security-policy');
@@ -1351,7 +1448,7 @@ function isolated(res: Response, https = false): Response {
   if (!needOac && !needCsp && !needXfo && !needNoSniff && !needRef && !needHsts) return res;
   const set = (h: Headers) => {
     if (needOac) h.set('origin-agent-cluster', '?1');
-    if (needCsp) h.set('content-security-policy', "frame-ancestors 'self'");
+    if (needCsp) h.set('content-security-policy', platformCsp({ site, env, https }));
     // the embed card (/embed/:slug) is the one page other sites may frame: it says so in its own CSP
     if (needXfo) h.set('x-frame-options', 'SAMEORIGIN');
     if (needNoSniff) h.set('x-content-type-options', 'nosniff');
@@ -1411,7 +1508,14 @@ export class GameOutbound extends WorkerEntrypoint<Env, OutboundParams> {
     let curUrl = request.url;
     let method = request.method;
     const headers = new Headers(request.headers);
-    let body: ArrayBuffer | undefined = method !== 'GET' && method !== 'HEAD' && request.body != null ? await request.arrayBuffer() : undefined;
+    let body: ArrayBuffer | undefined;
+    if (method !== 'GET' && method !== 'HEAD' && request.body != null) {
+      const capped = await readCapped(request, MAX_GAME_OUTBOUND_BODY_BYTES);
+      if (capped === null) {
+        return Response.json({ error: 'Outbound request body too large.', code: 'outbound_too_large' }, { status: 413 });
+      }
+      body = capped.buffer as ArrayBuffer;
+    }
     for (let hop = 0; ; hop++) {
       const init: RequestInit = { method, headers, redirect: 'manual' };
       if (body !== undefined && method !== 'GET' && method !== 'HEAD') init.body = body;
@@ -1694,7 +1798,7 @@ async function handlePlatformFetch(request: Request, env: Env, ctx: ExecutionCon
       return new Response(JSON.stringify({ ...meta, device_authorization_endpoint: `${origin}/oauth/device`, grant_types_supported: [...new Set([...grants, DEVICE_GRANT])] }), { status: 200, headers: h });
     }
   }
-  return isolated(unlisted(url.pathname, res), url.protocol === 'https:');
+  return isolated(unlisted(url.pathname, res), url.protocol === 'https:', reqSite === 'other' ? 'play' : reqSite, env);
 }
 
 const handler = {

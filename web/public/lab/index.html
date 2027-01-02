@@ -49,15 +49,6 @@
   </div>
   <div id="main"><canvas id="view"></canvas><canvas id="flat"></canvas></div>
 </div>
-<script>
-  // The import map games get from the platform, built here from the pinned Three.js version.
-  fetch('/kits/index.json').then((r) => r.json()).then((k) => {
-    const v = `/vendor/three-${k.three}`, map = document.createElement('script');
-    map.type = 'importmap';
-    map.textContent = JSON.stringify({ imports: { three: `${v}/build/three.module.js`, 'three/addons/': `${v}/examples/jsm/`, '@gcp/': '/kits/v1/' } });
-    document.head.appendChild(map);
-    const s = document.createElement('script'); s.type = 'module'; s.src = '/lab/lab.js'; document.body.appendChild(s);
-  }).catch((e) => { document.getElementById('err').textContent = 'Could not load the kits: ' + e.message; });
-</script>
+<script src="/lab/boot.js"></script>
 </body>
 </html>
